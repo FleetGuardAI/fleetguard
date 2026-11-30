@@ -486,9 +486,11 @@ const api = {
     },
   },
 
-  // ── Operations Engine (NEW - /api/v1/intelligence/operations) ──
+  // ── Operations Engine (/api/v1/dashboard/operations-engine & /api/v1/intelligence/operations) ──
   operationsEngine: {
+    getDashboard: () => request('/v1/dashboard/operations-engine'),
     getInsights: () => request('/v1/intelligence/operations/insights'),
+    getOperations: () => request('/v1/intelligence/operations'),
   },
 
 

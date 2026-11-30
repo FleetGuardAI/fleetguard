@@ -15,8 +15,10 @@ from models.vehicle_domain import Vehicle
 from models.driver_domain import Driver
 from models.trip_domain import Trip, TripStatus
 from models.ticket import Ticket, TicketStatus, RiskLevel
-from services.auth_service import requires_role
+from services.auth_service import requires_role, get_current_user
 from models.user import User, UserRole
+from services.operations_engine_service import OperationsEngineService
+from schemas.operations_engine import OperationsEngineResponse
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -145,3 +147,23 @@ async def get_recent_activity(
         }
         for ticket, driver_name, truck_plate in rows
     ]
+
+
+@router.get("/operations-engine", response_model=OperationsEngineResponse)
+async def get_operations_engine(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> OperationsEngineResponse:
+    """
+    Centralized Operations Intelligence Engine API.
+    Calculates live fleet, trips, drivers, financials, maintenance, alerts, and insights
+    scoped strictly to current_user.company_id.
+    """
+    company_id = current_user.company_id
+    data = await OperationsEngineService.get_operations_engine_data(db, company_id)
+    return OperationsEngineResponse(
+        success=True,
+        data=data,
+        insights=data.insights
+    )
+
