@@ -12,6 +12,9 @@ from typing import List, Optional
 
 from database import get_db
 from models.expense_domain import ExpenseCategory, ExpenseStatus, Expense
+from models.fuel_domain import FuelTransaction, FuelTransactionType, FuelState, FuelSource, FuelStateReliability
+from models.vehicle_domain import Vehicle
+from sqlalchemy import select
 from schemas.expense_domain import (
     ExpenseResponse, 
     ExpenseApproveRequest, 
@@ -164,17 +167,29 @@ async def create_expense(
     
     expense_date = payload.expense_date or datetime.now(timezone.utc)
 
+    category_val = payload.category or "MISCELLANEOUS"
+    try:
+        cat_enum = ExpenseCategory(category_val)
+    except ValueError:
+        cat_enum = ExpenseCategory.MISCELLANEOUS
+
     expense = Expense(
         business_id=f"EXP-{str(uuid.uuid4())[:8].upper()}",
         company_id=current_user.company_id,
-        category=payload.category or "MISCELLANEOUS",
+        category=cat_enum,
         amount=payload.amount,
-        status="PENDING",
+        status=ExpenseStatus.PENDING,
         expense_date=expense_date,
         description=payload.description or "",
         vehicle_id=resolved_vehicle_id,
         driver_id=payload.driver_id,
         trip_id=payload.trip_id,
+        fuel_liters=payload.fuel_liters,
+        fuel_type=payload.fuel_type or "DIESEL",
+        price_per_liter=payload.price_per_liter or (round(payload.amount / payload.fuel_liters, 2) if payload.fuel_liters else None),
+        fuel_station=payload.fuel_station,
+        odometer=payload.odometer,
+        receipt_reference=payload.receipt_reference,
         origin_type="rest_api",
         origin_id="manual"
     )
@@ -230,13 +245,19 @@ async def approve_expense(
     """
     Approve a pending expense claim.
     Only COMPANY_ADMIN, SUPER_ADMIN, FLEET_MANAGER, or ADMIN roles can approve.
+    If category is FUEL, automatically creates/updates an immutable FuelTransaction idempotently.
     """
-    # Authorization check
     if current_user.role not in REVIEWER_ROLES:
         raise HTTPException(403, "You do not have permission to approve expenses")
 
-    expense = await db.get(Expense, expense_id)
-    if not expense or expense.company_id != current_user.company_id:
+    # Fetch expense with row-level lock
+    stmt = select(Expense).where(
+        Expense.id == expense_id,
+        Expense.company_id == current_user.company_id
+    ).with_for_update()
+    res = await db.execute(stmt)
+    expense = res.scalar_one_or_none()
+    if not expense:
         raise HTTPException(404, f"Expense {expense_id} not found")
 
     # State validation — only PENDING expenses can be approved
@@ -249,7 +270,89 @@ async def approve_expense(
     expense.status = ExpenseStatus.APPROVED
     expense.reviewed_by = str(current_user.id)
     expense.reviewed_at = datetime.now(timezone.utc)
-    expense.rejection_reason = None  # Clear any previous rejection reason
+    expense.rejection_reason = None
+
+    # Automated Fuel Transaction Creation / Reconciliation for FUEL category
+    if expense.category == ExpenseCategory.FUEL:
+        amount_liters = expense.fuel_liters
+        price_per_l = expense.price_per_liter
+        
+        if not amount_liters and price_per_l and price_per_l > 0:
+            amount_liters = round(expense.amount / price_per_l, 2)
+        elif not amount_liters:
+            amount_liters = round(expense.amount / 95.0, 2)
+
+        if not price_per_l and amount_liters and amount_liters > 0:
+            price_per_l = round(expense.amount / amount_liters, 2)
+        elif not price_per_l:
+            price_per_l = 95.0
+
+        vehicle = None
+        if expense.vehicle_id:
+            vehicle = await db.get(Vehicle, expense.vehicle_id)
+
+        # Idempotent lookup for FuelTransaction linked to this expense_id
+        ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id).with_for_update()
+        ft_res = await db.execute(ft_stmt)
+        fuel_tx = ft_res.scalar_one_or_none()
+
+        if fuel_tx:
+            fuel_tx.amount_liters = amount_liters
+            fuel_tx.price_per_liter = price_per_l
+            fuel_tx.total_cost = expense.amount
+            fuel_tx.fuel_type = expense.fuel_type or "DIESEL"
+            fuel_tx.station = expense.fuel_station or expense.description
+            fuel_tx.odometer = expense.odometer
+            fuel_tx.receipt_url = expense.receipt_reference
+            fuel_tx.description = expense.description or f"Approved fuel expense #{expense.id}"
+        elif expense.vehicle_id:
+            fuel_tx = FuelTransaction(
+                company_id=expense.company_id,
+                vehicle_id=expense.vehicle_id,
+                driver_id=expense.driver_id,
+                trip_id=expense.trip_id,
+                expense_id=expense.id,
+                transaction_type=FuelTransactionType.FILL,
+                amount_liters=amount_liters,
+                fuel_type=expense.fuel_type or "DIESEL",
+                price_per_liter=price_per_l,
+                total_cost=expense.amount,
+                odometer=expense.odometer,
+                station=expense.fuel_station or expense.description,
+                receipt_url=expense.receipt_reference,
+                origin_type="DRIVER_EXPENSE",
+                origin_id=str(expense.id),
+                timestamp=expense.expense_date or datetime.now(timezone.utc),
+                description=expense.description or f"Approved fuel expense #{expense.id}"
+            )
+            db.add(fuel_tx)
+
+        # Update vehicle odometer if provided and greater than existing
+        if vehicle and expense.odometer:
+            if vehicle.current_odometer is None or expense.odometer > vehicle.current_odometer:
+                vehicle.current_odometer = expense.odometer
+                db.add(vehicle)
+
+        # Update FuelState for real-time tank estimation
+        if expense.vehicle_id:
+            fs_stmt = select(FuelState).where(FuelState.vehicle_id == expense.vehicle_id).with_for_update()
+            fs_res = await db.execute(fs_stmt)
+            fuel_state = fs_res.scalar_one_or_none()
+            tank_cap = (vehicle.tank_capacity or 400.0) if vehicle else 400.0
+            
+            if fuel_state:
+                fuel_state.current_level = min(tank_cap, (fuel_state.current_level or 0.0) + amount_liters)
+                fuel_state.last_updated_at = datetime.now(timezone.utc)
+                db.add(fuel_state)
+            else:
+                fuel_state = FuelState(
+                    vehicle_id=expense.vehicle_id,
+                    current_level=min(tank_cap, amount_liters),
+                    source=FuelSource.MANUAL,
+                    reliability=FuelStateReliability.MEDIUM,
+                    last_updated_at=datetime.now(timezone.utc)
+                )
+                db.add(fuel_state)
 
     await db.commit()
     await db.refresh(expense)
@@ -269,16 +372,20 @@ async def reject_expense(
     Reject a pending expense claim.
     Only COMPANY_ADMIN, SUPER_ADMIN, FLEET_MANAGER, or ADMIN roles can reject.
     A rejection reason is required.
+    Removes any linked FuelTransaction to prevent orphaned fuel entries.
     """
-    # Authorization check
     if current_user.role not in REVIEWER_ROLES:
         raise HTTPException(403, "You do not have permission to reject expenses")
 
-    expense = await db.get(Expense, expense_id)
-    if not expense or expense.company_id != current_user.company_id:
+    stmt = select(Expense).where(
+        Expense.id == expense_id,
+        Expense.company_id == current_user.company_id
+    ).with_for_update()
+    res = await db.execute(stmt)
+    expense = res.scalar_one_or_none()
+    if not expense:
         raise HTTPException(404, f"Expense {expense_id} not found")
 
-    # State validation — only PENDING expenses can be rejected
     if expense.status != ExpenseStatus.PENDING:
         raise HTTPException(
             400,
@@ -290,8 +397,59 @@ async def reject_expense(
     expense.reviewed_at = datetime.now(timezone.utc)
     expense.rejection_reason = payload.rejection_reason
 
+    # Clean up any fuel transactions linked to this expense
+    if expense.category == ExpenseCategory.FUEL:
+        ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id)
+        ft_res = await db.execute(ft_stmt)
+        linked_tx = ft_res.scalar_one_or_none()
+        if linked_tx:
+            await db.delete(linked_tx)
+
     await db.commit()
     await db.refresh(expense)
 
     logger.info(f"Expense {expense_id} rejected by user {current_user.id}: {payload.rejection_reason}")
+    return ExpenseResponse.model_validate(expense)
+
+
+@router.post("/expenses/{expense_id}/cancel", response_model=ExpenseResponse)
+async def cancel_expense(
+    expense_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN))
+) -> ExpenseResponse:
+    """
+    Cancel an expense.
+    Removes any associated fuel transaction ledger entry to maintain zero double-counting.
+    """
+    if current_user.role not in REVIEWER_ROLES:
+        raise HTTPException(403, "You do not have permission to cancel expenses")
+
+    stmt = select(Expense).where(
+        Expense.id == expense_id,
+        Expense.company_id == current_user.company_id
+    ).with_for_update()
+    res = await db.execute(stmt)
+    expense = res.scalar_one_or_none()
+    if not expense:
+        raise HTTPException(404, f"Expense {expense_id} not found")
+
+    if expense.status == ExpenseStatus.CANCELLED:
+        raise HTTPException(400, "Expense is already cancelled")
+
+    expense.status = ExpenseStatus.CANCELLED
+    expense.reviewed_by = str(current_user.id)
+    expense.reviewed_at = datetime.now(timezone.utc)
+
+    # Clean up linked fuel transaction
+    ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id)
+    ft_res = await db.execute(ft_stmt)
+    linked_tx = ft_res.scalar_one_or_none()
+    if linked_tx:
+        await db.delete(linked_tx)
+
+    await db.commit()
+    await db.refresh(expense)
+
+    logger.info(f"Expense {expense_id} cancelled by user {current_user.id}")
     return ExpenseResponse.model_validate(expense)

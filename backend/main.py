@@ -479,7 +479,11 @@ app.include_router(asset_domain_router)  # Dual mount for direct /v1 client call
 app.include_router(vehicle_domain_router, prefix=API_PREFIX)
 app.include_router(vehicle_domain_router)  # Dual mount for direct /v1 client calls
 app.include_router(expense_router, prefix=API_PREFIX)
+app.include_router(expense_router)  # Dual mount for direct /v1 client calls
 app.include_router(fuel_router, prefix=API_PREFIX)
+app.include_router(fuel_router, prefix="/api/v1")  # Mount for /api/v1/fuel
+app.include_router(fuel_router)  # Direct /fuel mount
+app.include_router(fuel_domain_router, prefix=API_PREFIX)
 app.include_router(fuel_domain_ops_router, prefix=API_PREFIX)
 app.include_router(auth_router)                   # carries its own /api/v1/auth prefix
 app.include_router(operational_events_router)     # carries its own /api/v1/events prefix

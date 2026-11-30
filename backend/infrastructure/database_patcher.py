@@ -57,6 +57,18 @@ async def apply_schema_patches(session: AsyncSession):
             ("reviewed_by", "VARCHAR(255)"),
             ("reviewed_at", "TIMESTAMP WITH TIME ZONE"),
             ("rejection_reason", "TEXT"),
+            ("fuel_liters", "FLOAT"),
+            ("fuel_type", "VARCHAR(50) DEFAULT 'DIESEL'"),
+            ("price_per_liter", "FLOAT"),
+            ("fuel_station", "VARCHAR(255)"),
+            ("odometer", "FLOAT"),
+            ("expense_metadata", "JSONB"),
+        ],
+        "fuel_logs": [
+            ("alert_status", "VARCHAR(50) DEFAULT 'CRITICAL'"),
+            ("resolution_notes", "TEXT"),
+            ("resolved_by", "VARCHAR(100)"),
+            ("resolved_at", "TIMESTAMP WITH TIME ZONE"),
         ],
     }
     

@@ -39,6 +39,15 @@ class ExpenseRepository {
     required double amount,
     required String description,
     String? base64ReceiptImage,
+    int? vehicleId,
+    int? tripId,
+    double? fuelQuantityLiters,
+    String? fuelType,
+    double? pricePerLiter,
+    String? fuelStation,
+    double? odometerReading,
+    bool? isFullTank,
+    String? receiptUrl,
   }) async {
     try {
       final connectivityResult = await (Connectivity().checkConnectivity());
@@ -58,11 +67,23 @@ class ExpenseRepository {
       }
 
       // Online
-      final response = await _dio.post('/api/v1/driver-app/expenses', data: {
+      final payload = <String, dynamic>{
         'category': category,
         'amount': amount,
         'description': description,
-      });
+      };
+
+      if (vehicleId != null) payload['vehicle_id'] = vehicleId;
+      if (tripId != null) payload['trip_id'] = tripId;
+      if (fuelQuantityLiters != null) payload['fuel_quantity_liters'] = fuelQuantityLiters;
+      if (fuelType != null) payload['fuel_type'] = fuelType;
+      if (pricePerLiter != null) payload['price_per_liter'] = pricePerLiter;
+      if (fuelStation != null) payload['fuel_station'] = fuelStation;
+      if (odometerReading != null) payload['odometer_reading'] = odometerReading;
+      if (isFullTank != null) payload['is_full_tank'] = isFullTank;
+      if (receiptUrl != null) payload['receipt_url'] = receiptUrl;
+
+      final response = await _dio.post('/api/v1/driver-app/expenses', data: payload);
       return response.data as Map<String, dynamic>;
     } catch (e) {
       throw Exception('Failed to create expense: $e');

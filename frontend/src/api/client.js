@@ -190,8 +190,22 @@ const api = {
     clearConversations: () => request('/v1/copilot/conversations', { method: 'DELETE' }),
   },
 
-  // ── Fuel Monitoring (existing) ─────────────────────────────
+  // ── Fuel Intelligence & Telematics ─────────────────────────────
   fuel: {
+    getDashboard: (params = {}) => {
+      const query = new URLSearchParams(params).toString();
+      return request(`/fuel/dashboard${query ? `?${query}` : ''}`);
+    },
+    getAnalytics: (params = {}) => {
+      const query = new URLSearchParams(params).toString();
+      return request(`/fuel/analytics${query ? `?${query}` : ''}`);
+    },
+    getVehicles: () => request('/fuel/vehicles'),
+    getVehicleDetail: (truckId) => request(`/fuel/vehicles/${truckId}`),
+    getSensors: () => request('/fuel/sensors'),
+    registerSensor: (data) => request('/fuel/sensors', { method: 'POST', body: JSON.stringify(data) }),
+    calibrateSensor: (sensorId, data) => request(`/fuel/sensors/${sensorId}/calibrate`, { method: 'POST', body: JSON.stringify(data) }),
+    testSensor: (sensorId) => request(`/fuel/sensors/${sensorId}/test`, { method: 'POST' }),
     getLogs: (truckId, hours = 24) => request(`/fuel/logs/${truckId}?hours=${hours}`),
     getTransactions: (params = {}) => {
       const query = new URLSearchParams(params).toString();
@@ -203,7 +217,13 @@ const api = {
       const query = new URLSearchParams(params).toString();
       return request(`/fuel/alerts${query ? `?${query}` : ''}`);
     },
+    acknowledgeAlert: (alertId) => request(`/fuel/alerts/${alertId}/acknowledge`, { method: 'POST' }),
+    resolveAlert: (alertId, data = {}) => request(`/fuel/alerts/${alertId}/resolve`, { method: 'POST', body: JSON.stringify(data) }),
     ingest: (data) => request('/fuel/ingest', { method: 'POST', body: JSON.stringify(data) }),
+    exportReport: (params = {}) => {
+      const query = new URLSearchParams(params).toString();
+      return `/fuel/reports/export${query ? `?${query}` : ''}`;
+    },
   },
 
   // ── Trip Domain (NEW - /api/v1/trips) ──────────────────────

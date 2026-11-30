@@ -26,6 +26,14 @@ class ExpenseResponse(BaseModel):
     description: Optional[str] = None
     receipt_reference: Optional[str] = None
     
+    # Fuel Specific Detail Attributes
+    fuel_liters: Optional[float] = None
+    fuel_type: Optional[str] = "DIESEL"
+    price_per_liter: Optional[float] = None
+    fuel_station: Optional[str] = None
+    odometer: Optional[float] = None
+    expense_metadata: Optional[dict] = None
+    
     vehicle_id: Optional[int] = None
     driver_id: Optional[int] = None
     trip_id: Optional[int] = None
@@ -68,6 +76,12 @@ class ExpenseCreateRequest(BaseModel):
     trip_id: Optional[int] = None
     maintenance_id: Optional[int] = None
     expense_date: Optional[datetime] = None
+    fuel_liters: Optional[float] = None
+    fuel_type: Optional[str] = "DIESEL"
+    price_per_liter: Optional[float] = None
+    fuel_station: Optional[str] = None
+    odometer: Optional[float] = None
+    receipt_reference: Optional[str] = None
 
 
 class ExpenseUpdateRequest(BaseModel):

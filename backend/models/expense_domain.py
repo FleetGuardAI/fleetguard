@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Optional, TYPE_CHECKING
 
 from sqlalchemy import (
-    Integer, String, Float, DateTime, Enum, Text
+    Integer, String, Float, DateTime, Enum, Text, JSON
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -60,6 +60,14 @@ class Expense(Base):
     
     # Optional Supporting Document Reference
     receipt_reference: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    
+    # Fuel Specific Detail Attributes
+    fuel_liters: Mapped[Optional[float]] = mapped_column(Float, nullable=True, comment="Liters purchased if fuel expense")
+    fuel_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, default="DIESEL", comment="Fuel type (DIESEL, PETROL, CNG)")
+    price_per_liter: Mapped[Optional[float]] = mapped_column(Float, nullable=True, comment="Price paid per liter")
+    fuel_station: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="Station or vendor name")
+    odometer: Mapped[Optional[float]] = mapped_column(Float, nullable=True, comment="Odometer reading at refuel time")
+    expense_metadata: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, comment="Extensible expense attributes")
     
     # Multi-tenancy
     company_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)

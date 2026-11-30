@@ -21,10 +21,21 @@ vi.mock('recharts', async () => {
 
 // Mock APIs
 vi.mock('@/api/fuelApi', () => ({
-  getFuelLogs: vi.fn(),
-  getFuelTelemetry: vi.fn(),
+  getFuelDashboardKPIs: vi.fn(),
+  getFuelTransactions: vi.fn(),
+  getFuelVehicles: vi.fn(),
+  getFuelAnalytics: vi.fn(),
   getFuelAlerts: vi.fn(),
+  getFuelTelemetry: vi.fn(),
+  getFuelLogs: vi.fn(),
+  acknowledgeTheftAlert: vi.fn(),
+  resolveTheftAlert: vi.fn(),
   createFuelEntry: vi.fn(),
+  getFuelSensors: vi.fn(),
+  registerFuelSensor: vi.fn(),
+  calibrateFuelSensor: vi.fn(),
+  testFuelSensor: vi.fn(),
+  getVehicleFuelDetail: vi.fn(),
 }));
 
 vi.mock('@/api/vehicleApi', () => ({
@@ -36,20 +47,57 @@ const mockVehicles = [
   { id: 2, license_plate: 'KA-01-CD-5678', make: 'Ashok Leyland', status: 'active' },
 ];
 
-const mockLogs = [
+const mockKPIs = {
+  total_expenditure: 525000,
+  total_liters: 5500,
+  avg_price_per_liter: 95.45,
+  avg_km_per_liter: 4.2,
+  active_sensors: 3,
+  theft_alert_count: 1,
+  pending_fuel_expenses: 2,
+  today_liters: 320,
+};
+
+const mockTransactions = [
   {
     id: 101,
-    truck_id: 1,
-    truck_plate: 'MH-12-AB-1234',
-    date: '2026-11-29T10:00:00Z',
-    quantity_liters: 150,
+    vehicle_id: 1,
+    vehicle_plate: 'MH-12-AB-1234',
+    driver_name: 'Ramesh Kumar',
+    timestamp: '2026-11-29T10:00:00Z',
+    amount_liters: 150,
     price_per_liter: 95.5,
-    total_amount: 14325,
+    total_cost: 14325,
+    fuel_type: 'DIESEL',
     station: 'Shell Expressway Hub',
     odometer: 45200,
-    status: 'COMPLETED',
+    origin_type: 'DRIVER_EXPENSE',
+    receipt_url: null,
   },
 ];
+
+const mockFuelVehicles = [
+  {
+    vehicle_id: 1,
+    license_plate: 'MH-12-AB-1234',
+    fuel_level_percent: 68,
+    sensor_status: 'ONLINE',
+    last_refuel_at: '2026-11-29T10:00:00Z',
+    avg_km_per_liter: 4.1,
+    total_liters: 2800,
+  },
+];
+
+const mockAnalytics = {
+  consumption_trend: [
+    { date: '2026-11-24', liters: 450 },
+    { date: '2026-11-25', liters: 520 },
+  ],
+  vehicle_rankings: [
+    { vehicle_id: 1, license_plate: 'MH-12-AB-1234', km_per_liter: 4.5 },
+    { vehicle_id: 2, license_plate: 'KA-01-CD-5678', km_per_liter: 3.8 },
+  ],
+};
 
 const mockTelemetry = [
   {
@@ -80,6 +128,7 @@ const mockAlerts = [
     speed: 0,
     latitude: 18.5204,
     longitude: 73.8567,
+    alert_status: 'NEW',
   },
 ];
 
@@ -87,55 +136,114 @@ describe('FuelDashboard Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vehicleApi.getVehicles.mockResolvedValue(mockVehicles);
-    fuelApi.getFuelLogs.mockResolvedValue(mockLogs);
+    fuelApi.getFuelDashboardKPIs.mockResolvedValue(mockKPIs);
+    fuelApi.getFuelTransactions.mockResolvedValue(mockTransactions);
+    fuelApi.getFuelVehicles.mockResolvedValue(mockFuelVehicles);
+    fuelApi.getFuelAnalytics.mockResolvedValue(mockAnalytics);
     fuelApi.getFuelAlerts.mockResolvedValue(mockAlerts);
     fuelApi.getFuelTelemetry.mockResolvedValue(mockTelemetry);
+    fuelApi.getFuelLogs.mockResolvedValue([]);
   });
 
-  it('renders fuel logs directory without crashing and displays data correctly', async () => {
+  it('renders dashboard header and KPI cards', async () => {
     renderWithMemoryRouter(<FuelDashboard />);
 
-    // Header title check
-    expect(screen.getByText('Fuel Management')).toBeInTheDocument();
-    expect(screen.getByText('Fuel Logs Directory')).toBeInTheDocument();
+    expect(screen.getByText('Fuel Intelligence')).toBeInTheDocument();
 
-    // Verify row data rendered
+    await waitFor(() => {
+      expect(screen.getByText('Total Fuel Expenditure')).toBeInTheDocument();
+      expect(screen.getByText('Total Liters Consumed')).toBeInTheDocument();
+      expect(screen.getByText('Active Sensors')).toBeInTheDocument();
+      expect(screen.getByText('Theft Alerts')).toBeInTheDocument();
+    });
+  });
+
+  it('renders period filter buttons', async () => {
+    renderWithMemoryRouter(<FuelDashboard />);
+
+    expect(screen.getByText('Today')).toBeInTheDocument();
+    expect(screen.getByText('7 Days')).toBeInTheDocument();
+    expect(screen.getByText('30 Days')).toBeInTheDocument();
+    expect(screen.getByText('This Month')).toBeInTheDocument();
+    expect(screen.getByText('Last Month')).toBeInTheDocument();
+  });
+
+  it('renders all 4 tab buttons', async () => {
+    renderWithMemoryRouter(<FuelDashboard />);
+
+    expect(screen.getByText('Overview & Analytics')).toBeInTheDocument();
+    expect(screen.getByText('Vehicle Fuel Performance')).toBeInTheDocument();
+    expect(screen.getByText('Fuel Transactions')).toBeInTheDocument();
+    expect(screen.getByText('Theft & Anomaly Alerts')).toBeInTheDocument();
+  });
+
+  it('shows overview tab with telemetry chart and theft detection by default', async () => {
+    renderWithMemoryRouter(<FuelDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Fuel Level Telemetry (Liters)')).toBeInTheDocument();
+      expect(screen.getByText('Theft Detection')).toBeInTheDocument();
+    });
+  });
+
+  it('switches to transactions tab and shows transaction data', async () => {
+    renderWithMemoryRouter(<FuelDashboard />);
+
+    fireEvent.click(screen.getByText('Fuel Transactions'));
+
     await waitFor(() => {
       expect(screen.getByText('MH-12-AB-1234')).toBeInTheDocument();
       expect(screen.getByText('Shell Expressway Hub')).toBeInTheDocument();
-      expect(screen.getByText('150 L')).toBeInTheDocument();
+      expect(screen.getByText('Driver Expense')).toBeInTheDocument();
     });
   });
 
-  it('displays empty state when no fuel logs exist', async () => {
-    fuelApi.getFuelLogs.mockResolvedValue([]);
+  it('shows empty state when no transactions exist', async () => {
+    fuelApi.getFuelTransactions.mockResolvedValue([]);
 
     renderWithMemoryRouter(<FuelDashboard />);
 
+    fireEvent.click(screen.getByText('Fuel Transactions'));
+
     await waitFor(() => {
-      expect(screen.getByText('No Refuel Transactions logged')).toBeInTheDocument();
+      expect(screen.getByText('No Fuel Transactions')).toBeInTheDocument();
     });
   });
 
-  it('displays error state when fuel logs fetch fails and allows retry', async () => {
-    fuelApi.getFuelLogs.mockRejectedValueOnce(new Error('Network Error'));
-
+  it('switches to vehicle performance tab and shows vehicle data', async () => {
     renderWithMemoryRouter(<FuelDashboard />);
 
-    await waitFor(() => {
-      expect(screen.getByText('Failed to Load Logs')).toBeInTheDocument();
-    });
-
-    // Retry recovery
-    fuelApi.getFuelLogs.mockResolvedValue(mockLogs);
-    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    fireEvent.click(screen.getByText('Vehicle Fuel Performance'));
 
     await waitFor(() => {
       expect(screen.getByText('MH-12-AB-1234')).toBeInTheDocument();
     });
   });
 
-  it('switches to analytics tab and renders Loader and telemetry without ReferenceError', async () => {
+  it('switches to alerts tab and shows alert data', async () => {
+    renderWithMemoryRouter(<FuelDashboard />);
+
+    fireEvent.click(screen.getByText('Theft & Anomaly Alerts'));
+
+    await waitFor(() => {
+      expect(screen.getByText('MH-12-AB-1234')).toBeInTheDocument();
+      expect(screen.getByText('New')).toBeInTheDocument();
+    });
+  });
+
+  it('shows empty state when no alerts exist', async () => {
+    fuelApi.getFuelAlerts.mockResolvedValue([]);
+
+    renderWithMemoryRouter(<FuelDashboard />);
+
+    fireEvent.click(screen.getByText('Theft & Anomaly Alerts'));
+
+    await waitFor(() => {
+      expect(screen.getByText('No Fuel Alerts')).toBeInTheDocument();
+    });
+  });
+
+  it('renders Loader component without ReferenceError', async () => {
     // Return a delayed promise for telemetry to test the Loader component
     let resolveTelemetry;
     const pendingTelemetry = new Promise((resolve) => {
@@ -145,30 +253,32 @@ describe('FuelDashboard Component', () => {
 
     renderWithMemoryRouter(<FuelDashboard />);
 
-    // Switch to Analytics tab
-    const analyticsTabButton = screen.getByText('Fuel Analytics & Theft Telematics');
-    fireEvent.click(analyticsTabButton);
-
-    // Verify loading state is shown and Loader executes without throwing ReferenceError
+    // Verify loading state is shown without throwing ReferenceError
     await waitFor(() => {
-      expect(fuelApi.getFuelTelemetry).toHaveBeenCalledWith('1');
+      expect(fuelApi.getFuelTelemetry).toHaveBeenCalled();
     });
 
     // Resolve telemetry data
     resolveTelemetry(mockTelemetry);
 
     await waitFor(() => {
-      expect(screen.getByText('Fuel Sensor level Curves (Liters)')).toBeInTheDocument();
-      expect(screen.getByText('Theft Detection Analytics')).toBeInTheDocument();
-      expect(screen.getByText('Historical Theft Alarms Log')).toBeInTheDocument();
+      expect(screen.getByText('Fuel Level Telemetry (Liters)')).toBeInTheDocument();
     });
   });
 
-  it('renders Fuel router root and sub-route correctly', async () => {
+  it('renders action buttons: Export CSV, Add Sensor, Add Fuel Entry', () => {
+    renderWithMemoryRouter(<FuelDashboard />);
+
+    expect(screen.getByText('Export CSV')).toBeInTheDocument();
+    expect(screen.getByText('Add Sensor')).toBeInTheDocument();
+    expect(screen.getByText('Add Fuel Entry')).toBeInTheDocument();
+  });
+
+  it('renders Fuel router root correctly', async () => {
     renderWithMemoryRouter(<Fuel />, { initialEntries: ['/'] });
 
     await waitFor(() => {
-      expect(screen.getByText('Fuel Management')).toBeInTheDocument();
+      expect(screen.getByText('Fuel Intelligence')).toBeInTheDocument();
     });
   });
 });

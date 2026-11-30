@@ -3,9 +3,9 @@ FleetGuard — Vehicle Domain Schemas
 Defines value objects for vehicle operations and read-models for API responses.
 """
 
-from typing import Optional
-from datetime import datetime
-from pydantic import BaseModel, Field
+from typing import Optional, Union, List
+from datetime import datetime, date
+from pydantic import BaseModel, Field, field_serializer
 from models.vehicle_domain import VehicleStatus
 
 
@@ -21,7 +21,9 @@ class VehicleResponse(BaseModel):
     make: Optional[str] = "Unknown"
     model: Optional[str] = None
     year: Optional[int] = None
-    tank_capacity: float
+    tank_capacity: Optional[float] = 400.0
+    fuel_type: Optional[str] = "DIESEL"
+    current_odometer: Optional[float] = 0.0
     status: VehicleStatus
     ownership_info: Optional[str] = None
     origin_type: Optional[str] = None
@@ -37,16 +39,22 @@ class VehicleResponse(BaseModel):
     temperature_controlled: Optional[bool] = False
     hazardous_certified: Optional[bool] = False
 
-    # --- Vehicle Documents ---
+    # --- Vehicle Documents (Supporting both Date and String formats) ---
     rc_url: Optional[str] = None
     insurance_url: Optional[str] = None
-    insurance_expiry: Optional[str] = None
+    insurance_expiry: Optional[Union[str, date, datetime]] = None
     puc_url: Optional[str] = None
-    puc_expiry: Optional[str] = None
+    puc_expiry: Optional[Union[str, date, datetime]] = None
     fitness_url: Optional[str] = None
-    fitness_expiry: Optional[str] = None
+    fitness_expiry: Optional[Union[str, date, datetime]] = None
     permit_url: Optional[str] = None
-    permit_expiry: Optional[str] = None
+    permit_expiry: Optional[Union[str, date, datetime]] = None
+
+    @field_serializer("insurance_expiry", "puc_expiry", "fitness_expiry", "permit_expiry")
+    def serialize_doc_expiry(self, v: Optional[Union[str, date, datetime]]) -> Optional[str]:
+        if v is None:
+            return None
+        return str(v)
 
     # --- Universal Telemetry & Legacy Vehicle Support (Phase 10) ---
     telemetry_source: Optional[str] = "NONE"

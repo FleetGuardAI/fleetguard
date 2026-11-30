@@ -91,6 +91,27 @@ class SqlAlchemyUnitOfWork(AbstractUnitOfWork):
         self.session_factory = session_factory
         self.session: AsyncSession = None
         self._should_close: bool = True
+        self._repositories: RepositoryRegistry = None
+        if isinstance(session_factory, AsyncSession):
+            self.session = session_factory
+            self._repositories = RepositoryRegistry(session_factory)
+            self._should_close = False
+
+    @property
+    def repositories(self) -> RepositoryRegistry:
+        if self._repositories is None:
+            sess = self.session
+            if sess is None and isinstance(self.session_factory, AsyncSession):
+                sess = self.session_factory
+            if sess is not None:
+                self._repositories = RepositoryRegistry(sess)
+            else:
+                raise AttributeError("SqlAlchemyUnitOfWork session is not initialized. Use 'async with uow:'")
+        return self._repositories
+
+    @repositories.setter
+    def repositories(self, val: RepositoryRegistry):
+        self._repositories = val
 
     async def __aenter__(self):
         if isinstance(self.session_factory, AsyncSession):
@@ -104,7 +125,7 @@ class SqlAlchemyUnitOfWork(AbstractUnitOfWork):
             else:
                 self.session = session
                 self._should_close = True
-        self.repositories = RepositoryRegistry(self.session)
+        self._repositories = RepositoryRegistry(self.session)
         await super().__aenter__()
         return self
 

@@ -52,6 +52,9 @@ class ExpenseCreateRequest(BaseModel):
     
     # Fuel specific fields (Milestone 1C)
     fuel_quantity_liters: Optional[float] = Field(None, gt=0)
+    fuel_type: Optional[str] = "DIESEL"
+    price_per_liter: Optional[float] = None
+    fuel_station: Optional[str] = None
     odometer_reading: Optional[float] = Field(None, ge=0)
     is_full_tank: Optional[bool] = None
 
@@ -69,6 +72,11 @@ class ExpenseResponse(BaseModel):
     vehicle_id: Optional[int] = None
     driver_id: Optional[int] = None
     trip_id: Optional[int] = None
+    fuel_liters: Optional[float] = None
+    fuel_type: Optional[str] = None
+    price_per_liter: Optional[float] = None
+    fuel_station: Optional[str] = None
+    odometer: Optional[float] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -333,6 +341,10 @@ async def create_expense(
 
     business_id = f"exp_{uuid.uuid4().hex[:12]}"
 
+    price_per_l = payload.price_per_liter
+    if not price_per_l and payload.fuel_quantity_liters and payload.fuel_quantity_liters > 0:
+        price_per_l = round(payload.amount / payload.fuel_quantity_liters, 2)
+
     expense = Expense(
         business_id=business_id,
         category=cat_enum,
@@ -346,35 +358,18 @@ async def create_expense(
         driver_id=target_driver.id,
         company_id=target_driver.company_id,
         trip_id=payload.trip_id,
+        fuel_liters=payload.fuel_quantity_liters,
+        fuel_type=payload.fuel_type or "DIESEL",
+        price_per_liter=price_per_l,
+        fuel_station=payload.fuel_station or payload.description,
+        odometer=payload.odometer_reading,
+        expense_metadata={"is_full_tank": payload.is_full_tank} if payload.is_full_tank is not None else None,
         origin_type="driver_app",
         origin_id=f"driver_{target_driver.id}",
     )
 
     db.add(expense)
-    await db.flush()
-
-    if cat_enum == ExpenseCategory.FUEL and payload.fuel_quantity_liters is not None:
-        fuel_tx = FuelTransaction(
-            company_id=driver.company_id,
-            vehicle_id=payload.vehicle_id,
-            driver_id=driver.id,
-            trip_id=payload.trip_id,
-            expense_id=expense.id,
-            transaction_type=FuelTransactionType.FILL,
-            amount_liters=payload.fuel_quantity_liters,
-            fuel_type="DIESEL",
-            price_per_liter=payload.amount / payload.fuel_quantity_liters if payload.fuel_quantity_liters > 0 else 0,
-            total_cost=payload.amount,
-            odometer=payload.odometer_reading,
-            station=payload.description,
-            receipt_url=payload.receipt_url,
-            origin_type="driver_app",
-            origin_id=f"driver_{driver.id}",
-            timestamp=datetime.now(timezone.utc),
-            description=payload.description
-        )
-        db.add(fuel_tx)
-
+    # Note: FuelTransaction is NOT created here. It is only created upon manager approval.
     await db.commit()
     await db.refresh(expense)
 
@@ -393,6 +388,11 @@ async def create_expense(
         vehicle_id=expense.vehicle_id,
         driver_id=expense.driver_id,
         trip_id=expense.trip_id,
+        fuel_liters=expense.fuel_liters,
+        fuel_type=expense.fuel_type,
+        price_per_liter=expense.price_per_liter,
+        fuel_station=expense.fuel_station,
+        odometer=expense.odometer,
         created_at=expense.created_at,
     )
 
@@ -440,6 +440,11 @@ async def list_driver_expenses(
             vehicle_id=exp.vehicle_id,
             driver_id=exp.driver_id,
             trip_id=exp.trip_id,
+            fuel_liters=exp.fuel_liters,
+            fuel_type=exp.fuel_type,
+            price_per_liter=exp.price_per_liter,
+            fuel_station=exp.fuel_station,
+            odometer=exp.odometer,
             created_at=exp.created_at,
         )
         for exp in expenses

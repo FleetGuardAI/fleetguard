@@ -5,10 +5,10 @@ Stores raw and filtered fuel level readings from IoT telematics gateways.
 
 from datetime import datetime
 
-from sqlalchemy import Integer, Float, DateTime, Boolean, ForeignKey
+from sqlalchemy import Integer, Float, DateTime, Boolean, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from database import Base
 
@@ -57,6 +57,13 @@ class FuelLog(Base):
         Boolean, nullable=False, default=False, index=True,
         comment="True if this reading triggered a CRITICAL_THEFT alert"
     )
+    alert_status: Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True, default="CRITICAL",
+        comment="CRITICAL, ACKNOWLEDGED, RESOLVED"
+    )
+    resolution_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    resolved_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # --- Meta ---
     created_at: Mapped[datetime] = mapped_column(
