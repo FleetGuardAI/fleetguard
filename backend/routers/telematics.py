@@ -3,6 +3,7 @@ FleetGuard / Vahan — Universal Telematics Ingestion Router
 Handles hardware GPS payloads from multi-protocol gateways, Traccar forwarders,
 direct cellular trackers, and webhook integrations.
 """
+import hmac
 import logging
 from typing import Annotated, Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Security, Request, status, Query
@@ -36,7 +37,8 @@ def verify_telematics_secret(
     api_key_header: Optional[str] = Security(webhook_header)
 ) -> bool:
     """
-    Validates the hardware provider webhook secret strictly from X-Telematics-Secret header.
+    Validates the hardware provider webhook secret strictly from X-Telematics-Secret header
+    using timing-safe constant-time comparison (FG-SEC-032).
     Query-string fallback is explicitly rejected to prevent credential leakage in proxy and server logs.
     """
     active_settings = _get_settings(request)
@@ -47,7 +49,17 @@ def verify_telematics_secret(
             detail="Telematics ingestion not configured"
         )
     
-    if not api_key_header or api_key_header != expected_secret:
+    if not api_key_header:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid telematics secret"
+        )
+
+    # Constant-time comparison to prevent side-channel timing attacks (FG-SEC-032)
+    if not hmac.compare_digest(
+        api_key_header.encode("utf-8"),
+        expected_secret.encode("utf-8")
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid telematics secret"
