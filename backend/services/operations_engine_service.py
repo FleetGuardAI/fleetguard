@@ -17,9 +17,11 @@ from models.fuel_domain import FuelTransaction
 from models.fuel_log import FuelLog
 from models.maintenance_domain import MaintenanceRecord
 from models.ticket import Ticket, TicketStatus
+from models.asset_domain import Asset, AssetType
+from models.location_tracking import VehicleCurrentLocation, LocationSource
 from schemas.operations_engine import (
     FleetMetrics, TripMetrics, DriverMetrics, FinancialMetrics,
-    MaintenanceMetrics, OperationalAlert, InsightCard,
+    MaintenanceMetrics, TelemetryCoverageMetrics, OperationalAlert, InsightCard,
     OperationsEngineData, OperationsEngineResponse
 )
 
@@ -43,6 +45,7 @@ class OperationsEngineService:
                 drivers=DriverMetrics(),
                 financials=FinancialMetrics(),
                 maintenance=MaintenanceMetrics(),
+                telemetry=TelemetryCoverageMetrics(),
                 alerts=[],
                 insights=[],
                 generated_at=generated_at
@@ -56,6 +59,7 @@ class OperationsEngineService:
         vehicle_rows = vehicle_res.all()
 
         total_vehicles = len(vehicle_rows)
+        vehicle_ids = [v[0] for v in vehicle_rows]
         active_vehicles = 0
         for v in vehicle_rows:
             st = str(v.status).upper() if v.status else ""
@@ -153,17 +157,134 @@ class OperationsEngineService:
             elif "PENDING" in st:
                 pending_expenses += amt
 
-        # Also incorporate manual FuelTransaction records if present
-        fuel_tx_stmt = select(func.coalesce(func.sum(FuelTransaction.total_cost), 0.0)).where(FuelTransaction.company_id == company_id)
+        # Single consistent accounting methodology:
+        # Expenses (category='FUEL', status IN ('APPROVED', 'RECORDED')) is the primary authoritative source.
+        # Only incorporate unlinked FuelTransaction records (where expense_id IS NULL)
+        # to guarantee refuel expenses are never counted twice.
+        fuel_tx_stmt = select(func.coalesce(func.sum(FuelTransaction.total_cost), 0.0)).where(
+            and_(
+                FuelTransaction.company_id == company_id,
+                FuelTransaction.expense_id.is_(None)
+            )
+        )
         fuel_tx_res = await db.execute(fuel_tx_stmt)
-        manual_fuel_cost = float(fuel_tx_res.scalar() or 0.0)
+        unlinked_fuel_cost = float(fuel_tx_res.scalar() or 0.0)
 
-        if manual_fuel_cost > 0 and fuel_expenses == 0:
-            fuel_expenses = manual_fuel_cost
-            total_expenses += manual_fuel_cost
+        fuel_expenses += unlinked_fuel_cost
+        total_expenses += unlinked_fuel_cost
 
         net_profit = trip_revenue - total_expenses
         profit_margin = round((net_profit / trip_revenue * 100), 1) if trip_revenue > 0 else 0.0
+
+        # -------------------------------------------------------------
+        # 4B. UNIVERSAL TELEMETRY COVERAGE (Phase 10)
+        # -------------------------------------------------------------
+        # Query active hardware assets for this company
+        asset_stmt = select(
+            Asset.current_vehicle_id,
+            Asset.connection_status,
+            Asset.last_communication_at
+        ).where(
+            Asset.company_id == company_id,
+            Asset.current_vehicle_id.is_not(None)
+        )
+        asset_res = await db.execute(asset_stmt)
+        asset_rows = asset_res.all()
+
+        # Map vehicle_id -> asset info
+        vehicle_hw_map = {}
+        for a_vid, a_status, a_last_comm in asset_rows:
+            vehicle_hw_map[a_vid] = (a_status, a_last_comm)
+
+        # Query latest VehicleCurrentLocation records for this company's vehicles
+        vcl_rows = []
+        if vehicle_ids:
+            vcl_stmt = select(
+                VehicleCurrentLocation.vehicle_id,
+                VehicleCurrentLocation.source,
+                VehicleCurrentLocation.last_timestamp
+            ).where(
+                VehicleCurrentLocation.vehicle_id.in_(vehicle_ids)
+            )
+            vcl_res = await db.execute(vcl_stmt)
+            vcl_rows = vcl_res.all()
+
+        vehicle_vcl_map = {}
+        for v_vid, v_src, v_ts in vcl_rows:
+            if v_vid not in vehicle_vcl_map:
+                vehicle_vcl_map[v_vid] = []
+            vehicle_vcl_map[v_vid].append((v_src, v_ts))
+
+        gps_connected = 0
+        driver_app_tracked = 0
+        manual_tracked = 0
+        stale_telemetry = 0
+        untracked = 0
+        stale_threshold_mins = 15
+
+        for vid in vehicle_ids:
+            tracked_for_vehicle = False
+
+            # 1. Check Hardware GPS / Traccar / Provider Asset
+            if vid in vehicle_hw_map:
+                hw_status, hw_last_comm = vehicle_hw_map[vid]
+                if hw_last_comm:
+                    comm_ts = hw_last_comm if hw_last_comm.tzinfo else hw_last_comm.replace(tzinfo=timezone.utc)
+                    age_mins = (now_utc - comm_ts).total_seconds() / 60.0
+                    if age_mins <= stale_threshold_mins and str(hw_status).upper() not in ("DISCONNECTED", "ERROR"):
+                        gps_connected += 1
+                    else:
+                        stale_telemetry += 1
+                else:
+                    stale_telemetry += 1
+                tracked_for_vehicle = True
+
+            # 2. If no hardware, check Driver App or Manual in VehicleCurrentLocation
+            elif vid in vehicle_vcl_map:
+                v_sources = vehicle_vcl_map[vid]
+                app_pts = [pt for pt in v_sources if pt[0] in (LocationSource.PHONE_GPS, LocationSource.DRIVER_APP)]
+                manual_pts = [pt for pt in v_sources if pt[0] == LocationSource.MANUAL]
+
+                if app_pts:
+                    app_ts = app_pts[0][1]
+                    if app_ts:
+                        ts = app_ts if app_ts.tzinfo else app_ts.replace(tzinfo=timezone.utc)
+                        age_mins = (now_utc - ts).total_seconds() / 60.0
+                        if age_mins <= stale_threshold_mins:
+                            driver_app_tracked += 1
+                        else:
+                            stale_telemetry += 1
+                    else:
+                        stale_telemetry += 1
+                    tracked_for_vehicle = True
+                elif manual_pts:
+                    manual_ts = manual_pts[0][1]
+                    if manual_ts:
+                        ts = manual_ts if manual_ts.tzinfo else manual_ts.replace(tzinfo=timezone.utc)
+                        age_hours = (now_utc - ts).total_seconds() / 3600.0
+                        if age_hours <= 24:
+                            manual_tracked += 1
+                        else:
+                            stale_telemetry += 1
+                    else:
+                        manual_tracked += 1
+                    tracked_for_vehicle = True
+
+            if not tracked_for_vehicle:
+                untracked += 1
+
+        active_tracked = gps_connected + driver_app_tracked + manual_tracked
+        coverage_pct = round((active_tracked / total_vehicles * 100), 1) if total_vehicles > 0 else 0.0
+
+        telemetry_metrics = TelemetryCoverageMetrics(
+            total_vehicles=total_vehicles,
+            gps_connected=gps_connected,
+            driver_app_tracked=driver_app_tracked,
+            manual_tracked=manual_tracked,
+            untracked=untracked,
+            stale=stale_telemetry,
+            coverage_percentage=coverage_pct
+        )
 
         # -------------------------------------------------------------
         # 5. MAINTENANCE METRICS
@@ -282,6 +403,18 @@ class OperationsEngineService:
                 action_link="/dashboard/trips"
             ))
 
+        if untracked > 0 and total_vehicles > 0 and coverage_pct < 80.0:
+            alerts.append(OperationalAlert(
+                id="alert_telemetry_gap",
+                severity="medium" if coverage_pct >= 50 else "high",
+                category="fleet",
+                title="Telemetry Blindspots Detected",
+                message=f"{untracked} vehicle(s) currently untracked ({coverage_pct:.0f}% coverage). Assign hardware or enable Driver App tracking.",
+                timestamp=generated_at,
+                action_label="Review Assets",
+                action_link="/dashboard/assets/hardware"
+            ))
+
         # -------------------------------------------------------------
         # 7. STRUCTURED INSIGHT CARDS
         # -------------------------------------------------------------
@@ -359,6 +492,18 @@ class OperationsEngineService:
             description="Preventive Fleet Maintenance"
         ))
 
+        # Telemetry Coverage Card (Phase 10 Universal Telemetry)
+        insights.append(InsightCard(
+            id="telemetry_coverage",
+            type="efficiency",
+            title="Telemetry Coverage",
+            primaryValue=f"{coverage_pct:.1f}%",
+            secondaryValue=f"{gps_connected} GPS · {driver_app_tracked} Driver App · {manual_tracked} Manual" if total_vehicles > 0 else "No registered vehicles",
+            trend=f"{untracked} untracked" if untracked > 0 else "100% Tracked",
+            status="Healthy" if coverage_pct >= 80 else ("Attention" if coverage_pct >= 40 else "Critical"),
+            description="Universal Telemetry Coverage"
+        ))
+
         return OperationsEngineData(
             fleet=FleetMetrics(
                 total_vehicles=total_vehicles,
@@ -392,6 +537,7 @@ class OperationsEngineService:
                 pending=pending_maintenance,
                 overdue=overdue_maintenance
             ),
+            telemetry=telemetry_metrics,
             alerts=alerts,
             insights=insights,
             generated_at=generated_at

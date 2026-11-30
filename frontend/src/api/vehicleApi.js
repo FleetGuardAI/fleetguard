@@ -25,6 +25,15 @@ function normalizeVehicle(v) {
     ownership_info: v.ownership_info || null,
     assigned_driver: v.assigned_driver || null,
     location: v.location || null,
+    telemetry_source: v.telemetry_source || 'NONE',
+    telemetry_status: v.telemetry_status || 'NO_DEVICE',
+    last_known_lat: v.last_known_lat ?? null,
+    last_known_lng: v.last_known_lng ?? null,
+    last_known_speed: v.last_known_speed ?? null,
+    last_known_ignition: v.last_known_ignition ?? null,
+    last_telemetry_at: v.last_telemetry_at ?? null,
+    telemetry_message: v.telemetry_message || null,
+    manual_location_notes: v.manual_location_notes || null,
   };
 }
 
@@ -115,17 +124,21 @@ export async function deleteVehicle(id) {
   }
 }
 
+export async function updateManualLocation(vehicleId, payload) {
+  return await api.post(`/v1/vehicles/${vehicleId}/manual-location`, payload);
+}
+
 export async function getVehicleHistory(id, hours = 24) {
   try {
     const fuelLogs = await api.fuel.getLogs(id, hours);
     return (fuelLogs || []).map((log, idx) => ({
       id: log.id || idx + 1,
       date: log.timestamp,
-      status: log.speed > 0 ? 'moving' : 'stopped',
-      speed: log.speed || 0,
+      status: log.speed > 0 ? 'moving' : (log.speed === 0 ? 'stopped' : 'unknown'),
+      speed: log.speed !== null && log.speed !== undefined ? log.speed : null,
       location: log.latitude && log.longitude
         ? `${log.latitude.toFixed(4)}, ${log.longitude.toFixed(4)}`
-        : null,
+        : 'Location unavailable',
       fuelLevel: log.filtered_level || log.raw_level || 0,
     }));
   } catch {

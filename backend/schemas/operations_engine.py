@@ -44,6 +44,16 @@ class MaintenanceMetrics(BaseModel):
     overdue: int = Field(0, description="Scheduled maintenance past due date")
 
 
+class TelemetryCoverageMetrics(BaseModel):
+    total_vehicles: int = Field(0, description="Total registered vehicles")
+    gps_connected: int = Field(0, description="Vehicles with live hardware or GPS provider feeds")
+    driver_app_tracked: int = Field(0, description="Vehicles tracked via active driver companion app")
+    manual_tracked: int = Field(0, description="Vehicles with manual location reports")
+    untracked: int = Field(0, description="Vehicles with no telemetry hardware or device")
+    stale: int = Field(0, description="Vehicles whose last location update exceeds threshold")
+    coverage_percentage: float = Field(0.0, description="Percentage of fleet with active tracking")
+
+
 class OperationalAlert(BaseModel):
     id: str
     severity: str = Field(..., description="critical, high, medium, info")
@@ -72,6 +82,7 @@ class OperationsEngineData(BaseModel):
     drivers: DriverMetrics
     financials: FinancialMetrics
     maintenance: MaintenanceMetrics
+    telemetry: TelemetryCoverageMetrics = Field(default_factory=TelemetryCoverageMetrics)
     alerts: List[OperationalAlert] = []
     insights: List[InsightCard] = []
     generated_at: str

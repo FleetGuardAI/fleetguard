@@ -50,6 +50,15 @@ const mockFullData = {
       pending: 3,
       overdue: 1,
     },
+    telemetry: {
+      total_vehicles: 12,
+      gps_connected: 8,
+      driver_app_tracked: 2,
+      manual_tracked: 0,
+      untracked: 2,
+      stale: 0,
+      coverage_percentage: 83.3,
+    },
     alerts: [
       {
         id: 'alert_delayed_trips',
@@ -108,6 +117,7 @@ const mockEmptyData = {
     drivers: { total: 0, active: 0, assigned: 0, unassigned: 0 },
     financials: { revenue: 0, expenses: 0, fuel_expenses: 0, maintenance_expenses: 0, net_profit: 0, profit_margin: 0 },
     maintenance: { pending: 0, overdue: 0 },
+    telemetry: { total_vehicles: 0, gps_connected: 0, driver_app_tracked: 0, manual_tracked: 0, untracked: 0, stale: 0, coverage_percentage: 0 },
     alerts: [],
     insights: [],
     generated_at: '2026-11-30T10:00:00Z',
@@ -132,6 +142,7 @@ describe('OperationsEngine Component', () => {
       // Quick-stats ribbon
       expect(screen.getByText('50%')).toBeInTheDocument();
       expect(screen.getByText('37.8%')).toBeInTheDocument();
+      expect(screen.getByText('83.3%')).toBeInTheDocument();
       expect(screen.getByText('Delayed Trips Alert')).toBeInTheDocument();
       expect(screen.getByText('View Trips')).toBeInTheDocument();
 

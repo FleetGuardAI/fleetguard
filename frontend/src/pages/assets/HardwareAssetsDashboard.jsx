@@ -313,12 +313,24 @@ export default function HardwareAssetsDashboard() {
                 <MapPin className="w-3 h-3 text-brand-600 shrink-0" />
                 {item.last_known_address || `${item.last_known_lat.toFixed(4)}, ${item.last_known_lng.toFixed(4)}`}
               </span>
-              <span className="text-[10px] text-content-muted font-medium">
-                {Math.round(item.last_known_speed || 0)} km/h • {item.last_known_ignition ? 'Ignition ON' : 'Ignition OFF'}
+              <span className="text-[10px] text-content-muted font-medium flex items-center gap-1.5 flex-wrap">
+                {item.last_known_speed !== null && item.last_known_speed !== undefined ? (
+                  <span>{Math.round(item.last_known_speed)} km/h</span>
+                ) : (
+                  <span className="text-content-muted">Speed: N/A</span>
+                )}
+                <span>•</span>
+                {item.last_known_ignition === true ? (
+                  <span className="text-green-600 font-semibold">Ignition ON</span>
+                ) : item.last_known_ignition === false ? (
+                  <span className="text-content-muted">Ignition OFF</span>
+                ) : (
+                  <span className="text-content-muted">Ignition: N/A</span>
+                )}
               </span>
             </div>
           ) : (
-            <span className="text-content-muted italic">No fix yet</span>
+            <span className="text-content-muted italic">Location unavailable</span>
           )}
         </div>
       ),

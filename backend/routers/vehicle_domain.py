@@ -14,12 +14,13 @@ from infrastructure.uow import AbstractUnitOfWork
 from services.vehicle_service import VehicleService
 from models.vehicle_domain import Vehicle, VehicleStatus
 from models.operational_event import OperationalEvent, EventType, EntityType, CaptureMethod
-from models.user import User
-from schemas.vehicle_domain import VehicleResponse, VehicleCreate, VehicleUpdated
+from models.location_tracking import VehicleCurrentLocation, VehicleLocation, LocationSource
+from models.user import User, UserRole
+from schemas.vehicle_domain import VehicleResponse, VehicleCreate, VehicleUpdated, ManualLocationCreate, ManualLocationResponse
 from schemas.vehicle_economics import VehicleEconomicsResponse, FleetRollUpResponse
 from services.vehicle_economics_service import VehicleEconomicsService
+from services.telemetry_resolver import TelemetryResolver
 from services.auth_service import get_current_user, requires_role
-from models.user import User, UserRole
 
 router = APIRouter(prefix="/v1", tags=["Vehicle Domain"])
 
@@ -32,9 +33,10 @@ async def list_vehicles(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     uow: AbstractUnitOfWork = Depends(get_read_uow),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> List[VehicleResponse]:
-    """List all vehicles with optional active, search, and status filters."""
+    """List all vehicles with optional active, search, and status filters, enriched with live telemetry."""
     service = VehicleService(uow)
     vehicles = await service.search_vehicles(
         is_active=is_active, 
@@ -44,21 +46,132 @@ async def list_vehicles(
         search=search,
         status=status
     )
-    return [VehicleResponse.model_validate(v) for v in vehicles]
+    return await TelemetryResolver.resolve_vehicles_telemetry(db, vehicles, current_user.company_id)
 
 
 @router.get("/vehicles/{vehicle_id}", response_model=VehicleResponse)
 async def get_vehicle(
     vehicle_id: int, 
     uow: AbstractUnitOfWork = Depends(get_read_uow),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> VehicleResponse:
-    """Get a single vehicle by ID."""
+    """Get a single vehicle by ID enriched with multi-source live telemetry."""
     service = VehicleService(uow)
     vehicle = await service.get_vehicle(vehicle_id, company_id=current_user.company_id)
     if not vehicle:
         raise HTTPException(404, f"Vehicle {vehicle_id} not found")
-    return VehicleResponse.model_validate(vehicle)
+    resolved = await TelemetryResolver.resolve_vehicles_telemetry(db, [vehicle], current_user.company_id)
+    return resolved[0]
+
+
+@router.post("/vehicles/{vehicle_id}/manual-location", response_model=ManualLocationResponse)
+async def update_manual_location(
+    vehicle_id: int,
+    payload: ManualLocationCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> ManualLocationResponse:
+    """
+    Manually record or update a vehicle's location with explicit MANUAL source attribution.
+    Enforces tenant isolation: vehicle must belong to current_user.company_id.
+    """
+    vehicle = await db.get(Vehicle, vehicle_id)
+    if not vehicle or vehicle.company_id != current_user.company_id:
+        raise HTTPException(status_code=404, detail=f"Vehicle {vehicle_id} not found")
+
+    now = datetime.now(timezone.utc)
+    obs_time = payload.timestamp or now
+    if obs_time.tzinfo is None:
+        obs_time = obs_time.replace(tzinfo=timezone.utc)
+
+    # 1. Update or create VehicleCurrentLocation
+    vcl_res = await db.execute(
+        select(VehicleCurrentLocation).where(
+            VehicleCurrentLocation.vehicle_id == vehicle_id,
+            VehicleCurrentLocation.source == LocationSource.MANUAL
+        ).limit(1)
+    )
+    vcl = vcl_res.scalar_one_or_none()
+    meta = {
+        "notes": payload.notes,
+        "address": payload.address,
+        "reported_by_user_id": current_user.id,
+        "reported_by_email": current_user.email
+    }
+
+    if not vcl:
+        vcl = VehicleCurrentLocation(
+            vehicle_id=vehicle_id,
+            source=LocationSource.MANUAL,
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            speed=None,
+            heading=None,
+            accuracy=None,
+            last_timestamp=obs_time,
+            last_received_at=now,
+            source_metadata=meta
+        )
+        db.add(vcl)
+    else:
+        vcl.latitude = payload.latitude
+        vcl.longitude = payload.longitude
+        vcl.speed = None
+        vcl.heading = None
+        vcl.accuracy = None
+        vcl.last_timestamp = obs_time
+        vcl.last_received_at = now
+        vcl.source_metadata = meta
+
+    # 2. Historical location audit log
+    vl = VehicleLocation(
+        vehicle_id=vehicle_id,
+        company_id=current_user.company_id,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        speed=None,
+        heading=None,
+        accuracy=None,
+        timestamp=obs_time,
+        source=LocationSource.MANUAL,
+        source_metadata=meta
+    )
+    db.add(vl)
+
+    # 3. Log Operational Event
+    event = OperationalEvent(
+        company_id=current_user.company_id,
+        event_type=EventType.VEHICLE_UPDATED,
+        entity_type=EntityType.VEHICLE,
+        entity_id=vehicle.registration_number,
+        occurred_at=obs_time,
+        capture_method=CaptureMethod.MANUAL_INPUT,
+        payload={
+            "action": "manual_location_update",
+            "latitude": payload.latitude,
+            "longitude": payload.longitude,
+            "address": payload.address,
+            "notes": payload.notes,
+            "user_id": current_user.id
+        }
+    )
+    db.add(event)
+
+    await db.commit()
+
+    return ManualLocationResponse(
+        success=True,
+        vehicle_id=vehicle.id,
+        registration_number=vehicle.registration_number,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        address=payload.address,
+        notes=payload.notes,
+        source="MANUAL",
+        timestamp=obs_time,
+        message=f"Manual location recorded for vehicle {vehicle.registration_number}"
+    )
 
 
 @router.post("/vehicles", response_model=VehicleResponse, status_code=status.HTTP_201_CREATED)

@@ -26,9 +26,13 @@ from models.vehicle_domain import Vehicle, VehicleStatus
 from models.driver_domain import Driver, DriverStatus
 from models.trip_domain import Trip, TripStatus
 from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
+from models.fuel_domain import FuelTransaction
 from models.maintenance_domain import MaintenanceRecord, MaintenanceStatus
 from models.ticket import Ticket, TicketStatus
+from models.asset_domain import Asset, AssetType, ConnectionStatus, ConnectionType
+from models.location_tracking import VehicleCurrentLocation, LocationSource
 from services.operations_engine_service import OperationsEngineService
+from services.telemetry_resolver import TelemetryResolver
 
 
 async def run_all_tests():
@@ -195,6 +199,65 @@ async def run_all_tests():
         session.add(m1)
         await session.commit()
 
+        # 7. Fuel Transactions (Testing Anti-Double Counting):
+        # Linked fuel transaction (expense_id = e1.id) -> 30,000 (already in e1)
+        ft_linked = FuelTransaction(
+            company_id=701,
+            vehicle_id=v1.id,
+            expense_id=e1.id,
+            transaction_type=models.fuel_domain.FuelTransactionType.FILL,
+            amount_liters=300.0,
+            total_cost=30000.0,
+            timestamp=now - timedelta(days=1)
+        )
+        # Unlinked fuel transaction (expense_id = None) -> 5,000 (new unrecorded fuel cost)
+        ft_unlinked = FuelTransaction(
+            company_id=701,
+            vehicle_id=v2.id,
+            expense_id=None,
+            transaction_type=models.fuel_domain.FuelTransactionType.FILL,
+            amount_liters=50.0,
+            total_cost=5000.0,
+            timestamp=now - timedelta(hours=5)
+        )
+        session.add_all([ft_linked, ft_unlinked])
+        await session.commit()
+
+        # 8. Hardware Asset & Manual Telemetry Tracking:
+        # Asset 1 assigned to v1: Hardware GPS, connected and fresh
+        hw_asset = Asset(
+            company_id=701,
+            business_id="AST-GPS-01",
+            asset_type=AssetType.GPS_DEVICE,
+            device_name="Teltonika FMB920",
+            current_vehicle_id=v1.id,
+            connection_status=ConnectionStatus.CONNECTED,
+            connection_type=ConnectionType.DIRECT_HARDWARE,
+            last_communication_at=now - timedelta(minutes=3),
+            last_known_lat=19.0760,
+            last_known_lng=72.8777,
+            last_known_speed=45.0,
+            last_known_ignition=True
+        )
+        session.add(hw_asset)
+
+        # Vehicle 2: Manual Location Report (no hardware)
+        vcl_manual = VehicleCurrentLocation(
+            vehicle_id=v2.id,
+            source=LocationSource.MANUAL,
+            latitude=28.7041,
+            longitude=77.1025,
+            speed=None,
+            heading=None,
+            last_timestamp=now - timedelta(hours=2),
+            last_received_at=now - timedelta(hours=2),
+            source_metadata={"notes": "Parked at Delhi yard"}
+        )
+        session.add(vcl_manual)
+
+        # Vehicle 3: Legacy Untracked Vehicle (NO device, NO location)
+        await session.commit()
+
         # -------------------------------------------------------------
         # Verify Company A Aggregation
         # -------------------------------------------------------------
@@ -224,14 +287,43 @@ async def run_all_tests():
         print("  ✓ Driver metrics validated (2 active, 1 assigned, 1 unassigned)")
 
         print("  -> Company A Financials:", data_a.financials)
-        # Revenue = 60,000 + 90,000 = 150,000; Expenses = 30k + 15k + 5k = 50,000
+        # Revenue = 60k + 90k = 150,000
+        # Expenses: e1(30k) + e2(15k) + e3(5k) + unlinked fuel(5k) = 55,000 (ft_linked is NOT duplicated!)
         assert data_a.financials.revenue == 150000.0
-        assert data_a.financials.expenses == 50000.0
-        assert data_a.financials.fuel_expenses == 30000.0
+        assert data_a.financials.expenses == 55000.0, f"Expected 55k without double counting, got {data_a.financials.expenses}"
+        assert data_a.financials.fuel_expenses == 35000.0, f"Expected 35k fuel expense, got {data_a.financials.fuel_expenses}"
         assert data_a.financials.maintenance_expenses == 15000.0
-        assert data_a.financials.net_profit == 100000.0
-        assert round(data_a.financials.profit_margin, 1) == 66.7
-        print("  ✓ Financial metrics validated (Revenue: ₹150k, Exp: ₹50k, Net Profit: ₹100k, Margin: 66.7%)")
+        assert data_a.financials.net_profit == 95000.0, f"Expected 95k net profit, got {data_a.financials.net_profit}"
+        assert round(data_a.financials.profit_margin, 1) == 63.3
+        print("  ✓ Financial anti-double-counting validated: ft_linked (₹30k) ignored, unlinked (₹5k) incorporated cleanly.")
+
+        print("  -> Company A Telemetry Coverage:", data_a.telemetry)
+        assert data_a.telemetry.total_vehicles == 3
+        assert data_a.telemetry.gps_connected == 1, f"Expected 1 GPS connected, got {data_a.telemetry.gps_connected}"
+        assert data_a.telemetry.manual_tracked == 1, f"Expected 1 manual tracked, got {data_a.telemetry.manual_tracked}"
+        assert data_a.telemetry.untracked == 1, f"Expected 1 untracked legacy truck, got {data_a.telemetry.untracked}"
+        assert round(data_a.telemetry.coverage_percentage, 1) == 66.7
+        print("  ✓ Universal Telemetry Coverage validated: 1 GPS, 1 Manual, 1 Legacy untracked (66.7% coverage)")
+
+        # Verify TelemetryResolver for honest telemetry
+        resolved_v = await TelemetryResolver.resolve_vehicles_telemetry(session, [v1, v2, v3], 701)
+        assert resolved_v[0].telemetry_source == "DIRECT_HARDWARE"
+        assert resolved_v[0].telemetry_status == "CONNECTED"
+        assert resolved_v[0].last_known_speed == 45.0
+        assert resolved_v[0].last_known_ignition is True
+
+        assert resolved_v[1].telemetry_source == "MANUAL"
+        assert resolved_v[1].telemetry_status == "CONNECTED"
+        assert resolved_v[1].last_known_speed is None  # NOT 0!
+        assert resolved_v[1].last_known_ignition is None  # NOT False!
+        assert resolved_v[1].manual_location_notes == "Parked at Delhi yard"
+
+        assert resolved_v[2].telemetry_source == "NONE"
+        assert resolved_v[2].telemetry_status == "NO_DEVICE"
+        assert resolved_v[2].last_known_speed is None  # NOT 0!
+        assert resolved_v[2].last_known_ignition is None  # NOT False!
+        assert resolved_v[2].last_known_lat is None
+        print("  ✓ Honest Telemetry Resolution validated: Untracked truck has speed=None, ignition=None, NO_DEVICE.")
 
         print("  -> Company A Maintenance:", data_a.maintenance)
         assert data_a.maintenance.pending == 1
@@ -259,7 +351,10 @@ async def run_all_tests():
         assert data_b.financials.expenses == 50000.0, f"Company B expense should be 50k, got {data_b.financials.expenses}"
         assert data_b.financials.net_profit == 90000.0
         assert data_b.maintenance.pending == 0, "Company A's overdue maintenance must not leak to Company B"
-        assert len(data_b.alerts) == 0, "Company B should have 0 alerts"
+        # Verify Company B does NOT have any Company A operational alerts (delayed trips, overdue maintenance)
+        b_alert_ids = [a.id for a in data_b.alerts]
+        assert "alert_delayed_trips" not in b_alert_ids, "Company A delayed trip alert leaked to Company B"
+        assert "alert_overdue_maint" not in b_alert_ids, "Company A overdue maintenance alert leaked to Company B"
         print("  ✓ Strict multi-tenancy confirmed: ZERO data leakage between Company A and Company B.")
 
     await engine.dispose()

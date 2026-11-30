@@ -17,9 +17,34 @@ if TYPE_CHECKING:
     from models.driver_domain import Driver
 
 
+class TelemetrySource(str, enum.Enum):
+    DIRECT_HARDWARE = "DIRECT_HARDWARE"
+    GPS_PROVIDER = "GPS_PROVIDER"
+    TRACCAR = "TRACCAR"
+    DRIVER_APP = "DRIVER_APP"
+    MANUAL = "MANUAL"
+    NONE = "NONE"
+
+
+class TelemetryStatus(str, enum.Enum):
+    CONNECTED = "CONNECTED"
+    DISCONNECTED = "DISCONNECTED"
+    PENDING = "PENDING"
+    NO_DEVICE = "NO_DEVICE"
+    PERMISSION_DENIED = "PERMISSION_DENIED"
+    STALE = "STALE"
+    MAINTENANCE = "MAINTENANCE"
+
+
 class LocationSource(str, enum.Enum):
     PHONE_GPS = "PHONE_GPS"
     HARDWARE_GPS = "HARDWARE_GPS"
+    DIRECT_HARDWARE = "DIRECT_HARDWARE"
+    GPS_PROVIDER = "GPS_PROVIDER"
+    TRACCAR = "TRACCAR"
+    DRIVER_APP = "DRIVER_APP"
+    MANUAL = "MANUAL"
+    NONE = "NONE"
 
 
 class AlertType(str, enum.Enum):

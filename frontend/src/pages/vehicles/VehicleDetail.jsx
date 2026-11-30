@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Edit2, Trash2, Calendar, Fuel, Info, Route, ShieldAlert, Zap } from 'lucide-react';
-import { getVehicleById, getVehicleHistory, deleteVehicle } from '@/api/vehicleApi';
+import { ArrowLeft, Edit2, Trash2, Calendar, Fuel, Info, Route, ShieldAlert, Zap, MapPin, Radio } from 'lucide-react';
+import { getVehicleById, getVehicleHistory, deleteVehicle, updateManualLocation } from '@/api/vehicleApi';
 import { Button } from '@/components/ui/Button';
 import { Card, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
@@ -24,6 +24,44 @@ export default function VehicleDetail() {
 
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  // Manual Location State
+  const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [manualLat, setManualLat] = useState('');
+  const [manualLng, setManualLng] = useState('');
+  const [manualAddress, setManualAddress] = useState('');
+  const [manualNotes, setManualNotes] = useState('');
+  const [savingManual, setSavingManual] = useState(false);
+
+  const handleSaveManualLocation = async (e) => {
+    e.preventDefault();
+    const lat = parseFloat(manualLat);
+    const lng = parseFloat(manualLng);
+    if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      error('Invalid Coordinates', 'Please enter valid latitude (-90 to 90) and longitude (-180 to 180).');
+      return;
+    }
+    setSavingManual(true);
+    try {
+      await updateManualLocation(id, {
+        latitude: lat,
+        longitude: lng,
+        address: manualAddress || undefined,
+        notes: manualNotes || undefined,
+      });
+      success('Location Updated', `Manual location recorded for ${vehicle.license_plate}.`);
+      setManualModalOpen(false);
+      setManualLat('');
+      setManualLng('');
+      setManualAddress('');
+      setManualNotes('');
+      loadData();
+    } catch (err) {
+      error('Update Failed', err.message || 'Failed to record manual location.');
+    } finally {
+      setSavingManual(false);
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -79,11 +117,12 @@ export default function VehicleDetail() {
     {
       key: 'speed',
       label: 'Speed',
-      render: (item) => <span>{item.speed} km/h</span>
+      render: (item) => <span>{item.speed !== null && item.speed !== undefined ? `${item.speed} km/h` : 'N/A'}</span>
     },
     {
       key: 'location',
-      label: 'GPS Location'
+      label: 'GPS Location',
+      render: (item) => <span>{item.location || 'Location unavailable'}</span>
     },
     {
       key: 'fuelLevel',
@@ -137,6 +176,18 @@ export default function VehicleDetail() {
         <div className="flex gap-2">
           <Button
             variant="outline"
+            icon={<MapPin className="h-4 w-4 text-brand-600" />}
+            onClick={() => {
+              setManualLat(vehicle.last_known_lat !== null && vehicle.last_known_lat !== undefined ? String(vehicle.last_known_lat) : '');
+              setManualLng(vehicle.last_known_lng !== null && vehicle.last_known_lng !== undefined ? String(vehicle.last_known_lng) : '');
+              setManualAddress(vehicle.manual_location_notes || '');
+              setManualModalOpen(true);
+            }}
+          >
+            Update Location
+          </Button>
+          <Button
+            variant="outline"
             icon={<Edit2 className="h-4 w-4" />}
             onClick={() => navigate(`/dashboard/vehicles/${vehicle.id}/edit`)}
           >
@@ -184,6 +235,59 @@ export default function VehicleDetail() {
                 <Fuel className="h-3.5 w-3.5 text-content-muted" />
                 {vehicle.tank_capacity} L
               </span>
+            </div>
+
+            {/* Universal Telemetry Status Section */}
+            <div className="pt-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-content-muted block mb-2">Live Telemetry State</span>
+              <div className="p-3 bg-surface-alt rounded-lg border border-border space-y-2">
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-content-secondary">Source</span>
+                  <Badge variant={vehicle.telemetry_source && vehicle.telemetry_source !== 'NONE' ? 'brand' : 'neutral'} size="sm">
+                    {vehicle.telemetry_source || 'NONE'}
+                  </Badge>
+                </div>
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-content-secondary">Signal Status</span>
+                  <span className="font-medium text-content flex items-center gap-1.5">
+                    <span className={`w-2 h-2 rounded-full ${
+                      vehicle.telemetry_status === 'CONNECTED' ? 'bg-emerald-500 animate-pulse' : (vehicle.telemetry_status === 'STALE' ? 'bg-amber-400' : 'bg-slate-300')
+                    }`} />
+                    {vehicle.telemetry_status || 'NO_DEVICE'}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-content-secondary">Speed</span>
+                  <span className="font-mono text-content">
+                    {vehicle.last_known_speed !== null && vehicle.last_known_speed !== undefined ? `${Math.round(vehicle.last_known_speed)} km/h` : 'N/A'}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-content-secondary">Ignition</span>
+                  <span className="font-mono text-xs">
+                    {vehicle.last_known_ignition === true ? (
+                      <span className="text-emerald-600 font-semibold">ON</span>
+                    ) : vehicle.last_known_ignition === false ? (
+                      <span className="text-content-muted">OFF</span>
+                    ) : (
+                      <span className="text-content-muted italic">No Sensor</span>
+                    )}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-content-secondary">Coordinates</span>
+                  <span className="font-mono text-xs text-content">
+                    {vehicle.last_known_lat && vehicle.last_known_lng
+                      ? `${vehicle.last_known_lat.toFixed(4)}, ${vehicle.last_known_lng.toFixed(4)}`
+                      : 'Location unavailable'}
+                  </span>
+                </div>
+                {vehicle.telemetry_message && (
+                  <p className="text-[11px] text-content-muted italic pt-1 border-t border-border">
+                    {vehicle.telemetry_message}
+                  </p>
+                )}
+              </div>
             </div>
           </div>
         </Card>
@@ -335,6 +439,82 @@ export default function VehicleDetail() {
             </p>
           </div>
         </div>
+      </Modal>
+
+      {/* Manual Location Entry Modal */}
+      <Modal
+        open={manualModalOpen}
+        onClose={() => setManualModalOpen(false)}
+        title="Record Manual Location"
+        description={`Record an authoritative manual position report for vehicle ${vehicle.license_plate}.`}
+        closable={!savingManual}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setManualModalOpen(false)} disabled={savingManual}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={handleSaveManualLocation} loading={savingManual}>
+              Save Location
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handleSaveManualLocation} className="space-y-4">
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-content mb-1">
+                Latitude *
+              </label>
+              <input
+                type="number"
+                step="any"
+                placeholder="e.g. 19.0760"
+                value={manualLat}
+                onChange={(e) => setManualLat(e.target.value)}
+                required
+                className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-surface text-content focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-content mb-1">
+                Longitude *
+              </label>
+              <input
+                type="number"
+                step="any"
+                placeholder="e.g. 72.8777"
+                value={manualLng}
+                onChange={(e) => setManualLng(e.target.value)}
+                required
+                className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-surface text-content focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-content mb-1">
+              Location / Yard Name
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Nhava Sheva Terminal Yard B"
+              value={manualAddress}
+              onChange={(e) => setManualAddress(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-surface text-content focus:outline-none focus:ring-2 focus:ring-brand-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-content mb-1">
+              Operational Notes
+            </label>
+            <textarea
+              rows={2}
+              placeholder="e.g. Verified stationed at depot by supervisor. Ignition disconnected."
+              value={manualNotes}
+              onChange={(e) => setManualNotes(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-surface text-content focus:outline-none focus:ring-2 focus:ring-brand-500"
+            />
+          </div>
+        </form>
       </Modal>
     </div>
   );

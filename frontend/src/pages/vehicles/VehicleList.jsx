@@ -109,6 +109,36 @@ export default function VehicleList() {
       render: (v) => <span>{v.tank_capacity} L</span>
     },
     {
+      key: 'telemetry',
+      label: 'Telemetry',
+      render: (v) => {
+        const isTracked = v.telemetry_status === 'CONNECTED';
+        const isStale = v.telemetry_status === 'STALE';
+        const sourceLabel = {
+          'DIRECT_HARDWARE': 'Hardware GPS',
+          'TRACCAR': 'Traccar Feed',
+          'GPS_PROVIDER': 'GPS Provider',
+          'DRIVER_APP': 'Driver App',
+          'MANUAL': 'Manual Entry',
+          'NONE': 'No Device'
+        }[v.telemetry_source] || v.telemetry_source || 'No Device';
+
+        return (
+          <div className="flex flex-col gap-0.5 max-w-[170px]">
+            <div className="flex items-center gap-1.5">
+              <span className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+                isTracked ? 'bg-emerald-500 animate-pulse' : (isStale ? 'bg-amber-400' : 'bg-slate-300')
+              }`} />
+              <span className="text-xs font-medium text-content">{sourceLabel}</span>
+            </div>
+            <span className="text-[10px] text-content-muted truncate" title={v.telemetry_message}>
+              {v.telemetry_message || (isTracked ? 'Live Active' : 'Location unavailable')}
+            </span>
+          </div>
+        );
+      }
+    },
+    {
       key: 'is_active',
       label: 'Status',
       render: (v) => (

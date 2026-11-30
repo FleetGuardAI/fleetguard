@@ -22,7 +22,8 @@ import {
   CheckCircle2,
   ArrowUpRight,
   Clock,
-  Sparkles
+  Sparkles,
+  Radio
 } from 'lucide-react';
 import api from '@/api/client';
 
@@ -37,6 +38,7 @@ const INSIGHT_ICONS = {
   trip: Route,
   fuel: Fuel,
   driver: Users,
+  telemetry: Radio,
   default: Info
 };
 
@@ -207,6 +209,7 @@ export function OperationsEngine() {
   const trips = data?.trips || {};
   const financials = data?.financials || {};
   const drivers = data?.drivers || {};
+  const telemetry = data?.telemetry || {};
 
   return (
     <div className="w-full bg-white border border-border shadow-sm rounded-2xl p-6 relative">
@@ -222,7 +225,7 @@ export function OperationsEngine() {
             </h2>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-              Live Telemetry
+              {telemetry.coverage_percentage != null ? `${telemetry.coverage_percentage}% Live Telemetry` : 'Live Telemetry'}
             </span>
           </div>
           <p className="text-sm text-content-secondary mt-1">
@@ -266,7 +269,7 @@ export function OperationsEngine() {
       </div>
 
       {/* ── Operational Performance Quick-Stats Ribbon ── */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 mb-5">
         <div className="p-3.5 rounded-xl border border-border bg-surface-tertiary/40">
           <div className="flex items-center justify-between text-xs text-content-secondary mb-1">
             <span className="font-semibold uppercase tracking-wider text-[10px]">Fleet Utilization</span>
@@ -316,6 +319,22 @@ export function OperationsEngine() {
           </div>
           <p className="text-[11px] text-content-secondary mt-0.5 truncate">
             {drivers.assigned || 0} on duty · {drivers.unassigned || 0} standby
+          </p>
+        </div>
+
+        <div className="p-3.5 rounded-xl border border-border bg-surface-tertiary/40 col-span-2 md:col-span-1">
+          <div className="flex items-center justify-between text-xs text-content-secondary mb-1">
+            <span className="font-semibold uppercase tracking-wider text-[10px]">Telemetry Coverage</span>
+            <Radio className="w-3.5 h-3.5 text-emerald-600" />
+          </div>
+          <div className="text-xl font-bold text-content tabular-nums flex items-center gap-1.5">
+            <span>{telemetry.coverage_percentage != null ? `${telemetry.coverage_percentage}%` : '0%'}</span>
+            <span className={`w-2 h-2 rounded-full ${
+              (telemetry.coverage_percentage || 0) >= 80 ? 'bg-emerald-500' : ((telemetry.coverage_percentage || 0) >= 40 ? 'bg-amber-400' : 'bg-rose-400')
+            }`} />
+          </div>
+          <p className="text-[11px] text-content-secondary mt-0.5 truncate" title={`${telemetry.gps_connected || 0} GPS · ${telemetry.driver_app_tracked || 0} App · ${telemetry.untracked || 0} untracked`}>
+            {telemetry.gps_connected || 0} GPS · {telemetry.driver_app_tracked || 0} App · {telemetry.untracked || 0} untracked
           </p>
         </div>
       </div>
