@@ -307,6 +307,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("CORS SUPER ADMIN ALLOWED: %s", "https://super-admin-seven-sepia.vercel.app" in settings.CORS_ORIGINS)
 
     logger.info("✅ PostgreSQL database detected. Alembic manages the schema exclusively.")
+    try:
+        from infrastructure.database_patcher import apply_schema_patches
+        async with async_session_factory() as session:
+            await apply_schema_patches(session)
+    except Exception as patch_e:
+        logger.warning(f"Notice applying schema patches during startup: {patch_e}")
 
     # Database Migrations (Alembic) are now handled exclusively by the CI/CD pipeline
     # (see .github/workflows/backend-migrations.yml) to ensure safe, controlled schema updates.

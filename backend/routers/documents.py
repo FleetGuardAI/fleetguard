@@ -20,15 +20,25 @@ logger = logging.getLogger("fleetguard.routers.documents")
 
 from database import get_db
 from models.document import DocumentStorageStatus
-from schemas.document import DocumentResponse
+from schemas.document import (
+    DocumentResponse,
+    DocumentVerifyRequest,
+    DOCUMENT_CATEGORIES_MAP,
+    CategoriesResponse,
+    CategoryItem,
+    PermitEntityCreate,
+    PermitEntityUpdate,
+    PermitEntityResponse,
+)
 from services.document_service import DocumentService, DocumentNotFound
 from services.file_upload_service import read_bounded_file, MAX_OCR_FILE_SIZE_BYTES
 from routers.auth import get_current_user
 from models.user import User, UserRole
 from models.document import Document, DocumentVerificationStatus
-from schemas.document import DocumentVerifyRequest
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, or_, and_, func
 from models.driver_domain import Driver, VerificationStatus
+from models.vehicle_domain import Vehicle
+from models.permit_entity import PermitEntity
 
 router = APIRouter(
     prefix="/api/v1/documents",
@@ -39,6 +49,195 @@ router = APIRouter(
 def get_document_service(db: AsyncSession = Depends(get_db)) -> DocumentService:
     """Dependency provider for DocumentService."""
     return DocumentService(db)
+
+
+@router.get(
+    "/categories",
+    response_model=dict[str, list[CategoryItem]],
+    summary="Get document categories by entity type",
+)
+async def get_document_categories(
+    entity_type: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Returns entity-specific document categories.
+    Supported entity_type values: vehicle, driver, permit_entity (or permit/company).
+    If omitted, returns all categories grouped by entity type.
+    """
+    if entity_type:
+        norm_type = entity_type.lower()
+        if norm_type in ("permit", "company", "permit_entity"):
+            norm_type = "permit_entity"
+        elif norm_type in ("vehicles", "vehicle"):
+            norm_type = "vehicle"
+        elif norm_type in ("drivers", "driver"):
+            norm_type = "driver"
+        
+        categories = DOCUMENT_CATEGORIES_MAP.get(norm_type, DOCUMENT_CATEGORIES_MAP["vehicle"])
+        return {norm_type: [CategoryItem(**c) for c in categories]}
+    
+    return {
+        k: [CategoryItem(**c) for c in v]
+        for k, v in DOCUMENT_CATEGORIES_MAP.items()
+    }
+
+
+@router.get(
+    "/permit-entities",
+    response_model=list[PermitEntityResponse],
+    summary="List permit & license entities for company",
+)
+async def list_permit_entities(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    List all corporate/branch entities for permits and licenses for the current user's company.
+    Always includes a default Company General Permits entity.
+    """
+    company_id = current_user.company_id or 1
+    stmt = select(PermitEntity).where(
+        PermitEntity.company_id == company_id,
+        PermitEntity.status != "ARCHIVED"
+    ).order_by(PermitEntity.id.asc())
+    result = await db.execute(stmt)
+    entities = list(result.scalars().all())
+
+    # Count documents for each entity
+    doc_stmt = select(
+        Document.target_id,
+        func.count(Document.id).label("doc_count")
+    ).where(
+        Document.company_id == company_id,
+        func.lower(Document.target_type).in_(["permit", "permit_entity", "company"])
+    ).group_by(Document.target_id)
+    doc_res = await db.execute(doc_stmt)
+    doc_counts = {str(row[0]): row[1] for row in doc_res.fetchall() if row[0] is not None}
+
+    # Also count company general permit docs (target_id is 'company' or None or '0')
+    general_doc_count = sum(cnt for tid, cnt in doc_counts.items() if tid in ("company", "0", "None", str(company_id)))
+
+    # If default entity not present in DB, prepend synthetic default company entity
+    has_default = any(e.name == "Company General Permits" or e.entity_type == "Company" for e in entities)
+    response_entities = []
+
+    if not has_default:
+        default_entity = PermitEntity(
+            id=0,
+            company_id=company_id,
+            name="Company General Permits",
+            entity_type="Company",
+            registration_number="Fleet Corporate",
+            description="Fleet-wide corporate regulatory filings, GST, and trade licenses",
+            status="ACTIVE",
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow()
+        )
+        resp = PermitEntityResponse.model_validate(default_entity)
+        resp.document_count = general_doc_count
+        response_entities.append(resp)
+
+    for e in entities:
+        resp = PermitEntityResponse.model_validate(e)
+        count = doc_counts.get(str(e.id), 0)
+        if e.entity_type == "Company" or e.name == "Company General Permits":
+            count = max(count, general_doc_count)
+        resp.document_count = count
+        response_entities.append(resp)
+
+    return response_entities
+
+
+@router.post(
+    "/permit-entities",
+    response_model=PermitEntityResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a new permit entity",
+)
+async def create_permit_entity(
+    payload: PermitEntityCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Create a new compliance/permit entity (Branch, Transport Office, Business Unit, etc.).
+    """
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers cannot create permit entities")
+
+    company_id = current_user.company_id or 1
+    new_entity = PermitEntity(
+        company_id=company_id,
+        name=payload.name,
+        entity_type=payload.entity_type,
+        registration_number=payload.registration_number,
+        description=payload.description,
+        contact_person=payload.contact_person,
+        contact_number=payload.contact_number,
+        address=payload.address,
+        expiry_date=payload.expiry_date,
+        status=payload.status or "ACTIVE",
+    )
+    db.add(new_entity)
+    await db.commit()
+    await db.refresh(new_entity)
+    resp = PermitEntityResponse.model_validate(new_entity)
+    resp.document_count = 0
+    return resp
+
+
+@router.put(
+    "/permit-entities/{entity_id}",
+    response_model=PermitEntityResponse,
+    summary="Update a permit entity",
+)
+async def update_permit_entity(
+    entity_id: int,
+    payload: PermitEntityUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers cannot update permit entities")
+
+    company_id = current_user.company_id or 1
+    entity = await db.get(PermitEntity, entity_id)
+    if not entity or (current_user.role != UserRole.SUPER_ADMIN and entity.company_id != company_id):
+        raise HTTPException(status_code=404, detail="Permit entity not found")
+
+    update_data = payload.model_dump(exclude_unset=True)
+    for field, val in update_data.items():
+        if hasattr(entity, field):
+            setattr(entity, field, val)
+
+    entity.updated_at = datetime.utcnow()
+    await db.commit()
+    await db.refresh(entity)
+    return PermitEntityResponse.model_validate(entity)
+
+
+@router.delete(
+    "/permit-entities/{entity_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Archive or delete a permit entity",
+)
+async def delete_permit_entity(
+    entity_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers cannot delete permit entities")
+
+    company_id = current_user.company_id or 1
+    entity = await db.get(PermitEntity, entity_id)
+    if not entity or (current_user.role != UserRole.SUPER_ADMIN and entity.company_id != company_id):
+        raise HTTPException(status_code=404, detail="Permit entity not found")
+
+    entity.status = "ARCHIVED"
+    await db.commit()
+    return {"message": "Permit entity archived successfully", "id": entity_id}
 
 
 @router.post(
@@ -71,6 +270,7 @@ async def upload_document(
 
     # Convert UUID to string for the uploaded_by field
     user_id_str = str(current_user.id)
+    norm_target_type = target_type.strip().upper() if target_type else None
     
     try:
         return await service.upload_document(
@@ -81,7 +281,7 @@ async def upload_document(
             category=category,
             expiry_date=expiry_date,
             target_id=target_id,
-            target_type=target_type
+            target_type=norm_target_type
         )
     except HTTPException:
         raise
@@ -142,14 +342,17 @@ async def get_document(
 )
 async def list_documents(
     storage_status: Optional[DocumentStorageStatus] = None,
-    limit: int = 50,
+    target_type: Optional[str] = None,
+    target_id: Optional[str] = None,
+    limit: int = 1000,
     offset: int = 0,
     service: DocumentService = Depends(get_document_service),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    List documents with optional filtering by storage status.
+    List documents with multi-tenant filtering, case-insensitive target_type matching,
+    and automatic reconciliation with vehicle and driver document records.
     """
     company_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     
@@ -164,14 +367,155 @@ async def list_documents(
         if driver:
             driver_target_ids.append(str(driver.id))
 
-    return await service.list_documents(
+    # Fetch central documents table records
+    docs = list(await service.list_documents(
         status=storage_status,
         company_id=company_id,
         driver_user_id=driver_user_id,
         driver_target_ids=driver_target_ids,
+        target_type=target_type,
+        target_id=target_id,
         limit=limit,
         offset=offset,
-    )
+    ))
+
+    # Build deduplication index
+    seen_keys = set()
+    for d in docs:
+        key = (
+            (d.target_type or "").upper(),
+            str(d.target_id or ""),
+            (d.category or "").upper()
+        )
+        seen_keys.add(key)
+        if d.storage_path:
+            seen_keys.add(d.storage_path)
+        if d.raw_storage_path:
+            seen_keys.add(d.raw_storage_path)
+
+    from services.file_upload_service import storage_service
+
+    # Reconcile entity-stored documents if admin/super_admin
+    if current_user.role != UserRole.DRIVER and company_id:
+        norm_type = (target_type or "").lower()
+
+        # Reconcile Vehicles
+        if not norm_type or norm_type in ("vehicle", "vehicles"):
+            v_stmt = select(Vehicle).where(Vehicle.company_id == company_id)
+            if target_id:
+                target_id_str = str(target_id)
+                v_stmt = v_stmt.where(
+                    or_(
+                        Vehicle.id == int(target_id_str) if target_id_str.isdigit() else False,
+                        func.lower(Vehicle.registration_number) == target_id_str.lower()
+                    )
+                )
+            v_res = await db.execute(v_stmt)
+            vehicles = v_res.scalars().all()
+
+            vehicle_doc_map = [
+                ("rc_url", "RC", "Registration Certificate", None),
+                ("insurance_url", "Vehicle Insurance", "Insurance Policy", "insurance_expiry"),
+                ("puc_url", "PUC", "PUC Certificate", "puc_expiry"),
+                ("fitness_url", "Fitness Certificate", "Fitness Certificate", "fitness_expiry"),
+                ("permit_url", "National Permit", "Road Permit", "permit_expiry"),
+            ]
+
+            for veh in vehicles:
+                for attr, cat, label, exp_attr in vehicle_doc_map:
+                    url = getattr(veh, attr, None)
+                    if not url:
+                        continue
+
+                    key = ("VEHICLE", str(veh.id), cat.upper())
+                    if key in seen_keys or url in seen_keys:
+                        continue
+
+                    expiry_val = str(getattr(veh, exp_attr, None)) if exp_attr else None
+                    det_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"v_{veh.id}_{cat}")
+                    signed_url = storage_service.create_signed_url(url) or url
+
+                    doc_item = DocumentResponse(
+                        id=det_uuid,
+                        original_filename=f"{veh.registration_number}_{cat.replace(' ', '_')}.pdf" if url.endswith(".pdf") else f"{veh.registration_number}_{cat.replace(' ', '_')}.jpg",
+                        mime_type="application/pdf" if url.endswith(".pdf") else "image/jpeg",
+                        storage_path=signed_url,
+                        raw_storage_path=url,
+                        status=DocumentStorageStatus.AVAILABLE,
+                        verification_status=DocumentVerificationStatus.APPROVED,
+                        uploaded_by=f"system_vehicle_{veh.id}",
+                        company_id=veh.company_id,
+                        name=f"{veh.registration_number} - {label}",
+                        category=cat,
+                        expiry_date=expiry_val,
+                        target_id=str(veh.id),
+                        target_type="VEHICLE",
+                        created_at=datetime.utcnow(),
+                        updated_at=datetime.utcnow()
+                    )
+                    docs.append(doc_item)
+                    seen_keys.add(key)
+                    seen_keys.add(url)
+
+        # Reconcile Drivers
+        if not norm_type or norm_type in ("driver", "drivers"):
+            d_stmt = select(Driver).where(Driver.company_id == company_id)
+            if target_id:
+                target_id_str = str(target_id)
+                d_stmt = d_stmt.where(
+                    or_(
+                        Driver.id == int(target_id_str) if target_id_str.isdigit() else False,
+                        func.lower(Driver.name) == target_id_str.lower()
+                    )
+                )
+            d_res = await db.execute(d_stmt)
+            drivers = d_res.scalars().all()
+
+            driver_doc_map = [
+                ("license_front_url", "Driving License", "Driving License Front", "license_valid_until"),
+                ("license_back_url", "Driving License", "Driving License Back", None),
+                ("aadhaar_front_url", "Aadhaar Card", "Aadhaar Front", None),
+                ("aadhaar_back_url", "Aadhaar Card", "Aadhaar Back", None),
+                ("selfie_url", "Medical Fitness Certificate", "Driver Selfie & Medical Verification", None),
+            ]
+
+            for drv in drivers:
+                for attr, cat, label, exp_attr in driver_doc_map:
+                    url = getattr(drv, attr, None)
+                    if not url:
+                        continue
+
+                    key = ("DRIVER", str(drv.id), cat.upper())
+                    if key in seen_keys or url in seen_keys:
+                        continue
+
+                    expiry_val = str(getattr(drv, exp_attr, None)) if exp_attr else None
+                    det_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"d_{drv.id}_{attr}")
+                    signed_url = storage_service.create_signed_url(url) or url
+
+                    doc_item = DocumentResponse(
+                        id=det_uuid,
+                        original_filename=f"{drv.name.replace(' ', '_')}_{attr}.jpg",
+                        mime_type="image/jpeg",
+                        storage_path=signed_url,
+                        raw_storage_path=url,
+                        status=DocumentStorageStatus.AVAILABLE,
+                        verification_status=DocumentVerificationStatus.APPROVED,
+                        uploaded_by=f"driver_{drv.id}",
+                        company_id=drv.company_id,
+                        name=f"{drv.name} - {label}",
+                        category=cat,
+                        expiry_date=expiry_val,
+                        target_id=str(drv.id),
+                        target_type="DRIVER",
+                        created_at=datetime.utcnow(),
+                        updated_at=datetime.utcnow()
+                    )
+                    docs.append(doc_item)
+                    seen_keys.add(key)
+                    seen_keys.add(url)
+
+    return docs
 
 
 @router.post(
@@ -478,6 +822,8 @@ async def verify_document(
     """
     Approve or reject a document.
     """
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to verify or reject documents.")
     if current_user.role not in [UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN]:
         raise HTTPException(status_code=403, detail="Only admins can verify documents")
 
@@ -505,7 +851,7 @@ async def verify_document(
     await db.flush()
 
     # If it's a driver document, re-evaluate the overall driver verification status
-    if doc.target_type == "DRIVER" and doc.target_id:
+    if doc.target_type and doc.target_type.upper() == "DRIVER" and doc.target_id and str(doc.target_id).isdigit():
         driver_id = int(doc.target_id)
         driver_result = await db.execute(select(Driver).where(Driver.id == driver_id))
         driver = driver_result.scalar_one_or_none()
@@ -515,7 +861,7 @@ async def verify_document(
             all_docs_result = await db.execute(
                 select(Document)
                 .where(Document.target_id == str(driver_id))
-                .where(Document.target_type == "DRIVER")
+                .where(func.upper(Document.target_type) == "DRIVER")
                 .order_by(desc(Document.created_at))
             )
             all_docs = all_docs_result.scalars().all()
@@ -573,3 +919,47 @@ async def verify_document(
     signed_url = storage_service.create_signed_url(doc.storage_path)
     resp.storage_path = signed_url if signed_url else doc.storage_path
     return resp
+
+
+@router.delete(
+    "/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a document",
+)
+async def delete_document(
+    document_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Delete a document from the central documents repository.
+    Enforces tenant isolation and prevents driver role from deleting records.
+    """
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Drivers cannot delete documents",
+        )
+
+    # Check if document exists in DB
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    doc = result.scalar_one_or_none()
+
+    if not doc:
+        # If it's a virtual/synthesized doc from legacy table columns
+        if document_id.startswith("veh_") or document_id.startswith("drv_"):
+            return None
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    if current_user.role != UserRole.SUPER_ADMIN and doc.company_id != current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to delete this document",
+        )
+
+    await db.delete(doc)
+    await db.commit()
+    return None

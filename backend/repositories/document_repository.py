@@ -8,7 +8,7 @@ Isolates SQLAlchemy 2.x async queries from the Service layer.
 import uuid
 from typing import Sequence, Optional
 
-from sqlalchemy import select, update, or_, and_
+from sqlalchemy import select, update, or_, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.document import Document, DocumentStorageStatus
@@ -73,11 +73,13 @@ class DocumentRepository:
         company_id: Optional[int] = None,
         driver_user_id: Optional[str] = None,
         driver_target_ids: Optional[Sequence[str]] = None,
-        limit: int = 50,
+        target_type: Optional[str] = None,
+        target_id: Optional[str] = None,
+        limit: int = 1000,
         offset: int = 0
     ) -> Sequence[Document]:
         """
-        List documents, optionally filtered by status, company_id, and driver scoping.
+        List documents, optionally filtered by status, company_id, target_type, target_id, and driver scoping.
         Ordered by creation time descending.
         """
         stmt = select(Document).order_by(Document.created_at.desc())
@@ -88,6 +90,12 @@ class DocumentRepository:
         if company_id is not None:
             stmt = stmt.where(Document.company_id == company_id)
 
+        if target_type:
+            stmt = stmt.where(func.lower(Document.target_type) == target_type.lower())
+
+        if target_id:
+            stmt = stmt.where(Document.target_id == target_id)
+
         # FG-SEC-028: Enforce horizontal IDOR protection for drivers
         if driver_user_id is not None:
             target_ids = list(driver_target_ids or [])
@@ -96,7 +104,7 @@ class DocumentRepository:
                     or_(
                         Document.uploaded_by == driver_user_id,
                         and_(
-                            Document.target_type == "driver",
+                            func.lower(Document.target_type) == "driver",
                             Document.target_id.in_(target_ids)
                         )
                     )

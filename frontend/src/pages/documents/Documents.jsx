@@ -1,11 +1,27 @@
-import React, { useState, useEffect } from 'react';
-import { FileText, Eye, Upload, Download, Trash2, Truck, User, FileBadge, Calendar, ShieldCheck, CheckCircle } from 'lucide-react';
-import { getDocuments, uploadDocument } from '@/api/documentApi';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  FileText, Eye, Upload, Download, Trash2, Truck, User, FileBadge,
+  Calendar, ShieldCheck, CheckCircle, AlertTriangle, XCircle, Plus,
+  Edit2, Building2, ExternalLink, Clock, Check, X, Search, Filter,
+  RefreshCw, ChevronRight, File, ArrowLeft, AlertCircle, FileCheck
+} from 'lucide-react';
+import {
+  getDocuments,
+  getDocumentCategories,
+  getPermitEntities,
+  createPermitEntity,
+  updatePermitEntity,
+  deletePermitEntity,
+  verifyDocument,
+  uploadDocument,
+  deleteDocument
+} from '@/api/documentApi';
 import { getVehicles } from '@/api/vehicleApi';
 import { getDrivers } from '@/api/driverApi';
+import { getStoredUser } from '@/api/authApi';
 import { Table } from '@/components/ui/Table';
 import { Button } from '@/components/ui/Button';
-import { Card, CardHeader, CardTitle } from '@/components/ui/Card';
+import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { SearchBox } from '@/components/shared/SearchBox';
 import { SkeletonTable } from '@/components/ui/Skeleton';
@@ -13,50 +29,99 @@ import { ErrorState } from '@/components/shared/ErrorState';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { useToast } from '@/components/ui/Toast';
 import { Modal } from '@/components/ui/Modal';
-import { Input, Select } from '@/components/ui/Input';
+import { Input, Select, TextArea } from '@/components/ui/Input';
 import { cn } from '@/utils/cn';
+
+const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+const ALLOWED_EXTENSIONS = ['pdf', 'jpg', 'jpeg', 'png', 'webp'];
 
 export default function Documents() {
   const { success, error } = useToast();
+  const currentUser = getStoredUser();
+  const isDriver = currentUser?.role?.toLowerCase() === 'driver';
 
-  const [activeTab, setActiveTab] = useState('vehicles'); // vehicles, drivers, permits
+  const [activeTab, setActiveTab] = useState('vehicles'); // 'vehicles' | 'drivers' | 'permits'
   const [vehicles, setVehicles] = useState([]);
   const [drivers, setDrivers] = useState([]);
-  const [allDocs, setAllDocs] = useState([]); // This stores all simulated local documents
+  const [permitEntities, setPermitEntities] = useState([]);
+  const [allDocs, setAllDocs] = useState([]);
+  const [categoriesMap, setCategoriesMap] = useState({ vehicle: [], driver: [], permit_entity: [] });
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
-
   const [search, setSearch] = useState('');
 
-  // Entity Modal (Shows documents for the selected Vehicle/Driver/Company)
+  // Selected Entity Modal (view documents of a vehicle, driver, or permit entity)
   const [entityModalOpen, setEntityModalOpen] = useState(false);
   const [selectedEntity, setSelectedEntity] = useState(null);
+  const [entityDocSearch, setEntityDocSearch] = useState('');
 
-  // Upload Modal
+  // Upload Modal State
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadTarget, setUploadTarget] = useState(null);
   const [docName, setDocName] = useState('');
-  const [category, setCategory] = useState('Registration');
+  const [category, setCategory] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [fileError, setFileError] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [submitting, setSubmitting] = useState(false);
-  const fileInputRef = React.useRef(null);
+  const fileInputRef = useRef(null);
 
+  // Document Preview Modal State
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState(null);
+
+  // Document Rejection Dialog State
+  const [rejectModalOpen, setRejectModalOpen] = useState(false);
+  const [rejectDoc, setRejectDoc] = useState(null);
+  const [rejectionReason, setRejectionReason] = useState('');
+  const [rejectSubmitting, setRejectSubmitting] = useState(false);
+
+  // Entity Management Modal State (for Permits & Licenses)
+  const [entityManageModalOpen, setEntityManageModalOpen] = useState(false);
+  const [editingEntity, setEditingEntity] = useState(null);
+  const [entityForm, setEntityForm] = useState({
+    name: '',
+    entity_type: 'Branch',
+    registration_number: '',
+    description: '',
+    contact_person: '',
+    contact_number: '',
+    address: '',
+    expiry_date: '',
+    status: 'ACTIVE',
+  });
+  const [entitySubmitting, setEntitySubmitting] = useState(false);
+
+  // --- Initial Data Load ---
   const loadData = async () => {
     setLoading(true);
     setErr(null);
     try {
-      const [vData, dData, docsData] = await Promise.all([
-        getVehicles().catch(() => []),
-        getDrivers().catch(() => []),
-        getDocuments().catch(() => [])
+      const [vData, dData, pData, docsData, catsVehicle, catsDriver, catsPermit] = await Promise.all([
+        getVehicles().catch(e => { console.warn('getVehicles failed:', e); return []; }),
+        getDrivers().catch(e => { console.warn('getDrivers failed:', e); return []; }),
+        getPermitEntities().catch(e => { console.warn('getPermitEntities failed:', e); return []; }),
+        getDocuments({ limit: 1000 }).catch(e => { console.warn('getDocuments failed:', e); return []; }),
+        getDocumentCategories('vehicle').catch(() => null),
+        getDocumentCategories('driver').catch(() => null),
+        getDocumentCategories('permit_entity').catch(() => null),
       ]);
-      setVehicles(vData);
-      setDrivers(dData);
-      
-      setAllDocs(docsData || []);
+
+      setVehicles(Array.isArray(vData) ? vData : []);
+      setDrivers(Array.isArray(dData) ? dData : []);
+      setPermitEntities(Array.isArray(pData) ? pData : []);
+      setAllDocs(Array.isArray(docsData) ? docsData : []);
+      setCategoriesMap({
+        vehicle: catsVehicle?.categories || [],
+        driver: catsDriver?.categories || [],
+        permit_entity: catsPermit?.categories || [],
+      });
     } catch (e) {
+      console.error('Error loading documents module:', e);
       setErr(e);
-      error('Load Error', 'Failed to retrieve directory.');
+      error('Load Error', 'Failed to retrieve documents directory.');
     } finally {
       setLoading(false);
     }
@@ -66,297 +131,987 @@ export default function Documents() {
     loadData();
   }, []);
 
-  // --- Filtering & Tab Data ---
-  const getTabContent = () => {
+  // --- Dynamic Category Catalog Helper ---
+  const getCategoriesForType = (typeKey) => {
+    const norm = (typeKey || '').toLowerCase();
+    if (norm === 'vehicle') {
+      if (categoriesMap.vehicle?.length) return categoriesMap.vehicle;
+      return [
+        { key: 'rc', label: 'RC (Registration Certificate)', default_title: 'Registration Certificate (RC)' },
+        { key: 'vehicle_insurance', label: 'Vehicle Insurance', default_title: 'Commercial Vehicle Insurance' },
+        { key: 'national_permit', label: 'National Permit', default_title: 'National Goods Permit' },
+        { key: 'state_permit', label: 'State Permit', default_title: 'State Goods Permit' },
+        { key: 'fitness_certificate', label: 'Fitness Certificate', default_title: 'Vehicle Fitness Certificate' },
+        { key: 'puc', label: 'Pollution Certificate (PUC)', default_title: 'Pollution Under Control (PUC)' },
+        { key: 'road_tax_receipt', label: 'Road Tax Receipt', default_title: 'Road Tax Receipt' },
+        { key: 'vehicle_authorization', label: 'Vehicle Authorization', default_title: 'Vehicle Authorization' },
+        { key: 'other', label: 'Other', default_title: 'Vehicle Document' },
+      ];
+    }
+    if (norm === 'driver') {
+      if (categoriesMap.driver?.length) return categoriesMap.driver;
+      return [
+        { key: 'aadhaar_card', label: 'Aadhaar Card', default_title: 'Driver Aadhaar Card' },
+        { key: 'driving_license', label: 'Driving License', default_title: 'Commercial Driving License' },
+        { key: 'pan_card', label: 'PAN Card', default_title: 'Driver PAN Card' },
+        { key: 'passport', label: 'Passport', default_title: 'Driver Passport' },
+        { key: 'voter_id', label: 'Voter ID', default_title: 'Driver Voter ID' },
+        { key: 'medical_fitness_certificate', label: 'Medical Fitness Certificate', default_title: 'Medical Fitness Certificate' },
+        { key: 'police_verification', label: 'Police Verification', default_title: 'Police Verification Certificate' },
+        { key: 'driver_agreement', label: 'Driver Agreement', default_title: 'Driver Employment Agreement' },
+        { key: 'other', label: 'Other', default_title: 'Driver Document' },
+      ];
+    }
+    // permit or permit_entity or company
+    if (categoriesMap.permit_entity?.length) return categoriesMap.permit_entity;
+    return [
+      { key: 'company_registration_certificate', label: 'Company Registration Certificate', default_title: 'Company Registration Certificate' },
+      { key: 'gst_certificate', label: 'GST Certificate', default_title: 'GST Registration Certificate' },
+      { key: 'pan_certificate', label: 'PAN Certificate', default_title: 'Company PAN Certificate' },
+      { key: 'transport_license', label: 'Transport License', default_title: 'Transport Business License' },
+      { key: 'national_permit', label: 'National Permit', default_title: 'Fleet National Permit' },
+      { key: 'state_permit', label: 'State Permit', default_title: 'Fleet State Permit' },
+      { key: 'trade_license', label: 'Trade License', default_title: 'Trade License' },
+      { key: 'business_authorization', label: 'Business Authorization', default_title: 'Business Authorization' },
+      { key: 'other', label: 'Other', default_title: 'Corporate Permit / License' },
+    ];
+  };
+
+  // --- Entity-Document Matching Engine ---
+  const getEntityDocuments = (item, entityType) => {
+    if (!item) return [];
+    const type = (entityType || '').toLowerCase().trim();
+    const idStr = String(item.id ?? '').toLowerCase().trim();
+    const altIds = [
+      idStr,
+      item.license_plate,
+      item.registration_number,
+      item.name,
+      item.employee_id,
+    ].filter(Boolean).map(s => String(s).toLowerCase().trim());
+
+    return allDocs.filter(d => {
+      const docType = (d.target_type || '').toLowerCase().trim();
+      const typeMatch = (docType === type) ||
+        ((type === 'permit' || type === 'permit_entity' || type === 'company') &&
+         (docType === 'permit' || docType === 'permit_entity' || docType === 'company'));
+      if (!typeMatch) return false;
+
+      const docTargetId = String(d.target_id ?? '').toLowerCase().trim();
+      if (altIds.includes(docTargetId)) return true;
+      if ((type === 'permit' || type === 'permit_entity' || type === 'company') &&
+          (item.id === 0 || item.id === '0' || item.id === 'company') &&
+          ['company', '0', 'none', '', 'null', 'undefined'].includes(docTargetId)) {
+        return true;
+      }
+      return false;
+    });
+  };
+
+  // --- Expiration Status Computation ---
+  const getExpiryStatus = (expiryDateStr) => {
+    if (!expiryDateStr || expiryDateStr === 'N/A' || expiryDateStr === 'null') {
+      return { status: 'none', label: 'No Expiration Date', variant: 'neutral', days: null };
+    }
+    const expDate = new Date(expiryDateStr);
+    if (isNaN(expDate.getTime())) {
+      return { status: 'none', label: 'No Expiration Date', variant: 'neutral', days: null };
+    }
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const diffTime = expDate.getTime() - today.getTime();
+    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+
+    if (diffDays < 0) {
+      return { status: 'expired', label: `Expired (${Math.abs(diffDays)}d ago)`, variant: 'danger', days: diffDays };
+    }
+    if (diffDays <= 30) {
+      return { status: 'expiring_soon', label: `Expiring Soon (${diffDays}d)`, variant: 'warning', days: diffDays };
+    }
+    return { status: 'valid', label: `Valid (${diffDays}d left)`, variant: 'success', days: diffDays };
+  };
+
+  // --- Verification Status Badge Helper ---
+  const getVerificationBadge = (doc) => {
+    const status = (doc.verification_status || 'PENDING').toUpperCase();
+    if (status === 'APPROVED') {
+      return (
+        <Badge variant="success" dot className="font-semibold text-xs">
+          Approved
+        </Badge>
+      );
+    }
+    if (status === 'REJECTED') {
+      return (
+        <Badge variant="danger" dot className="font-semibold text-xs" title={doc.rejection_reason || 'Rejected'}>
+          Rejected
+        </Badge>
+      );
+    }
+    return (
+      <Badge variant="warning" dot className="font-semibold text-xs">
+        Pending Review
+      </Badge>
+    );
+  };
+
+  // --- Tab Filtering ---
+  const getFilteredData = () => {
+    const q = search.toLowerCase().trim();
     if (activeTab === 'vehicles') {
-      let filtered = vehicles;
-      if (search) filtered = filtered.filter(v => v.license_plate?.toLowerCase().includes(search.toLowerCase()));
-      return filtered;
+      let list = vehicles;
+      if (q) {
+        list = list.filter(v =>
+          (v.license_plate && v.license_plate.toLowerCase().includes(q)) ||
+          (v.registration_number && v.registration_number.toLowerCase().includes(q)) ||
+          (v.make && v.make.toLowerCase().includes(q)) ||
+          (v.model && v.model.toLowerCase().includes(q))
+        );
+      }
+      return list;
     }
     if (activeTab === 'drivers') {
-      let filtered = drivers;
-      if (search) filtered = filtered.filter(d => d.name?.toLowerCase().includes(search.toLowerCase()));
-      return filtered;
+      let list = drivers;
+      if (q) {
+        list = list.filter(d =>
+          (d.name && d.name.toLowerCase().includes(q)) ||
+          (d.phone && d.phone.toLowerCase().includes(q)) ||
+          (d.license_number && d.license_number.toLowerCase().includes(q)) ||
+          (d.employee_id && d.employee_id.toLowerCase().includes(q))
+        );
+      }
+      return list;
     }
     if (activeTab === 'permits') {
-      return [{ id: 'company', name: 'Company General Permits', license_plate: 'Company Level' }];
+      let list = permitEntities.length > 0
+        ? permitEntities
+        : [{ id: 0, name: 'Company General Permits', entity_type: 'Company', is_default: true }];
+      if (q) {
+        list = list.filter(p =>
+          (p.name && p.name.toLowerCase().includes(q)) ||
+          (p.registration_number && p.registration_number.toLowerCase().includes(q)) ||
+          (p.entity_type && p.entity_type.toLowerCase().includes(q)) ||
+          (p.contact_person && p.contact_person.toLowerCase().includes(q))
+        );
+      }
+      return list;
     }
     return [];
   };
 
-  const currentData = getTabContent();
+  const currentData = getFilteredData();
 
-  const getEntityDocuments = (entityId, entityType) => {
-    return allDocs.filter(d => String(d.target_id) === String(entityId) && d.target_type === entityType);
-  };
-
-  const handleRowClick = (item) => {
+  // --- Modal Triggers ---
+  const handleOpenEntityDetails = (item) => {
     let type = 'vehicle';
-    if (activeTab === 'drivers') type = 'driver';
-    if (activeTab === 'permits') type = 'permit';
+    let displayName = item.license_plate || item.registration_number || `Vehicle #${item.id}`;
+    let subtitle = `${item.make || ''} ${item.model || ''}`.trim() || 'Vehicle';
+
+    if (activeTab === 'drivers') {
+      type = 'driver';
+      displayName = item.name || `Driver #${item.id}`;
+      subtitle = item.phone || item.employee_id || 'Driver';
+    } else if (activeTab === 'permits') {
+      type = 'permit';
+      displayName = item.name || 'Permits & Licenses';
+      subtitle = item.entity_type ? `${item.entity_type} Entity` : 'Corporate Permit';
+    }
 
     setSelectedEntity({
       ...item,
       type,
-      displayName: item.name || item.license_plate || 'Entity'
+      displayName,
+      subtitle,
     });
+    setEntityDocSearch('');
     setEntityModalOpen(true);
   };
 
-  // --- Upload Logic ---
-  const handleUploadSubmit = async (e) => {
-    e.preventDefault();
-    if (!docName || !selectedFile) {
-      error('Validation Failed', 'Please provide a document name and attach a file.');
+  const handleOpenUpload = (target = null) => {
+    const resolvedTarget = target || selectedEntity || (
+      activeTab === 'permits'
+        ? (permitEntities[0] || { id: 0, name: 'Company General Permits', type: 'permit', displayName: 'Company General Permits' })
+        : null
+    );
+
+    if (!resolvedTarget) {
+      error('Selection Needed', `Please select a ${activeTab.slice(0, -1)} first.`);
       return;
     }
-    
+
+    const entityType = resolvedTarget.type || (activeTab === 'permits' ? 'permit' : activeTab.slice(0, -1));
+    const cats = getCategoriesForType(entityType);
+    const initialCategory = cats[0]?.key || 'other';
+    const defaultTitle = cats[0]?.default_title || `${resolvedTarget.displayName || resolvedTarget.name} Document`;
+
+    setUploadTarget({
+      ...resolvedTarget,
+      type: entityType,
+      displayName: resolvedTarget.displayName || resolvedTarget.name || resolvedTarget.license_plate || 'Entity',
+    });
+    setCategory(initialCategory);
+    setDocName(defaultTitle);
+    setExpiryDate('');
+    setSelectedFile(null);
+    setFileError(null);
+    setUploadProgress(0);
+    setUploadModalOpen(true);
+  };
+
+  const handleCategorySelectChange = (newCatKey) => {
+    setCategory(newCatKey);
+    const cats = getCategoriesForType(uploadTarget?.type || activeTab);
+    const item = cats.find(c => c.key === newCatKey);
+    if (item) {
+      setDocName(item.default_title || item.label);
+    }
+  };
+
+  // --- File Selection & Validation ---
+  const validateAndSetFile = (file) => {
+    setFileError(null);
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+
+    const ext = file.name.split('.').pop()?.toLowerCase();
+    if (!ALLOWED_EXTENSIONS.includes(ext)) {
+      setFileError(`Invalid format (.${ext}). Only PDF, JPG, PNG, and WebP files are accepted.`);
+      setSelectedFile(null);
+      return;
+    }
+
+    if (file.size > MAX_FILE_SIZE) {
+      setFileError(`File size exceeds 10MB limit (${(file.size / (1024 * 1024)).toFixed(1)}MB).`);
+      setSelectedFile(null);
+      return;
+    }
+
+    setSelectedFile(file);
+  };
+
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    validateAndSetFile(file);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    validateAndSetFile(file);
+  };
+
+  // --- Upload Execution ---
+  const handleUploadSubmit = async (e) => {
+    e.preventDefault();
+    if (!docName.trim()) {
+      error('Validation Failed', 'Please provide a document title name.');
+      return;
+    }
+    if (!selectedFile) {
+      setFileError('Please select or drop a valid document file.');
+      return;
+    }
+
     setSubmitting(true);
+    setUploadProgress(20);
+
     try {
+      const progressTimer = setInterval(() => {
+        setUploadProgress(prev => (prev < 85 ? prev + 15 : prev));
+      }, 150);
+
       const metadata = {
-        name: docName,
+        name: docName.trim(),
         category: category,
         expiry_date: expiryDate || null,
-        target_id: selectedEntity.id,
-        target_type: selectedEntity.type
+        target_id: uploadTarget.id === 'company' ? '0' : String(uploadTarget.id),
+        target_type: (uploadTarget.type === 'permit' ? 'PERMIT_ENTITY' : uploadTarget.type).toUpperCase(),
       };
+
       const newDoc = await uploadDocument(selectedFile, metadata);
-      setAllDocs(prev => [...prev, newDoc]);
-      success('Upload Complete', 'Document has been uploaded successfully.');
-      
-      // Reset form
-      setDocName('');
-      setCategory('Registration');
-      setExpiryDate('');
-      setSelectedFile(null);
+      clearInterval(progressTimer);
+      setUploadProgress(100);
+
+      // Prepend newly uploaded document
+      setAllDocs(prev => [newDoc, ...prev]);
+
+      success('Document Uploaded', `"${docName}" has been successfully added.`);
       setUploadModalOpen(false);
+
+      // Reset form
+      setSelectedFile(null);
+      setDocName('');
+      setCategory('');
+      setExpiryDate('');
+      setUploadProgress(0);
     } catch (e) {
-      error('Upload Failed', e.message || 'Failed to upload document.');
+      error('Upload Failed', e.message || 'Could not upload document to repository.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleFileSelect = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      setSelectedFile(file);
-      success('File Selected', `${file.name} ready to upload.`);
+  // --- Document Verification (Approve / Reject) ---
+  const handleApproveDocument = async (doc, e) => {
+    e?.stopPropagation();
+    try {
+      await verifyDocument(doc.id, 'APPROVED');
+      setAllDocs(prev => prev.map(d =>
+        d.id === doc.id
+          ? { ...d, verification_status: 'APPROVED', rejection_reason: null }
+          : d
+      ));
+      success('Document Approved', `"${doc.name}" has been marked as verified.`);
+    } catch (e) {
+      error('Verification Error', e.message || 'Failed to approve document.');
     }
   };
 
-  const handleDeleteDoc = (docId) => {
-    setAllDocs(prev => prev.filter(d => d.id !== docId));
-    success('Deleted', 'Document has been removed.');
+  const handleOpenRejectDialog = (doc, e) => {
+    e?.stopPropagation();
+    setRejectDoc(doc);
+    setRejectionReason('');
+    setRejectModalOpen(true);
   };
 
-  // --- Columns ---
-  const mainColumns = [
+  const handleConfirmReject = async (e) => {
+    e.preventDefault();
+    if (!rejectionReason.trim()) {
+      error('Reason Required', 'Please specify why this document is rejected.');
+      return;
+    }
+
+    setRejectSubmitting(true);
+    try {
+      await verifyDocument(rejectDoc.id, 'REJECTED', rejectionReason.trim());
+      setAllDocs(prev => prev.map(d =>
+        d.id === rejectDoc.id
+          ? { ...d, verification_status: 'REJECTED', rejection_reason: rejectionReason.trim() }
+          : d
+      ));
+      success('Document Rejected', `Document has been rejected. Notification dispatched.`);
+      setRejectModalOpen(false);
+      setRejectDoc(null);
+    } catch (e) {
+      error('Rejection Error', e.message || 'Failed to reject document.');
+    } finally {
+      setRejectSubmitting(false);
+    }
+  };
+
+  // --- Document Deletion ---
+  const handleDeleteDoc = async (docId, e) => {
+    e?.stopPropagation();
+    if (!window.confirm('Are you sure you want to delete this document from the repository?')) return;
+    try {
+      await deleteDocument(docId);
+      setAllDocs(prev => prev.filter(d => d.id !== docId));
+      success('Document Deleted', 'Document has been removed from the repository.');
+    } catch (e) {
+      error('Deletion Failed', e.message || 'Could not remove document.');
+    }
+  };
+
+  // --- Document Preview Modal ---
+  const handleOpenPreview = (doc, e) => {
+    e?.stopPropagation();
+    setPreviewDoc(doc);
+    setPreviewModalOpen(true);
+  };
+
+  // --- Permit Entity Management (Add / Edit / Archive) ---
+  const handleOpenCreateEntity = () => {
+    setEditingEntity(null);
+    setEntityForm({
+      name: '',
+      entity_type: 'Branch',
+      registration_number: '',
+      description: '',
+      contact_person: '',
+      contact_number: '',
+      address: '',
+      expiry_date: '',
+      status: 'ACTIVE',
+    });
+    setEntityManageModalOpen(true);
+  };
+
+  const handleOpenEditEntity = (item, e) => {
+    e?.stopPropagation();
+    setEditingEntity(item);
+    setEntityForm({
+      name: item.name || '',
+      entity_type: item.entity_type || 'Branch',
+      registration_number: item.registration_number || '',
+      description: item.description || '',
+      contact_person: item.contact_person || '',
+      contact_number: item.contact_number || '',
+      address: item.address || '',
+      expiry_date: item.expiry_date || '',
+      status: item.status || 'ACTIVE',
+    });
+    setEntityManageModalOpen(true);
+  };
+
+  const handleSaveEntity = async (e) => {
+    e.preventDefault();
+    if (!entityForm.name.trim()) {
+      error('Validation Failed', 'Entity name is required.');
+      return;
+    }
+
+    setEntitySubmitting(true);
+    try {
+      if (editingEntity) {
+        const updated = await updatePermitEntity(editingEntity.id, entityForm);
+        setPermitEntities(prev => prev.map(p => p.id === editingEntity.id ? { ...p, ...updated } : p));
+        success('Entity Updated', `"${entityForm.name}" updated successfully.`);
+      } else {
+        const created = await createPermitEntity(entityForm);
+        setPermitEntities(prev => [...prev, created]);
+        success('Entity Created', `"${entityForm.name}" added to permits & licenses.`);
+      }
+      setEntityManageModalOpen(false);
+    } catch (e) {
+      error('Entity Action Failed', e.message || 'Could not save entity.');
+    } finally {
+      setEntitySubmitting(false);
+    }
+  };
+
+  const handleDeleteEntity = async (item, e) => {
+    e?.stopPropagation();
+    if (item.is_default || item.id === 0) {
+      error('Protected Entity', 'Default corporate permit entity cannot be deleted.');
+      return;
+    }
+    if (!window.confirm(`Are you sure you want to archive entity "${item.name}"?`)) return;
+
+    try {
+      await deletePermitEntity(item.id);
+      setPermitEntities(prev => prev.filter(p => p.id !== item.id));
+      success('Entity Archived', `Entity "${item.name}" has been archived.`);
+    } catch (e) {
+      error('Archive Failed', e.message || 'Could not archive entity.');
+    }
+  };
+
+  // --- Table Columns ---
+  const columns = [
     {
       key: 'name',
-      label: activeTab === 'vehicles' ? 'Vehicle Number' : activeTab === 'drivers' ? 'Driver Name' : 'Entity Name',
-      render: (item) => (
-        <div className="flex items-center gap-2.5 cursor-pointer text-brand-600 hover:text-brand-700 font-semibold transition-colors">
-          {activeTab === 'vehicles' && <Truck className="h-4 w-4" />}
-          {activeTab === 'drivers' && <User className="h-4 w-4" />}
-          {activeTab === 'permits' && <FileBadge className="h-4 w-4" />}
-          <span>{item.name || item.license_plate}</span>
-        </div>
-      )
+      label: activeTab === 'vehicles' ? 'Vehicle Identifier' : activeTab === 'drivers' ? 'Driver Details' : 'Corporate / Branch Entity',
+      render: (item) => {
+        let title = item.name || item.license_plate || item.registration_number;
+        let subtitle = '';
+
+        if (activeTab === 'vehicles') {
+          title = item.license_plate || item.registration_number;
+          subtitle = [item.make, item.model, item.vehicle_type].filter(Boolean).join(' • ');
+        } else if (activeTab === 'drivers') {
+          title = item.name;
+          subtitle = [item.phone, item.employee_id && `ID: ${item.employee_id}`].filter(Boolean).join(' • ');
+        } else if (activeTab === 'permits') {
+          title = item.name;
+          subtitle = [item.entity_type, item.registration_number && `Reg: ${item.registration_number}`, item.contact_person].filter(Boolean).join(' • ');
+        }
+
+        return (
+          <div className="flex items-center gap-3 py-1">
+            <div className={cn(
+              "p-2.5 rounded-xl border flex items-center justify-center shrink-0",
+              activeTab === 'vehicles' ? "bg-emerald-50 text-emerald-700 border-emerald-200" :
+              activeTab === 'drivers' ? "bg-blue-50 text-blue-700 border-blue-200" :
+              "bg-amber-50 text-amber-700 border-amber-200"
+            )}>
+              {activeTab === 'vehicles' && <Truck className="h-5 w-5" />}
+              {activeTab === 'drivers' && <User className="h-5 w-5" />}
+              {activeTab === 'permits' && <Building2 className="h-5 w-5" />}
+            </div>
+            <div>
+              <span className="font-semibold text-content block text-sm hover:text-brand-600 transition-colors">
+                {title}
+              </span>
+              {subtitle && <span className="text-xs text-content-secondary block">{subtitle}</span>}
+            </div>
+          </div>
+        );
+      }
     },
     {
-      key: 'docs_count',
-      label: 'Attached Documents',
+      key: 'docs_summary',
+      label: 'Repository Status',
       render: (item) => {
-        let type = 'vehicle';
-        if (activeTab === 'drivers') type = 'driver';
-        if (activeTab === 'permits') type = 'permit';
-        const count = getEntityDocuments(item.id, type).length;
-        return <Badge variant={count > 0 ? "primary" : "neutral"}>{count} Documents</Badge>;
+        const type = activeTab === 'permits' ? 'permit' : activeTab.slice(0, -1);
+        const docs = getEntityDocuments(item, type);
+        const count = docs.length;
+
+        const approvedCount = docs.filter(d => (d.verification_status || '').toUpperCase() === 'APPROVED').length;
+        const pendingCount = docs.filter(d => (d.verification_status || 'PENDING').toUpperCase() === 'PENDING').length;
+        const rejectedCount = docs.filter(d => (d.verification_status || '').toUpperCase() === 'REJECTED').length;
+
+        // Check for any expired
+        const expiredCount = docs.filter(d => getExpiryStatus(d.expiry_date).status === 'expired').length;
+
+        return (
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Badge variant={count > 0 ? "primary" : "neutral"} className="font-semibold">
+                <FileText className="h-3 w-3 mr-1" /> {count} {count === 1 ? 'Document' : 'Documents'}
+              </Badge>
+              {expiredCount > 0 && (
+                <Badge variant="danger" className="text-xs font-semibold">
+                  <AlertTriangle className="h-3 w-3 mr-0.5" /> {expiredCount} Expired
+                </Badge>
+              )}
+            </div>
+            {count > 0 && (
+              <div className="flex items-center gap-2 text-[11px] text-content-secondary">
+                <span className="text-emerald-700 font-medium">✓ {approvedCount} Verified</span>
+                {pendingCount > 0 && <span className="text-amber-700 font-medium">• {pendingCount} Pending</span>}
+                {rejectedCount > 0 && <span className="text-red-700 font-medium">• {rejectedCount} Rejected</span>}
+              </div>
+            )}
+          </div>
+        );
       }
     },
     {
       key: 'actions',
-      label: 'Manage',
+      label: 'Actions',
       className: 'text-right',
-      render: () => (
-        <span className="text-sm font-medium text-brand-600 cursor-pointer">View / Upload →</span>
-      )
+      render: (item) => {
+        const type = activeTab === 'permits' ? 'permit' : activeTab.slice(0, -1);
+        const isCustomPermit = activeTab === 'permits' && !item.is_default && item.id !== 0;
+
+        return (
+          <div className="flex items-center justify-end gap-2" onClick={e => e.stopPropagation()}>
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Upload className="h-3.5 w-3.5 text-brand-600" />}
+              onClick={() => handleOpenUpload({ ...item, type })}
+              className="text-xs font-medium"
+            >
+              Upload
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Eye className="h-4 w-4 text-brand-600" />}
+              onClick={() => handleOpenEntityDetails(item)}
+              title="View Documents"
+            />
+            {isCustomPermit && !isDriver && (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<Edit2 className="h-3.5 w-3.5 text-content-secondary" />}
+                  onClick={(e) => handleOpenEditEntity(item, e)}
+                  title="Edit Entity"
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<Trash2 className="h-3.5 w-3.5 text-red-500" />}
+                  onClick={(e) => handleDeleteEntity(item, e)}
+                  title="Archive Entity"
+                />
+              </>
+            )}
+          </div>
+        );
+      }
     }
   ];
 
+  // Documents inside Selected Entity Modal (filtered by entity doc search)
+  const currentEntityDocs = selectedEntity
+    ? getEntityDocuments(selectedEntity, selectedEntity.type).filter(d => {
+        if (!entityDocSearch.trim()) return true;
+        const q = entityDocSearch.toLowerCase();
+        return (
+          (d.name && d.name.toLowerCase().includes(q)) ||
+          (d.category && d.category.toLowerCase().includes(q)) ||
+          (d.original_filename && d.original_filename.toLowerCase().includes(q))
+        );
+      })
+    : [];
+
   return (
     <div className="space-y-6">
-      {/* Top Header */}
+      {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content">Documents Repository</h1>
-          <p className="text-sm text-content-secondary mt-0.5">Manage and track documents by Vehicles, Drivers, and Company Permits.</p>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-bold text-content tracking-tight">Documents Repository</h1>
+            <Badge variant="brand" className="text-xs font-semibold">Central Vault</Badge>
+          </div>
+          <p className="text-sm text-content-secondary mt-1">
+            Secure multi-tenant repository for Vehicle compliance, Driver KYC records, and Corporate Permits.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            icon={<RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />}
+            onClick={loadData}
+            disabled={loading}
+            size="sm"
+          >
+            Refresh
+          </Button>
+          {activeTab === 'permits' && !isDriver && (
+            <Button
+              variant="primary"
+              icon={<Plus className="h-4 w-4" />}
+              onClick={handleOpenCreateEntity}
+              size="sm"
+            >
+              Add Entity
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* Tabs */}
+      {/* Tabs Navigation */}
       <div className="flex border-b border-border gap-2 overflow-x-auto pb-px">
         <button
           onClick={() => { setActiveTab('vehicles'); setSearch(''); }}
           className={cn(
-            "px-4 py-2 text-sm font-semibold border-b-2 transition-all whitespace-nowrap flex items-center gap-1.5",
-            activeTab === 'vehicles' ? "border-brand-600 text-brand-600" : "border-transparent text-content-secondary hover:text-content"
+            "px-4 py-2.5 text-sm font-semibold border-b-2 transition-all whitespace-nowrap flex items-center gap-2",
+            activeTab === 'vehicles'
+              ? "border-brand-600 text-brand-600 bg-brand-50/50 rounded-t-lg"
+              : "border-transparent text-content-secondary hover:text-content hover:border-gray-200"
           )}
         >
-          <Truck className="h-4 w-4" /> Vehicles
+          <Truck className="h-4 w-4" />
+          <span>Vehicles</span>
+          <span className="ml-1 text-xs px-2 py-0.5 rounded-full bg-surface-secondary text-content-secondary font-medium">
+            {vehicles.length}
+          </span>
         </button>
+
         <button
           onClick={() => { setActiveTab('drivers'); setSearch(''); }}
           className={cn(
-            "px-4 py-2 text-sm font-semibold border-b-2 transition-all whitespace-nowrap flex items-center gap-1.5",
-            activeTab === 'drivers' ? "border-brand-600 text-brand-600" : "border-transparent text-content-secondary hover:text-content"
+            "px-4 py-2.5 text-sm font-semibold border-b-2 transition-all whitespace-nowrap flex items-center gap-2",
+            activeTab === 'drivers'
+              ? "border-brand-600 text-brand-600 bg-brand-50/50 rounded-t-lg"
+              : "border-transparent text-content-secondary hover:text-content hover:border-gray-200"
           )}
         >
-          <User className="h-4 w-4" /> Drivers
+          <User className="h-4 w-4" />
+          <span>Drivers</span>
+          <span className="ml-1 text-xs px-2 py-0.5 rounded-full bg-surface-secondary text-content-secondary font-medium">
+            {drivers.length}
+          </span>
         </button>
+
         <button
           onClick={() => { setActiveTab('permits'); setSearch(''); }}
           className={cn(
-            "px-4 py-2 text-sm font-semibold border-b-2 transition-all whitespace-nowrap flex items-center gap-1.5",
-            activeTab === 'permits' ? "border-brand-600 text-brand-600" : "border-transparent text-content-secondary hover:text-content"
+            "px-4 py-2.5 text-sm font-semibold border-b-2 transition-all whitespace-nowrap flex items-center gap-2",
+            activeTab === 'permits'
+              ? "border-brand-600 text-brand-600 bg-brand-50/50 rounded-t-lg"
+              : "border-transparent text-content-secondary hover:text-content hover:border-gray-200"
           )}
         >
-          <FileBadge className="h-4 w-4" /> Permits & Licenses
+          <FileBadge className="h-4 w-4" />
+          <span>Permits & Licenses</span>
+          <span className="ml-1 text-xs px-2 py-0.5 rounded-full bg-surface-secondary text-content-secondary font-medium">
+            {permitEntities.length > 0 ? permitEntities.length : 1}
+          </span>
         </button>
       </div>
 
-      <div className="space-y-6">
-        <Card className="p-4 flex items-center justify-between">
+      {/* Main Workspace Body */}
+      <div className="space-y-4">
+        {/* Search & Actions Bar */}
+        <Card className="p-3.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           <SearchBox
             value={search}
             onChange={setSearch}
-            placeholder={`Search ${activeTab}...`}
-            className="w-full md:max-w-xs"
+            placeholder={`Search ${activeTab === 'vehicles' ? 'by license plate or model' : activeTab === 'drivers' ? 'by driver name or phone' : 'by company or branch name'}...`}
+            className="w-full sm:max-w-md"
           />
+          <div className="text-xs text-content-secondary flex items-center justify-end gap-2 px-1">
+            <span>Showing <strong>{currentData.length}</strong> {activeTab}</span>
+          </div>
         </Card>
 
-        <Card padding="none" className="overflow-hidden">
+        {/* Directory Table */}
+        <Card padding="none" className="overflow-hidden border border-border shadow-sm">
           {loading ? (
             <div className="p-6">
-              <SkeletonTable rows={5} cols={3} />
+              <SkeletonTable rows={6} cols={3} />
             </div>
           ) : err ? (
             <ErrorState
               title="Failed to Load Data"
-              message={err.message || 'An error occurred.'}
+              message={err.message || 'An unexpected error occurred while loading the directory.'}
               onRetry={loadData}
             />
           ) : currentData.length === 0 ? (
             <EmptyState
               title={`No ${activeTab} Found`}
-              description={`There are no ${activeTab} matching your selection.`}
+              description={search ? `No ${activeTab} match your filter "${search}".` : `There are no ${activeTab} registered in this company yet.`}
+              action={
+                search ? (
+                  <Button variant="outline" size="sm" onClick={() => setSearch('')}>
+                    Clear Filter
+                  </Button>
+                ) : null
+              }
             />
           ) : (
             <Table
-              columns={mainColumns}
+              columns={columns}
               data={currentData}
-              keyExtractor={(item) => item.id}
-              onRowClick={handleRowClick}
+              keyExtractor={(item) => String(item.id ?? item.name)}
+              onRowClick={handleOpenEntityDetails}
             />
           )}
         </Card>
       </div>
 
-      {/* Entity Documents Modal */}
+      {/* ───────────────────────────────────────────────────────────── */}
+      {/* 1. ENTITY DOCUMENTS DRAWER / MODAL                             */}
+      {/* ───────────────────────────────────────────────────────────── */}
       <Modal
         open={entityModalOpen}
         onClose={() => setEntityModalOpen(false)}
-        title={selectedEntity ? `Documents for ${selectedEntity.displayName}` : 'Documents'}
-        size="lg"
+        title={selectedEntity ? `${selectedEntity.displayName} Documents` : 'Documents'}
+        description={selectedEntity?.subtitle}
+        size="xl"
         footer={
-          <Button variant="primary" icon={<Upload className="h-4 w-4" />} onClick={() => setUploadModalOpen(true)}>
-            Upload New Document
-          </Button>
+          <div className="flex items-center justify-between w-full">
+            <span className="text-xs text-content-secondary font-medium">
+              {currentEntityDocs.length} {currentEntityDocs.length === 1 ? 'document' : 'documents'} found
+            </span>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" onClick={() => setEntityModalOpen(false)}>
+                Close
+              </Button>
+              <Button
+                variant="primary"
+                icon={<Upload className="h-4 w-4" />}
+                onClick={() => handleOpenUpload(selectedEntity)}
+              >
+                Upload New Document
+              </Button>
+            </div>
+          </div>
         }
       >
         {selectedEntity && (
           <div className="space-y-4">
-            {getEntityDocuments(selectedEntity.id, selectedEntity.type).length === 0 ? (
-              <div className="p-6 text-center border border-dashed border-border rounded-xl bg-surface-tertiary">
-                <FileText className="h-8 w-8 text-content-muted mx-auto mb-2" />
-                <p className="text-sm text-content-secondary">No documents uploaded for this {selectedEntity.type} yet.</p>
+            {/* Filter inside Entity Documents */}
+            <div className="flex items-center justify-between gap-3 bg-surface-secondary/60 p-2.5 rounded-xl">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-content-muted" />
+                <input
+                  type="text"
+                  value={entityDocSearch}
+                  onChange={(e) => setEntityDocSearch(e.target.value)}
+                  placeholder="Filter documents by title or category..."
+                  className="w-full h-8 pl-8 pr-3 text-xs rounded-lg border border-border bg-white text-content placeholder:text-content-muted focus:outline-none focus:ring-1 focus:ring-brand-500"
+                />
+              </div>
+              <Badge variant="neutral" className="text-xs shrink-0">
+                Type: {selectedEntity.type?.toUpperCase()}
+              </Badge>
+            </div>
+
+            {/* Document Cards */}
+            {currentEntityDocs.length === 0 ? (
+              <div className="p-8 text-center border border-dashed border-border rounded-xl bg-surface-secondary/30">
+                <FileText className="h-10 w-10 text-content-muted mx-auto mb-2" />
+                <p className="text-sm font-semibold text-content">No documents attached yet</p>
+                <p className="text-xs text-content-secondary mt-1">
+                  Upload registration certificate, insurance, fitness, permit, or identity proof.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  icon={<Upload className="h-3.5 w-3.5 text-brand-600" />}
+                  onClick={() => handleOpenUpload(selectedEntity)}
+                  className="mt-4"
+                >
+                  Upload First Document
+                </Button>
               </div>
             ) : (
-              <div className="space-y-3">
-                {getEntityDocuments(selectedEntity.id, selectedEntity.type).map(doc => (
-                  <div key={doc.id} className="flex items-center justify-between p-4 bg-white border border-border rounded-xl hover:border-brand-200 transition-colors shadow-sm">
-                    <div className="flex items-start gap-3">
-                      <div className="p-2 bg-brand-50 text-brand-600 rounded-lg">
-                        <FileText className="h-5 w-5" />
-                      </div>
-                      <div>
-                        <h4 className="text-sm font-bold text-content">{doc.name}</h4>
-                        <div className="flex items-center gap-3 mt-1 text-xs text-content-secondary">
-                          <span className="bg-surface-secondary px-2 py-0.5 rounded font-medium">{doc.category}</span>
-                          {doc.expiry_date && doc.expiry_date !== 'N/A' && (
-                            <span className="flex items-center gap-1 text-amber-600 font-medium">
-                              <Calendar className="h-3 w-3" /> Expires: {doc.expiry_date}
-                            </span>
+              <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
+                {currentEntityDocs.map((doc) => {
+                  const expInfo = getExpiryStatus(doc.expiry_date);
+                  const isApproved = (doc.verification_status || '').toUpperCase() === 'APPROVED';
+                  const isRejected = (doc.verification_status || '').toUpperCase() === 'REJECTED';
+
+                  return (
+                    <div
+                      key={doc.id}
+                      className="p-4 bg-white border border-border rounded-xl hover:border-brand-200 transition-all shadow-sm space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <div className={cn(
+                            "p-2.5 rounded-lg shrink-0",
+                            isApproved ? "bg-emerald-50 text-emerald-700" :
+                            isRejected ? "bg-red-50 text-red-600" :
+                            "bg-brand-50 text-brand-600"
+                          )}>
+                            <FileText className="h-5 w-5" />
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-bold text-content flex items-center gap-2">
+                              {doc.name}
+                            </h4>
+                            <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs">
+                              <span className="bg-surface-secondary px-2 py-0.5 rounded font-medium text-content-secondary border border-border">
+                                {doc.category || 'General'}
+                              </span>
+                              {getVerificationBadge(doc)}
+                              <Badge variant={expInfo.variant} className="text-xs font-semibold">
+                                {expInfo.status === 'expired' && <AlertTriangle className="h-3 w-3 mr-0.5" />}
+                                {expInfo.status === 'expiring_soon' && <Clock className="h-3 w-3 mr-0.5" />}
+                                {expInfo.status === 'valid' && <CheckCircle className="h-3 w-3 mr-0.5" />}
+                                {expInfo.label}
+                              </Badge>
+                            </div>
+                            {doc.rejection_reason && (
+                              <p className="text-xs text-red-600 mt-1.5 bg-red-50 border border-red-200 rounded px-2 py-1 inline-block">
+                                <strong>Rejection Reason:</strong> {doc.rejection_reason}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Document Actions */}
+                        <div className="flex items-center gap-1.5 self-end sm:self-start">
+                          {doc.storage_path && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              icon={<Eye className="h-3.5 w-3.5 text-brand-600" />}
+                              onClick={(e) => handleOpenPreview(doc, e)}
+                              className="text-xs font-medium"
+                            >
+                              Preview
+                            </Button>
+                          )}
+                          {doc.storage_path && (
+                            <a href={doc.storage_path} target="_blank" rel="noreferrer" download title="Open in browser">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                icon={<ExternalLink className="h-3.5 w-3.5 text-content-secondary" />}
+                              />
+                            </a>
+                          )}
+                          {!isDriver && (
+                            <>
+                              {!isApproved && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="text-emerald-700 hover:bg-emerald-50"
+                                  icon={<Check className="h-3.5 w-3.5" />}
+                                  onClick={(e) => handleApproveDocument(doc, e)}
+                                  title="Approve Document"
+                                />
+                              )}
+                              {!isRejected && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="text-amber-700 hover:bg-amber-50"
+                                  icon={<XCircle className="h-3.5 w-3.5" />}
+                                  onClick={(e) => handleOpenRejectDialog(doc, e)}
+                                  title="Reject Document"
+                                />
+                              )}
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-red-600 hover:bg-red-50"
+                                icon={<Trash2 className="h-3.5 w-3.5" />}
+                                onClick={(e) => handleDeleteDoc(doc.id, e)}
+                                title="Delete Document"
+                              />
+                            </>
                           )}
                         </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1">
-                      {doc.storage_path && (
-                        <a href={doc.storage_path} target="_blank" rel="noreferrer" title="View Document">
-                          <Button variant="ghost" size="sm" icon={<Eye className="h-4 w-4 text-brand-600" />} />
-                        </a>
-                      )}
-                      <Button variant="ghost" size="sm" className="hover:bg-red-50" icon={<Trash2 className="h-4 w-4 text-red-500" />} onClick={() => handleDeleteDoc(doc.id)} title="Delete Document" />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
         )}
       </Modal>
 
-      {/* Upload Document Modal */}
+      {/* ───────────────────────────────────────────────────────────── */}
+      {/* 2. REDESIGNED UPLOAD DOCUMENT MODAL                            */}
+      {/* ───────────────────────────────────────────────────────────── */}
       <Modal
         open={uploadModalOpen}
-        onClose={() => setUploadModalOpen(false)}
-        title="Upload Document"
-        description={`Uploading to ${selectedEntity?.displayName}`}
+        onClose={() => !submitting && setUploadModalOpen(false)}
+        title="Upload Document to Vault"
+        description={uploadTarget ? `Attaching document to ${uploadTarget.displayName}` : ''}
+        size="md"
         closable={!submitting}
         footer={
           <>
-            <Button variant="outline" onClick={() => setUploadModalOpen(false)} disabled={submitting}>
+            <Button
+              variant="outline"
+              onClick={() => setUploadModalOpen(false)}
+              disabled={submitting}
+            >
               Cancel
             </Button>
-            <Button variant="primary" onClick={handleUploadSubmit} loading={submitting}>
-              Save Document
+            <Button
+              variant="primary"
+              onClick={handleUploadSubmit}
+              loading={submitting}
+              icon={<Upload className="h-4 w-4" />}
+            >
+              {submitting ? 'Uploading...' : 'Save & Upload'}
             </Button>
           </>
         }
       >
         <form className="space-y-4" onSubmit={handleUploadSubmit}>
-          <Input
-            label="Document Title Name"
-            placeholder="e.g. Insurance Policy 2026"
-            value={docName}
-            onChange={(e) => setDocName(e.target.value)}
-            required
-          />
+          {/* Target Entity Banner */}
+          {uploadTarget && (
+            <div className="flex items-center justify-between p-3 rounded-xl bg-surface-secondary border border-border">
+              <div className="flex items-center gap-2">
+                {uploadTarget.type === 'vehicle' && <Truck className="h-4 w-4 text-emerald-600" />}
+                {uploadTarget.type === 'driver' && <User className="h-4 w-4 text-blue-600" />}
+                {uploadTarget.type === 'permit' && <Building2 className="h-4 w-4 text-amber-600" />}
+                <span className="text-sm font-bold text-content">{uploadTarget.displayName}</span>
+              </div>
+              <Badge variant="neutral" className="text-xs uppercase">
+                {uploadTarget.type}
+              </Badge>
+            </div>
+          )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {/* Dynamic Category Dropdown */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Select
               label="Document Category"
-              options={[
-                { value: 'Registration', label: 'RC (Registration)' },
-                { value: 'Permit', label: 'Route Permit' },
-                { value: 'License', label: 'License' },
-                { value: 'Insurance', label: 'Insurance Policy' },
-                { value: 'Other', label: 'Other' }
-              ]}
+              options={getCategoriesForType(uploadTarget?.type || activeTab).map(c => ({
+                value: c.key,
+                label: c.label,
+              }))}
               value={category}
-              onChange={(e) => setCategory(e.target.value)}
+              onChange={(e) => handleCategorySelectChange(e.target.value)}
               required
             />
             <Input
@@ -367,33 +1122,324 @@ export default function Documents() {
             />
           </div>
 
-          <div className="space-y-1.5 pt-2">
-            <span className="block text-sm font-medium text-content-secondary">PDF/Image Document File</span>
-            <div className="flex items-center gap-3">
-              <input 
-                type="file" 
-                ref={fileInputRef} 
-                onChange={handleFileSelect} 
-                className="hidden" 
-                accept=".pdf,.jpg,.jpeg,.png"
+          {/* Document Title Input */}
+          <Input
+            label="Document Title Name"
+            placeholder="e.g. Commercial Vehicle Insurance 2026-27"
+            value={docName}
+            onChange={(e) => setDocName(e.target.value)}
+            required
+          />
+
+          {/* Drag & Drop File Upload Box */}
+          <div className="space-y-1.5">
+            <span className="block text-sm font-medium text-content-secondary">
+              Attach File (PDF, JPG, PNG, WebP — max 10MB)
+            </span>
+            <div
+              onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={handleDrop}
+              onClick={() => fileInputRef.current?.click()}
+              className={cn(
+                "border-2 border-dashed rounded-xl p-5 text-center cursor-pointer transition-all",
+                dragOver
+                  ? "border-brand-600 bg-brand-50"
+                  : selectedFile
+                  ? "border-emerald-500 bg-emerald-50/30"
+                  : "border-border hover:border-brand-400 bg-surface-secondary/40"
+              )}
+            >
+              <input
+                type="file"
+                ref={fileInputRef}
+                onChange={handleFileChange}
+                accept=".pdf,.jpg,.jpeg,.png,.webp"
+                className="hidden"
               />
-              <Button
-                type="button"
-                variant="outline"
-                icon={<Upload className="h-4 w-4 text-brand-600" />}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                Select File
-              </Button>
+
               {selectedFile ? (
-                <span className="text-xs text-green-600 font-semibold flex items-center gap-1 max-w-[200px] truncate" title={selectedFile.name}>
-                  <CheckCircle className="h-4 w-4 shrink-0" /> {selectedFile.name}
-                </span>
+                <div className="flex items-center justify-between gap-3 text-left">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
+                      <FileCheck className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-content truncate max-w-[240px]">
+                        {selectedFile.name}
+                      </p>
+                      <p className="text-xs text-content-secondary">
+                        {(selectedFile.size / 1024).toFixed(1)} KB • Ready to upload
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedFile(null);
+                    }}
+                    icon={<X className="h-4 w-4 text-content-muted hover:text-red-500" />}
+                  />
+                </div>
               ) : (
-                <span className="text-xs text-content-secondary">No file selected</span>
+                <div className="space-y-1.5">
+                  <Upload className="h-8 w-8 text-brand-600 mx-auto" />
+                  <p className="text-sm font-medium text-content">
+                    Drag and drop file here, or <span className="text-brand-600 font-semibold underline">browse</span>
+                  </p>
+                  <p className="text-xs text-content-muted">
+                    Supported: PDF, JPG, PNG, WebP up to 10MB
+                  </p>
+                </div>
               )}
             </div>
+
+            {fileError && (
+              <p className="text-xs text-red-600 font-medium flex items-center gap-1 mt-1">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" /> {fileError}
+              </p>
+            )}
           </div>
+
+          {/* Progress Bar during Upload */}
+          {submitting && (
+            <div className="space-y-1.5 pt-2">
+              <div className="flex justify-between text-xs text-content-secondary font-medium">
+                <span>Uploading document...</span>
+                <span>{uploadProgress}%</span>
+              </div>
+              <div className="w-full bg-gray-200 rounded-full h-2 overflow-hidden">
+                <div
+                  className="bg-brand-600 h-2 rounded-full transition-all duration-300"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </form>
+      </Modal>
+
+      {/* ───────────────────────────────────────────────────────────── */}
+      {/* 3. DOCUMENT PREVIEW MODAL                                      */}
+      {/* ───────────────────────────────────────────────────────────── */}
+      <Modal
+        open={previewModalOpen}
+        onClose={() => setPreviewModalOpen(false)}
+        title={previewDoc?.name || 'Document Preview'}
+        description={previewDoc?.category ? `Category: ${previewDoc.category}` : ''}
+        size="xl"
+        footer={
+          <div className="flex items-center justify-between w-full">
+            <div className="flex items-center gap-2">
+              {previewDoc && getVerificationBadge(previewDoc)}
+              {previewDoc?.expiry_date && (
+                <span className="text-xs text-content-secondary">
+                  Expires: <strong>{previewDoc.expiry_date}</strong>
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {previewDoc?.storage_path && (
+                <a href={previewDoc.storage_path} target="_blank" rel="noreferrer" download>
+                  <Button variant="outline" size="sm" icon={<Download className="h-4 w-4" />}>
+                    Download
+                  </Button>
+                </a>
+              )}
+              <Button variant="primary" size="sm" onClick={() => setPreviewModalOpen(false)}>
+                Done
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        {previewDoc && (
+          <div className="bg-surface-secondary p-2 rounded-xl flex items-center justify-center min-h-[400px]">
+            {previewDoc.storage_path?.toLowerCase().endsWith('.pdf') ||
+             previewDoc.storage_path?.toLowerCase().includes('.pdf') ? (
+              <iframe
+                src={previewDoc.storage_path}
+                title={previewDoc.name}
+                className="w-full h-[520px] rounded-lg border border-border bg-white"
+              />
+            ) : (
+              <div className="text-center p-4">
+                <img
+                  src={previewDoc.storage_path}
+                  alt={previewDoc.name}
+                  className="max-h-[500px] max-w-full object-contain mx-auto rounded-lg shadow-sm border border-border"
+                  onError={(e) => {
+                    e.target.style.display = 'none';
+                    e.target.parentNode.innerHTML = `
+                      <div class="p-8 text-center text-content-secondary">
+                        <p class="font-semibold text-sm">Preview Unavailable</p>
+                        <p class="text-xs mt-1">Unable to render inline image preview.</p>
+                        <a href="${previewDoc.storage_path}" target="_blank" class="text-xs text-emerald-600 underline font-semibold mt-2 inline-block">Click here to open directly</a>
+                      </div>
+                    `;
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* ───────────────────────────────────────────────────────────── */}
+      {/* 4. REJECTION REASON DIALOG MODAL                               */}
+      {/* ───────────────────────────────────────────────────────────── */}
+      <Modal
+        open={rejectModalOpen}
+        onClose={() => !rejectSubmitting && setRejectModalOpen(false)}
+        title="Reject Document"
+        description={rejectDoc ? `Rejecting "${rejectDoc.name}"` : ''}
+        size="sm"
+        closable={!rejectSubmitting}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setRejectModalOpen(false)}
+              disabled={rejectSubmitting}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={handleConfirmReject}
+              loading={rejectSubmitting}
+              icon={<XCircle className="h-4 w-4" />}
+            >
+              Reject Document
+            </Button>
+          </>
+        }
+      >
+        <form className="space-y-3" onSubmit={handleConfirmReject}>
+          <p className="text-xs text-content-secondary">
+            Please state the exact reason for rejecting this document. This notice will be visible to the driver or uploader.
+          </p>
+          <TextArea
+            label="Rejection Reason"
+            placeholder="e.g. Blurry photo, expired license, name mismatch with registration records..."
+            value={rejectionReason}
+            onChange={(e) => setRejectionReason(e.target.value)}
+            required
+            rows={3}
+          />
+        </form>
+      </Modal>
+
+      {/* ───────────────────────────────────────────────────────────── */}
+      {/* 5. PERMIT ENTITY MANAGEMENT MODAL                              */}
+      {/* ───────────────────────────────────────────────────────────── */}
+      <Modal
+        open={entityManageModalOpen}
+        onClose={() => !entitySubmitting && setEntityManageModalOpen(false)}
+        title={editingEntity ? `Edit ${editingEntity.name}` : 'Add Corporate / Branch Entity'}
+        description="Organize permits, licenses, and statutory registrations by branch or transport office."
+        size="md"
+        closable={!entitySubmitting}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setEntityManageModalOpen(false)}
+              disabled={entitySubmitting}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleSaveEntity}
+              loading={entitySubmitting}
+            >
+              {editingEntity ? 'Save Changes' : 'Create Entity'}
+            </Button>
+          </>
+        }
+      >
+        <form className="space-y-3.5" onSubmit={handleSaveEntity}>
+          <Input
+            label="Entity Name"
+            placeholder="e.g. North Zone Logistics Hub, Mumbai Branch Office"
+            value={entityForm.name}
+            onChange={(e) => setEntityForm(prev => ({ ...prev, name: e.target.value }))}
+            required
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              label="Entity Type"
+              options={[
+                { value: 'Branch', label: 'Branch Office' },
+                { value: 'Transport Office', label: 'Transport Office' },
+                { value: 'Business Unit', label: 'Business Unit / Depot' },
+                { value: 'Company', label: 'Company Entity' },
+                { value: 'Other', label: 'Other Operational Entity' },
+              ]}
+              value={entityForm.entity_type}
+              onChange={(e) => setEntityForm(prev => ({ ...prev, entity_type: e.target.value }))}
+              required
+            />
+            <Input
+              label="Registration / License Number"
+              placeholder="e.g. DL-TR-2024-9981"
+              value={entityForm.registration_number}
+              onChange={(e) => setEntityForm(prev => ({ ...prev, registration_number: e.target.value }))}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Contact Person"
+              placeholder="e.g. Suresh Kumar"
+              value={entityForm.contact_person}
+              onChange={(e) => setEntityForm(prev => ({ ...prev, contact_person: e.target.value }))}
+            />
+            <Input
+              label="Contact Phone Number"
+              placeholder="e.g. +91 98765 43210"
+              value={entityForm.contact_number}
+              onChange={(e) => setEntityForm(prev => ({ ...prev, contact_number: e.target.value }))}
+            />
+          </div>
+
+          <Input
+            label="Address / Depot Location"
+            placeholder="e.g. Warehouse 14, Transport Nagar, Jaipur"
+            value={entityForm.address}
+            onChange={(e) => setEntityForm(prev => ({ ...prev, address: e.target.value }))}
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="License Expiry Date (Optional)"
+              type="date"
+              value={entityForm.expiry_date}
+              onChange={(e) => setEntityForm(prev => ({ ...prev, expiry_date: e.target.value }))}
+            />
+            <Select
+              label="Operating Status"
+              options={[
+                { value: 'ACTIVE', label: 'Active' },
+                { value: 'INACTIVE', label: 'Inactive' },
+              ]}
+              value={entityForm.status}
+              onChange={(e) => setEntityForm(prev => ({ ...prev, status: e.target.value }))}
+            />
+          </div>
+
+          <TextArea
+            label="Description & Notes (Optional)"
+            placeholder="Operational jurisdiction, permit scopes, depot notes..."
+            value={entityForm.description}
+            onChange={(e) => setEntityForm(prev => ({ ...prev, description: e.target.value }))}
+            rows={2}
+          />
         </form>
       </Modal>
     </div>

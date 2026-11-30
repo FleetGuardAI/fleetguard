@@ -43,6 +43,7 @@ from models.outbox_event import OutboxEvent, OutboxStatus
 
 # --- Document Intelligence ---
 from models.document import Document
+from models.permit_entity import PermitEntity
 
 # --- FIE ---
 from models.derived_fuel_metrics import DerivedFuelMetric
@@ -134,6 +135,9 @@ __all__ = [
     "DeviationSeverity",
     "ObstructionReason",
     "Notification",
+    # Document Intelligence
+    "Document",
+    "PermitEntity",
     # Admin & Support
     "AdminRole",
     "Permission",

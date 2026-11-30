@@ -63,18 +63,50 @@ async def apply_schema_patches(session: AsyncSession):
     from sqlalchemy.exc import ProgrammingError
     
     try:
+        # Ensure permit_entities table exists (execute each statement individually)
+        try:
+            await session.execute(text("""
+                CREATE TABLE IF NOT EXISTS permit_entities (
+                    id SERIAL PRIMARY KEY,
+                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    name VARCHAR(255) NOT NULL,
+                    entity_type VARCHAR(100) NOT NULL DEFAULT 'Company',
+                    registration_number VARCHAR(100),
+                    description VARCHAR(500),
+                    contact_person VARCHAR(255),
+                    contact_number VARCHAR(50),
+                    address VARCHAR(500),
+                    expiry_date VARCHAR(50),
+                    status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                )
+            """))
+            await session.commit()
+        except Exception as pe_err:
+            await session.rollback()
+            logger.warning(f"Notice on permit_entities table check: {pe_err}")
+
+        try:
+            await session.execute(text("CREATE INDEX IF NOT EXISTS ix_permit_entities_company_id ON permit_entities(company_id)"))
+            await session.commit()
+        except Exception as idx_err:
+            await session.rollback()
+            logger.warning(f"Notice on permit_entities index check: {idx_err}")
+
         for table, columns in patches.items():
-            for col_name, col_type in columns:
-                query = text(f"ALTER TABLE IF EXISTS {table} ADD COLUMN IF NOT EXISTS {col_name} {col_type}")
-                try:
-                    await session.execute(query)
-                except ProgrammingError as pe:
-                    # Log table not found or other specific SQL errors
-                    logger.warning(f"⚠️ Could not patch column {col_name} on {table}. It may not exist yet. Error: {pe}")
-                except Exception as e:
-                    logger.error(f"❌ Unexpected error patching {table}.{col_name}: {e}")
+            col_clauses = [f"ADD COLUMN IF NOT EXISTS {col_name} {col_type}" for col_name, col_type in columns]
+            query = text(f"ALTER TABLE IF EXISTS {table} {', '.join(col_clauses)}")
+            try:
+                await session.execute(query)
+                await session.commit()
+            except ProgrammingError as pe:
+                await session.rollback()
+                logger.warning(f"⚠️ Could not batch patch {table}: {pe}")
+            except Exception as e:
+                await session.rollback()
+                logger.error(f"❌ Unexpected error patching {table}: {e}")
                 
-        await session.commit()
         logger.info("✅ Database schema patcher completed successfully.")
     except Exception as e:
         await session.rollback()
