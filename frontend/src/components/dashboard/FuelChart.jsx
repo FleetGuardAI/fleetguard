@@ -20,12 +20,24 @@ import { Droplets, AlertTriangle } from 'lucide-react';
 function CustomTooltip({ active, payload, label }) {
   if (!active || !payload?.length) return null;
 
-  const time = new Date(label).toLocaleString('en-IN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    day: '2-digit',
-    month: 'short',
-  });
+  let time = '—';
+  if (label) {
+    try {
+      const parsed = new Date(label);
+      if (!isNaN(parsed.getTime())) {
+        time = parsed.toLocaleString('en-IN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          day: '2-digit',
+          month: 'short',
+        });
+      } else {
+        time = String(label);
+      }
+    } catch {
+      time = String(label);
+    }
+  }
 
   const isTheft = payload.some((p) => p.payload?.is_theft_alert);
 
@@ -69,13 +81,28 @@ export default function FuelChart({ data, truckPlate = 'Select Vehicle' }) {
 
   const formattedData = useMemo(
     () =>
-      data?.map((d) => ({
-        ...d,
-        time: new Date(d.timestamp).toLocaleTimeString('en-IN', {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-      })) ?? [],
+      data?.map((d) => {
+        let timeStr = '—';
+        if (d.timestamp) {
+          try {
+            const parsed = new Date(d.timestamp);
+            if (!isNaN(parsed.getTime())) {
+              timeStr = parsed.toLocaleTimeString('en-IN', {
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+            } else {
+              timeStr = String(d.timestamp);
+            }
+          } catch {
+            timeStr = String(d.timestamp);
+          }
+        }
+        return {
+          ...d,
+          time: timeStr,
+        };
+      }) ?? [],
     [data]
   );
 

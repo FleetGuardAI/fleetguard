@@ -41,6 +41,7 @@ export async function getFuelLogs(params = {}) {
     }
   } catch (error) {
     console.error("Failed to fetch fuel transactions:", error);
+    throw error;
   }
 
   return records;

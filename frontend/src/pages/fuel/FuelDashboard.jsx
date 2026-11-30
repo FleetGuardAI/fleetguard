@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Fuel, AlertTriangle, Eye, TrendingUp, Compass, FileText } from 'lucide-react';
 import { getFuelLogs, getFuelTelemetry, getFuelAlerts } from '@/api/fuelApi';
@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/Badge';
 import { SearchBox } from '@/components/shared/SearchBox';
 import { Pagination } from '@/components/ui/Pagination';
 import { SkeletonTable, Skeleton } from '@/components/ui/Skeleton';
+import { Loader } from '@/components/ui/Loader';
 import { ErrorState } from '@/components/shared/ErrorState';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { useToast } from '@/components/ui/Toast';
@@ -100,6 +101,22 @@ export default function FuelDashboard() {
     }
   }, [selectedVehicleId, activeTab]);
 
+  // Lookup maps and selected vehicle
+  const vehicleMap = useMemo(() => {
+    const map = new Map();
+    vehicles.forEach((v) => {
+      const label = v.license_plate || v.registration_number || (v.make ? `${v.make} (${v.id})` : `Vehicle #${v.id}`);
+      map.set(v.id, label);
+      map.set(String(v.id), label);
+    });
+    return map;
+  }, [vehicles]);
+
+  const selectedVehicle = useMemo(
+    () => vehicles.find((v) => String(v.id) === String(selectedVehicleId)),
+    [vehicles, selectedVehicleId]
+  );
+
   // Logs pagination
   const {
     page,
@@ -117,7 +134,10 @@ export default function FuelDashboard() {
     {
       key: 'truck_plate',
       label: 'Vehicle',
-      render: (item) => <span className="font-mono text-xs font-semibold">{item.truck_plate || `Vehicle ID: ${item.truck_id}`}</span>
+      render: (item) => {
+        const plate = vehicleMap.get(item.truck_id) || item.truck_plate || `Vehicle #${item.truck_id}`;
+        return <span className="font-mono text-xs font-semibold text-content">{plate}</span>;
+      }
     },
     {
       key: 'date',
@@ -175,7 +195,10 @@ export default function FuelDashboard() {
     {
       key: 'truck_plate',
       label: 'Vehicle Plate',
-      render: (item) => <span className="font-mono text-xs font-semibold text-rose-600">{item.truck_plate || (item.truck_id ? `Vehicle ID: ${item.truck_id}` : 'Vehicle')}</span>
+      render: (item) => {
+        const plate = item.truck_plate || vehicleMap.get(item.truck_id) || (item.truck_id ? `Vehicle #${item.truck_id}` : 'Vehicle');
+        return <span className="font-mono text-xs font-semibold text-rose-600">{plate}</span>;
+      }
     },
     {
       key: 'timestamp',
@@ -311,13 +334,18 @@ export default function FuelDashboard() {
                   <select
                     value={selectedVehicleId}
                     onChange={(e) => setSelectedVehicleId(e.target.value)}
+                    aria-label="Select vehicle for fuel telemetry"
                     className="w-full h-10 px-3 border border-border bg-surface text-content text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
                   >
-                    {vehicles.map(v => (
-                      <option key={v.id} value={v.id}>
-                        {v.license_plate} - {v.make}
-                      </option>
-                    ))}
+                    {vehicles.length === 0 ? (
+                      <option value="">No vehicles available</option>
+                    ) : (
+                      vehicles.map(v => (
+                        <option key={v.id} value={v.id}>
+                          {v.license_plate || v.registration_number || `Vehicle #${v.id}`}{v.make ? ` - ${v.make}` : ''}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
               </CardHeader>
@@ -331,7 +359,14 @@ export default function FuelDashboard() {
                 </div>
               ) : (
                 <div className="h-72">
-                  <FuelChart data={telemetry} />
+                  <FuelChart
+                    data={telemetry}
+                    truckPlate={
+                      selectedVehicle
+                        ? (selectedVehicle.license_plate || selectedVehicle.registration_number || `Vehicle #${selectedVehicle.id}`)
+                        : 'Selected Vehicle'
+                    }
+                  />
                 </div>
               )}
             </Card>
@@ -353,20 +388,30 @@ export default function FuelDashboard() {
                 </p>
               </div>
               <div className="space-y-3">
-                {alerts.slice(0, 3).map((item) => (
-                  <div key={item.id} className="p-3 bg-surface border border-border rounded-xl flex flex-col gap-1 hover:border-rose-300 transition-colors">
-                    <div className="flex justify-between items-center text-xs">
-                      <span className="font-semibold text-content">{item.truck_plate}</span>
-                      <span className="font-bold text-rose-600">-{item.fuel_drop_liters} L</span>
-                    </div>
-                    <p className="text-[10px] text-content-secondary">
-                      {new Date(item.timestamp).toLocaleString()}
-                    </p>
-                    <p className="text-[10px] text-rose-700 bg-rose-50 px-2 py-1 rounded mt-1">
-                      {item.fuel_drop_liters > 25 ? 'Suspected Siphon Siphonage' : 'Anomalous Drop'}
-                    </p>
-                  </div>
-                ))}
+                {alerts.length === 0 ? (
+                  <p className="text-xs text-content-secondary py-2">No active theft alerts flagged.</p>
+                ) : (
+                  alerts.slice(0, 3).map((item) => {
+                    const plate = item.truck_plate || vehicleMap.get(item.truck_id) || (item.truck_id ? `Vehicle #${item.truck_id}` : 'Vehicle');
+                    const alertDate = item.timestamp ? new Date(item.timestamp).toLocaleString('en-IN') : 'N/A';
+                    return (
+                      <div key={item.id} className="p-3 bg-surface border border-border rounded-xl flex flex-col gap-1 hover:border-rose-300 transition-colors">
+                        <div className="flex justify-between items-center text-xs">
+                          <span className="font-semibold text-content">{plate}</span>
+                          <span className="font-bold text-rose-600">
+                            -{item.fuel_drop_liters != null ? `${item.fuel_drop_liters} L` : '0 L'}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-content-secondary">
+                          {alertDate}
+                        </p>
+                        <p className="text-[10px] text-rose-700 bg-rose-50 px-2 py-1 rounded mt-1">
+                          {item.fuel_drop_liters > 25 ? 'Suspected Siphon Siphonage' : 'Anomalous Drop'}
+                        </p>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </Card>
           </div>
