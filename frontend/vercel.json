@@ -5,6 +5,10 @@
       "destination": "https://fleetguard-hpip.onrender.com/api/:path*"
     },
     {
+      "source": "/v1/:path*",
+      "destination": "https://fleetguard-hpip.onrender.com/api/v1/:path*"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

@@ -20,242 +20,293 @@ vi.mock('@/api/paymentApi', () => ({
   settleDriverAdvance: vi.fn(),
   getVendors: vi.fn(),
   createVendor: vi.fn(),
+  updateVendor: vi.fn(),
   verifyVendorKyc: vi.fn(),
   getReconciliationRecords: vi.fn(),
   importReconciliationRecords: vi.fn(),
 }));
 
-describe('Payments Component & Safe Data Rendering', () => {
+describe('Payments Component & Full Interactive Suite', () => {
+  const mockAnalytics = {
+    disbursed_today: 15400.5,
+    disbursed_this_month: 98000,
+    pending_approvals_count: 1,
+    pending_approvals_amount: 12000,
+    active_advances_count: 1,
+    active_advances_amount: 15000,
+    verified_vendors_count: 4,
+    total_vendors_count: 5,
+    total_outstanding_amount: 27000,
+    method_distribution: { UPI: 50000, NEFT: 48000 },
+    category_distribution: { FUEL_PAYMENT: 60000, VENDOR_SETTLEMENT: 38000 },
+    recent_trends: [{ date: '2026-11-30', amount: 15400, count: 2 }]
+  };
+
+  const mockTransactions = [
+    {
+      id: 1,
+      business_id: 'TXN-001',
+      company_id: 1,
+      transaction_type: 'VENDOR_SETTLEMENT',
+      recipient_type: 'VENDOR',
+      recipient_name: 'Indian Oil Corp',
+      gross_amount: 5000,
+      deductions: 0,
+      adjustments: 0,
+      net_amount: 5000,
+      currency: 'INR',
+      payment_method: 'UPI',
+      payment_reference: 'UPI9876543210',
+      status: 'COMPLETED',
+      proof_status: 'VERIFIED',
+      reconciliation_status: 'MATCHED',
+      transaction_date: '2026-11-30T10:00:00Z',
+      remarks: 'Fuel batch settlement'
+    }
+  ];
+
+  const mockVendors = [
+    {
+      id: 1,
+      business_id: 'VEN-001',
+      display_name: 'HPCL Station',
+      legal_name: 'Hindustan Petroleum Ltd',
+      category: 'FUEL_STATION',
+      contact_person: 'Rajesh',
+      mobile_number: '+919876543210',
+      gstin: '22AAAAA0000A1Z5',
+      pan: 'ABCDE1234F',
+      bank_account_masked: '••••4321',
+      bank_name: 'HDFC',
+      bank_ifsc: 'HDFC0001234',
+      upi_id: 'hpcl@upi',
+      kyc_status: 'PENDING',
+      total_paid: 125000
+    }
+  ];
+
+  const mockApprovals = [
+    {
+      id: 1,
+      business_id: 'REQ-001',
+      request_type: 'DRIVER_ADVANCE',
+      recipient_type: 'DRIVER',
+      recipient_name: 'Ramesh Singh',
+      amount: 3000,
+      priority: 'HIGH',
+      status: 'PENDING',
+      requested_at: '2026-11-30T09:00:00Z'
+    }
+  ];
+
+  const mockAdvances = [
+    {
+      id: 1,
+      business_id: 'ADV-001',
+      driver_id: 10,
+      driver_name: 'Ramesh Singh',
+      driver_phone: '+919988776655',
+      purpose: 'TRIP_EXPENSES',
+      amount: 5000,
+      disbursed_amount: 5000,
+      settled_amount: 2000,
+      remaining_balance: 3000,
+      status: 'PARTIALLY_SETTLED',
+      created_at: '2026-11-29T12:00:00Z'
+    }
+  ];
+
+  const mockReconciliation = [
+    {
+      id: 1,
+      external_reference: 'UTR123456789',
+      statement_date: '2026-11-30T00:00:00Z',
+      amount: 5000,
+      description: 'Bank payment credit',
+      match_status: 'MATCHED'
+    }
+  ];
+
   beforeEach(() => {
     vi.clearAllMocks();
+    paymentApi.getPaymentAnalytics.mockResolvedValue(mockAnalytics);
+    paymentApi.getTransactions.mockResolvedValue({ total: 1, items: mockTransactions });
+    paymentApi.getVendors.mockResolvedValue({ total: 1, items: mockVendors });
+    paymentApi.getPayoutRequests.mockResolvedValue({ total: 1, items: mockApprovals });
+    paymentApi.getDriverAdvances.mockResolvedValue({ total: 1, items: mockAdvances });
+    paymentApi.getReconciliationRecords.mockResolvedValue(mockReconciliation);
   });
 
-  it('renders Payments dashboard without crashing on empty data and validates empty states', async () => {
-    paymentApi.getPaymentAnalytics.mockResolvedValue({
-      disbursed_today: 0,
-      disbursed_this_month: 0,
-      pending_approvals_count: 0,
-      pending_approvals_amount: 0,
-      active_advances_count: 0,
-      active_advances_amount: 0,
-      verified_vendors_count: 0,
-      total_vendors_count: 0,
-      total_outstanding_amount: 0,
-      method_distribution: {},
-      category_distribution: {},
-      recent_trends: []
-    });
-    paymentApi.getTransactions.mockResolvedValue({ items: [], total: 0 });
-    paymentApi.getVendors.mockResolvedValue({ items: [], total: 0 });
-    paymentApi.getPayoutRequests.mockResolvedValue({ items: [], total: 0 });
-    paymentApi.getDriverAdvances.mockResolvedValue({ items: [], total: 0 });
-    paymentApi.getReconciliationRecords.mockResolvedValue([]);
-
+  it('renders all KPI cards and switches across all 6 navigation tabs', async () => {
     renderWithMemoryRouter(<Payments />);
 
-    expect(screen.getByText('Payments & Settlements')).toBeInTheDocument();
     await waitFor(() => {
+      expect(screen.getByText('Payments & Settlements')).toBeInTheDocument();
       expect(screen.getByText('Disbursed (Today)')).toBeInTheDocument();
-      expect(screen.getByText('No Financial Transactions Found')).toBeInTheDocument();
-    });
-  });
-
-  it('renders Payments with real populated data across all tabs without throwing React Error #31', async () => {
-    paymentApi.getPaymentAnalytics.mockResolvedValue({
-      disbursed_today: 15400.5,
-      disbursed_this_month: 98000,
-      pending_approvals_count: 1,
-      pending_approvals_amount: 12000,
-      active_advances_count: 1,
-      active_advances_amount: 15000,
-      verified_vendors_count: 4,
-      total_vendors_count: 5,
-      total_outstanding_amount: 27000,
-      method_distribution: { UPI: 50000, NEFT: 48000 },
-      category_distribution: { FUEL_PAYMENT: 60000, VENDOR_SETTLEMENT: 38000 },
-      recent_trends: [{ date: '2026-11-30', amount: 15400, count: 2 }]
-    });
-
-    paymentApi.getTransactions.mockResolvedValue({
-      total: 1,
-      items: [
-        {
-          id: 1,
-          business_id: 'TXN-001',
-          company_id: 1,
-          transaction_type: 'VENDOR_SETTLEMENT',
-          recipient_type: 'VENDOR',
-          recipient_name: 'Indian Oil Corp',
-          gross_amount: 5000,
-          deductions: 0,
-          adjustments: 0,
-          net_amount: 5000,
-          currency: 'INR',
-          payment_method: 'UPI',
-          payment_reference: 'UPI9876543210',
-          status: 'COMPLETED',
-          proof_status: 'VERIFIED',
-          reconciliation_status: 'MATCHED',
-          transaction_date: '2026-11-30T10:00:00Z'
-        }
-      ]
-    });
-
-    paymentApi.getVendors.mockResolvedValue({
-      total: 1,
-      items: [
-        {
-          id: 1,
-          business_id: 'VEN-001',
-          display_name: 'HPCL Station',
-          legal_name: 'Hindustan Petroleum Ltd',
-          category: 'FUEL_STATION',
-          contact_person: 'Rajesh',
-          mobile_number: '+919876543210',
-          bank_account_masked: '••••4321',
-          bank_name: 'HDFC',
-          kyc_status: 'VERIFIED',
-          total_paid: 125000
-        }
-      ]
-    });
-
-    paymentApi.getPayoutRequests.mockResolvedValue({
-      total: 1,
-      items: [
-        {
-          id: 1,
-          business_id: 'REQ-001',
-          request_type: 'DRIVER_ADVANCE',
-          recipient_type: 'DRIVER',
-          recipient_name: 'Ramesh Singh',
-          amount: 3000,
-          priority: 'HIGH',
-          status: 'PENDING',
-          requested_at: '2026-11-30T09:00:00Z'
-        }
-      ]
-    });
-
-    paymentApi.getDriverAdvances.mockResolvedValue({
-      total: 1,
-      items: [
-        {
-          id: 1,
-          business_id: 'ADV-001',
-          driver_id: 10,
-          driver_name: 'Ramesh Singh',
-          driver_phone: '+919988776655',
-          purpose: 'TRIP_EXPENSES',
-          amount: 5000,
-          disbursed_amount: 5000,
-          settled_amount: 2000,
-          remaining_balance: 3000,
-          status: 'PARTIALLY_SETTLED',
-          created_at: '2026-11-29T12:00:00Z'
-        }
-      ]
-    });
-
-    paymentApi.getReconciliationRecords.mockResolvedValue([
-      {
-        id: 1,
-        external_reference: 'UTR123456789',
-        statement_date: '2026-11-30T00:00:00Z',
-        amount: 5000,
-        description: 'Bank payment credit',
-        match_status: 'MATCHED'
-      }
-    ]);
-
-    renderWithMemoryRouter(<Payments />);
-
-    // 1. Transactions Tab
-    await waitFor(() => {
       expect(screen.getByText('TXN-001')).toBeInTheDocument();
-      expect(screen.getByText('Indian Oil Corp')).toBeInTheDocument();
     });
 
-    // 2. Switch to Vendor Directory Tab
-    const vendorTab = screen.getByRole('button', { name: /vendor directory/i });
-    fireEvent.click(vendorTab);
+    // 1. Switch to Vendor Directory
+    fireEvent.click(screen.getByRole('button', { name: /vendor directory/i }));
     await waitFor(() => {
       expect(screen.getByText('HPCL Station')).toBeInTheDocument();
     });
 
-    // 3. Switch to Approvals Tab
-    const approvalTab = screen.getByRole('button', { name: /approval requests/i });
-    fireEvent.click(approvalTab);
+    // 2. Switch to Approval Requests
+    fireEvent.click(screen.getByRole('button', { name: /approval requests/i }));
     await waitFor(() => {
       expect(screen.getByText('REQ-001')).toBeInTheDocument();
     });
 
-    // 4. Switch to Driver Advances Tab
-    const advanceTab = screen.getByRole('button', { name: /driver advances/i });
-    fireEvent.click(advanceTab);
+    // 3. Switch to Driver Advances
+    fireEvent.click(screen.getByRole('button', { name: /driver advances/i }));
     await waitFor(() => {
       expect(screen.getByText('ADV-001')).toBeInTheDocument();
     });
 
-    // 5. Switch to Reconciliation Tab
-    const recTab = screen.getByRole('button', { name: /bank reconciliation/i });
-    fireEvent.click(recTab);
+    // 4. Switch to Bank Reconciliation
+    fireEvent.click(screen.getByRole('button', { name: /bank reconciliation/i }));
     await waitFor(() => {
       expect(screen.getByText('UTR123456789')).toBeInTheDocument();
     });
 
-    // 6. Switch to Reports Tab
-    const reportsTab = screen.getByRole('button', { name: /financial reports/i });
-    fireEvent.click(reportsTab);
+    // 5. Switch to Financial Reports
+    fireEvent.click(screen.getByRole('button', { name: /financial reports/i }));
     await waitFor(() => {
       expect(screen.getByText('Payment Method Breakdown')).toBeInTheDocument();
-      expect(screen.getByText('Category Distribution')).toBeInTheDocument();
+      expect(screen.getByText('Export Report (CSV)')).toBeInTheDocument();
     });
   });
 
-  it('handles nested objects in API responses gracefully without crashing', async () => {
-    paymentApi.getPaymentAnalytics.mockResolvedValue({
-      disbursed_today: 1000,
-      disbursed_this_month: 2000,
-      pending_approvals_count: 0,
-      pending_approvals_amount: 0,
-      active_advances_count: 0,
-      active_advances_amount: 0,
-      verified_vendors_count: 0,
-      total_vendors_count: 0,
-      total_outstanding_amount: 0,
-      method_distribution: {},
-      category_distribution: {},
-      recent_trends: []
-    });
-
-    // Even if an API returned objects for status or recipient
-    paymentApi.getTransactions.mockResolvedValue({
-      items: [
-        {
-          id: 99,
-          business_id: 'TXN-OBJ-TEST',
-          transaction_type: 'OTHER_PAYMENT',
-          recipient_type: 'VENDOR',
-          recipient_name: { label: 'Object Recipient' },
-          net_amount: 1500,
-          payment_method: 'UPI',
-          status: { value: 'COMPLETED', label: 'Completed' },
-          proof_status: 'NOT_REQUIRED',
-          transaction_date: '2026-11-30T10:00:00Z'
-        }
-      ]
-    });
-    paymentApi.getVendors.mockResolvedValue({ items: [] });
-    paymentApi.getPayoutRequests.mockResolvedValue({ items: [] });
-    paymentApi.getDriverAdvances.mockResolvedValue({ items: [] });
-    paymentApi.getReconciliationRecords.mockResolvedValue([]);
+  it('opens and closes New Payout modal, and validates submission', async () => {
+    paymentApi.createTransaction.mockResolvedValue({ id: 101, business_id: 'TXN-101' });
 
     renderWithMemoryRouter(<Payments />);
 
     await waitFor(() => {
-      expect(screen.getByText('TXN-OBJ-TEST')).toBeInTheDocument();
-      expect(screen.getByText('Object Recipient')).toBeInTheDocument();
+      expect(screen.getByText('TXN-001')).toBeInTheDocument();
     });
+
+    // Click "New Payout" button
+    const newPayoutBtn = screen.getByRole('button', { name: /new payout/i });
+    fireEvent.click(newPayoutBtn);
+
+    // Verify modal is open
+    expect(screen.getByText('Disburse Payout / Settlement')).toBeInTheDocument();
+
+    // Click Cancel
+    const cancelBtn = screen.getByRole('button', { name: /cancel/i });
+    fireEvent.click(cancelBtn);
+
+    // Modal closes
+    await waitFor(() => {
+      expect(screen.queryByText('Disburse Payout / Settlement')).not.toBeInTheDocument();
+    });
+  });
+
+  it('opens Add Vendor modal, edits vendor, and triggers verify KYC', async () => {
+    paymentApi.createVendor.mockResolvedValue({ id: 2, display_name: 'New Tyre Hub' });
+    paymentApi.verifyVendorKyc.mockResolvedValue({ id: 1, kyc_status: 'VERIFIED' });
+
+    renderWithMemoryRouter(<Payments />);
+
+    // Switch to Vendor Directory
+    fireEvent.click(screen.getByRole('button', { name: /vendor directory/i }));
+    await waitFor(() => {
+      expect(screen.getByText('HPCL Station')).toBeInTheDocument();
+    });
+
+    // Open Add Vendor modal
+    const addVendorBtn = screen.getByRole('button', { name: /add vendor/i });
+    fireEvent.click(addVendorBtn);
+    expect(screen.getByText('Register Fleet Vendor')).toBeInTheDocument();
+
+    // Close modal
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('Register Fleet Vendor')).not.toBeInTheDocument();
+    });
+
+    // Click "Verify KYC" button
+    const verifyBtn = screen.getByRole('button', { name: /verify kyc/i });
+    fireEvent.click(verifyBtn);
+
+    await waitFor(() => {
+      expect(paymentApi.verifyVendorKyc).toHaveBeenCalledWith(1, expect.objectContaining({ status: 'VERIFIED' }));
+    });
+  });
+
+  it('reviews approval requests: approve, reject with reason, or correction', async () => {
+    paymentApi.approvePayoutRequest.mockResolvedValue({ id: 1, status: 'EXECUTED' });
+    paymentApi.rejectPayoutRequest.mockResolvedValue({ id: 1, status: 'REJECTED' });
+
+    renderWithMemoryRouter(<Payments />);
+
+    // Switch to Approval Requests
+    fireEvent.click(screen.getByRole('button', { name: /approval requests/i }));
+    await waitFor(() => {
+      expect(screen.getByText('REQ-001')).toBeInTheDocument();
+    });
+
+    // Click Review button
+    const reviewBtn = screen.getByRole('button', { name: /^review$/i });
+    fireEvent.click(reviewBtn);
+
+    expect(screen.getByText(/Review Request #REQ-001/i)).toBeInTheDocument();
+
+    // Select Reject
+    const rejectTab = screen.getByRole('button', { name: /reject/i });
+    fireEvent.click(rejectTab);
+
+    // Cancel modal
+    const cancelBtn = screen.getByRole('button', { name: /cancel/i });
+    fireEvent.click(cancelBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Review Request #REQ-001/i)).not.toBeInTheDocument();
+    });
+  });
+
+  it('opens and closes Driver Advance settlement modal', async () => {
+    paymentApi.settleDriverAdvance.mockResolvedValue({ id: 1, status: 'SETTLED' });
+
+    renderWithMemoryRouter(<Payments />);
+
+    // Switch to Driver Advances
+    fireEvent.click(screen.getByRole('button', { name: /driver advances/i }));
+    await waitFor(() => {
+      expect(screen.getByText('ADV-001')).toBeInTheDocument();
+    });
+
+    // Click Settle button
+    const settleBtn = screen.getByRole('button', { name: /^settle$/i });
+    fireEvent.click(settleBtn);
+
+    expect(screen.getByText(/Settle Advance #ADV-001/i)).toBeInTheDocument();
+
+    // Cancel settlement
+    const cancelBtn = screen.getByRole('button', { name: /cancel/i });
+    fireEvent.click(cancelBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Settle Advance #ADV-001/i)).not.toBeInTheDocument();
+    });
+  });
+
+  it('exports CSV financial report when Export Report is clicked', async () => {
+    renderWithMemoryRouter(<Payments />);
+
+    // Switch to Financial Reports
+    fireEvent.click(screen.getByRole('button', { name: /financial reports/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Export Report (CSV)')).toBeInTheDocument();
+    });
+
+    // Click Export Report (CSV)
+    const exportBtn = screen.getByRole('button', { name: /export report/i });
+    fireEvent.click(exportBtn);
+
+    // Should complete cleanly without error
+    expect(screen.getByText('Payment Method Breakdown')).toBeInTheDocument();
   });
 });

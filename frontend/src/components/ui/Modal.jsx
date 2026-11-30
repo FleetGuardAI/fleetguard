@@ -10,20 +10,21 @@ const sizes = {
   full: 'max-w-[90vw]',
 };
 
-export function Modal({ open, onClose, title, description, size = 'md', children, footer, closable = true }) {
+export function Modal({ open, isOpen, onClose, title, description, size = 'md', children, footer, closable = true }) {
   const overlayRef = useRef(null);
+  const isModalOpen = Boolean(open !== undefined ? open : isOpen);
 
   useEffect(() => {
-    if (open) {
+    if (isModalOpen) {
       document.body.style.overflow = 'hidden';
-      const handleEsc = (e) => { if (e.key === 'Escape' && closable) onClose(); };
+      const handleEsc = (e) => { if (e.key === 'Escape' && closable) onClose?.(); };
       document.addEventListener('keydown', handleEsc);
       return () => { document.removeEventListener('keydown', handleEsc); document.body.style.overflow = ''; };
     }
     document.body.style.overflow = '';
-  }, [open, onClose, closable]);
+  }, [isModalOpen, onClose, closable]);
 
-  if (!open) return null;
+  if (!isModalOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">

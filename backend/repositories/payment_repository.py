@@ -550,6 +550,9 @@ class PaymentRepository:
             tx = await self.create_transaction(req.company_id, tx_data, initiated_by=reviewer)
             req.created_transaction_id = tx.id
             req.status = "EXECUTED"
+        elif decision.upper() in ("REQUEST_CORRECTION", "CORRECTION"):
+            req.status = "PENDING"
+            req.reviewer_remarks = remarks or rejection_reason or "Correction requested by manager"
         else:
             req.status = "REJECTED"
             req.rejection_reason = rejection_reason or remarks or "Rejected by manager"
