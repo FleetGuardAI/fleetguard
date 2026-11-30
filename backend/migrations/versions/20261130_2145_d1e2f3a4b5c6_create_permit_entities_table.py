@@ -19,7 +19,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # Notice: create permit_entities table if not exists
+    # Notice: create permit_entities table and index as separate statements for asyncpg prepared statement compatibility
     op.execute("""
         CREATE TABLE IF NOT EXISTS permit_entities (
             id SERIAL PRIMARY KEY,
@@ -35,9 +35,9 @@ def upgrade() -> None:
             status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS ix_permit_entities_company_id ON permit_entities(company_id);
+        )
     """)
+    op.execute("CREATE INDEX IF NOT EXISTS ix_permit_entities_company_id ON permit_entities(company_id);")
 
 
 def downgrade() -> None:
