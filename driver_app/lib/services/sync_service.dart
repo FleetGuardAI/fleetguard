@@ -3,6 +3,9 @@ import 'package:path/path.dart';
 import 'package:workmanager/workmanager.dart';
 import 'package:fleetguard_driver/models/offline_record.dart';
 import 'package:dio/dio.dart';
+import '../core/config/app_config.dart';
+import '../core/storage/secure_storage.dart';
+import '../core/utils/logger.dart';
 
 @pragma('vm:entry-point')
 void callbackDispatcher() {
@@ -12,6 +15,7 @@ void callbackDispatcher() {
       await syncService.syncPendingRecords();
       return Future.value(true);
     } catch (err) {
+      AppLogger.error('WorkManager background sync failed: $err');
       return Future.value(false);
     }
   });
@@ -21,7 +25,18 @@ class SyncService {
   final Database db;
   final Dio dio;
 
-  SyncService(this.db) : dio = Dio();
+  SyncService(this.db)
+      : dio = Dio(
+          BaseOptions(
+            baseUrl: AppConfig.apiBaseUrl,
+            connectTimeout: const Duration(seconds: 30),
+            receiveTimeout: const Duration(seconds: 45),
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+          ),
+        );
 
   static Future<SyncService> init() async {
     final dbPath = await getDatabasesPath();
@@ -69,7 +84,7 @@ class SyncService {
   static void initializeWorkManager() {
     Workmanager().initialize(
       callbackDispatcher,
-      isInDebugMode: true,
+      isInDebugMode: false,
     );
     Workmanager().registerPeriodicTask(
       "1",
@@ -126,9 +141,14 @@ class SyncService {
     await db.update('offline_locations', {'isSynced': 1}, where: 'id = ?', whereArgs: [id]);
   }
 
-  // --- Sync ---
+  // --- Sync Orchestration ---
 
   Future<void> syncPendingRecords() async {
+    final token = await SecureStorage.getAccessToken();
+    if (token != null) {
+      dio.options.headers['Authorization'] = 'Bearer $token';
+    }
+
     await _syncLocations();
     await _syncPODs();
     await _syncExpenses();
@@ -137,24 +157,76 @@ class SyncService {
   Future<void> _syncLocations() async {
     final pendingLocations = await getPendingLocations();
     if (pendingLocations.isEmpty) return;
+
     for (final loc in pendingLocations) {
-      loc.id != null ? await markLocationSynced(loc.id!) : null;
+      try {
+        await dio.post('/api/v1/driver-app/telemetry/location', data: {
+          'latitude': loc.latitude,
+          'longitude': loc.longitude,
+          'speed': loc.speed,
+          'heading': loc.heading,
+          'timestamp': loc.timestamp.toIso8601String(),
+        });
+        if (loc.id != null) await markLocationSynced(loc.id!);
+      } catch (e) {
+        AppLogger.warning('Failed to sync location ${loc.id}: $e');
+      }
     }
   }
 
   Future<void> _syncPODs() async {
     final pendingPODs = await getPendingPods();
     if (pendingPODs.isEmpty) return;
+
     for (final pod in pendingPODs) {
-      pod.id != null ? await markPodSynced(pod.id!) : null;
+      try {
+        await dio.post('/api/v1/driver-app/trips/${pod.tripId}/pod', data: {
+          'base64_image': pod.base64Image,
+          'notes': pod.notes,
+          'created_at': pod.createdAt.toIso8601String(),
+        });
+        if (pod.id != null) await markPodSynced(pod.id!);
+      } catch (e) {
+        AppLogger.warning('Failed to sync POD ${pod.id}: $e');
+      }
     }
   }
 
   Future<void> _syncExpenses() async {
     final pendingExpenses = await getPendingExpenses();
     if (pendingExpenses.isEmpty) return;
+
     for (final expense in pendingExpenses) {
-      expense.id != null ? await markExpenseSynced(expense.id!) : null;
+      if (expense.id == null) continue;
+      try {
+        final payload = <String, dynamic>{
+          'category': expense.category.toUpperCase(),
+          'amount': expense.amount,
+          'description': expense.description,
+          'title': expense.description.isNotEmpty ? expense.description : 'Expense - ${expense.category}',
+        };
+
+        if (expense.base64ReceiptImage.isNotEmpty) {
+          payload['receipt_reference'] = expense.base64ReceiptImage.startsWith('http')
+              ? expense.base64ReceiptImage
+              : 'data:image/jpeg;base64,${expense.base64ReceiptImage}';
+        }
+
+        final response = await dio.post('/api/v1/driver-app/expenses', data: payload);
+        if (response.statusCode == 200 || response.statusCode == 201) {
+          await markExpenseSynced(expense.id!);
+          AppLogger.info('Successfully synced offline expense #${expense.id}');
+        }
+      } on DioException catch (dioErr) {
+        // If already created or validation error, don't get stuck forever
+        if (dioErr.response?.statusCode == 409) {
+          await markExpenseSynced(expense.id!);
+        } else {
+          AppLogger.warning('Failed to sync expense #${expense.id}: ${dioErr.message}');
+        }
+      } catch (e) {
+        AppLogger.warning('Unexpected error syncing expense #${expense.id}: $e');
+      }
     }
   }
 }

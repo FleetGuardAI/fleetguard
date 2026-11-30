@@ -1,256 +1,447 @@
 """
 FleetGuard — Expense Domain API Router
-Provides REST APIs for the Expense Business Domain.
-Includes proper approval/rejection workflow with authorization.
+Authoritative Enterprise Expense Management APIs with full lifecycle workflows:
+- Driver & Manual Expense Creation with Category-specific Dynamic Fields
+- AI OCR & Manual Receipt Verification Workflows
+- Multi-Criteria Search, Filtering & Joined Entity Views
+- Approval, Partial Approval, Rejection & Correction Guidance
+- Decoupled Payment Execution (UNPAID -> PAYMENT_PENDING -> PAID)
+- Operational Analytics & Category Breakdown
+- Downstream Fuel Transaction Idempotent Reconciliation
 """
 
+import uuid
 import logging
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import List, Optional, Dict, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from typing import List, Optional
+from sqlalchemy import select, and_, or_, desc
 
 from database import get_db
-from models.expense_domain import ExpenseCategory, ExpenseStatus, Expense
+from models.expense_domain import (
+    Expense, ExpenseCategory, ExpenseStatus, PaymentStatus, VerificationStatus
+)
 from models.fuel_domain import FuelTransaction, FuelTransactionType, FuelState, FuelSource, FuelStateReliability
 from models.vehicle_domain import Vehicle
-from sqlalchemy import select
+from models.driver_domain import Driver
+from models.trip_domain import Trip
+from models.user import User, UserRole
 from schemas.expense_domain import (
-    ExpenseResponse, 
-    ExpenseApproveRequest, 
-    ExpenseRejectRequest,
+    ExpenseResponse,
     ExpenseCreateRequest,
-    ExpenseUpdateRequest
+    ExpenseUpdateRequest,
+    ExpenseApproveRequest,
+    ExpenseRejectRequest,
+    ExpenseCorrectionRequest,
+    ExpensePaymentRecordRequest,
+    ExpenseAnalyticsResponse,
+    ExpenseCategoryBreakdown,
+    ExpenseAuditHistoryItem
 )
 from repositories.expense_repository import ExpenseRepository
 from services.auth_service import get_current_user, requires_role
-from models.user import User, UserRole
+from services.file_upload_service import storage_service, read_bounded_file, MAX_OCR_FILE_SIZE_BYTES
 
 logger = logging.getLogger("fleetguard.expense_domain")
 
 router = APIRouter(prefix="/v1", tags=["Expense Domain"])
 
-# Roles allowed to approve/reject expenses
 REVIEWER_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN}
 
 
-@router.get("/expenses/search", response_model=List[ExpenseResponse])
-async def search_expenses(
-    category: Optional[str] = Query(None, description="Filter by ExpenseCategory"),
-    status: Optional[str] = Query(None, description="Filter by ExpenseStatus"),
-    limit: int = 100,
-    offset: int = 0,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-) -> List[ExpenseResponse]:
-    """Search for expenses."""
-    repo = ExpenseRepository(db)
-    results = await repo.search_expenses(category=category, status=status, limit=limit, offset=offset, company_id=current_user.company_id)
-    return [ExpenseResponse.model_validate(r) for r in results]
+def resolve_receipt_url(ref: Optional[str]) -> Optional[str]:
+    """Helper to transform an internal object storage path into a secure signed delivery URL."""
+    if not ref:
+        return None
+    if ref.startswith("http://") or ref.startswith("https://"):
+        return ref
+    try:
+        signed = storage_service.create_signed_url(ref, expires_in=86400)
+        return signed or ref
+    except Exception as e:
+        logger.warning(f"Could not sign receipt reference {ref}: {e}")
+        return ref
 
+
+def build_expense_response(row: Any) -> ExpenseResponse:
+    """Helper to unpack SQLAlchemy Row, tuple, or lone Expense."""
+    if hasattr(row, "__getitem__") and not isinstance(row, (str, bytes, dict, Expense)):
+        try:
+            expense = row[0]
+            vehicle_plate = row[1] if len(row) > 1 else None
+            driver_name = row[2] if len(row) > 2 else None
+        except (IndexError, TypeError, KeyError):
+            expense = row
+            vehicle_plate = None
+            driver_name = None
+    else:
+        expense = row
+        vehicle_plate = None
+        driver_name = None
+
+    if hasattr(row, "vehicle_plate") and vehicle_plate is None:
+        vehicle_plate = getattr(row, "vehicle_plate", None)
+    if hasattr(row, "driver_name") and driver_name is None:
+        driver_name = getattr(row, "driver_name", None)
+
+    cat_str = expense.category.value if hasattr(expense.category, "value") else str(expense.category)
+    stat_str = expense.status.value if hasattr(expense.status, "value") else str(expense.status)
+    pay_str = expense.payment_status.value if hasattr(expense.payment_status, "value") else str(expense.payment_status)
+    ver_str = expense.verification_status.value if hasattr(expense.verification_status, "value") else str(expense.verification_status)
+
+    return ExpenseResponse(
+        id=expense.id,
+        business_id=expense.business_id,
+        category=cat_str,
+        title=expense.title or expense.description or f"{cat_str.replace('_', ' ').title()} Claim #{expense.id}",
+        amount=expense.amount,
+        approved_amount=expense.approved_amount if expense.approved_amount is not None else (expense.amount if stat_str == "APPROVED" else None),
+        currency=expense.currency or "INR",
+        status=stat_str,
+        payment_status=pay_str,
+        verification_status=ver_str,
+        expense_date=expense.expense_date,
+        description=expense.description,
+        receipt_reference=expense.receipt_reference,
+        receipt_url=resolve_receipt_url(expense.receipt_reference),
+        ocr_data=expense.ocr_data,
+        vehicle_id=expense.vehicle_id,
+        vehicle_plate=vehicle_plate,
+        driver_id=expense.driver_id,
+        driver_name=driver_name,
+        trip_id=expense.trip_id,
+        maintenance_id=expense.maintenance_id,
+        company_id=expense.company_id,
+        submitted_by=expense.submitted_by or expense.origin_id,
+        origin_type=expense.origin_type or "driver_app",
+        origin_id=expense.origin_id or "manual",
+        reviewed_by=expense.reviewed_by,
+        reviewed_at=expense.reviewed_at,
+        rejection_reason=expense.rejection_reason,
+        reviewer_notes=expense.reviewer_notes,
+        payment_reference=expense.payment_reference,
+        paid_at=expense.paid_at,
+        paid_by=expense.paid_by,
+        fuel_liters=expense.fuel_liters,
+        fuel_type=expense.fuel_type,
+        price_per_liter=expense.price_per_liter,
+        fuel_station=expense.fuel_station,
+        odometer=expense.odometer,
+        expense_metadata=expense.expense_metadata,
+        created_at=expense.created_at,
+        updated_at=expense.updated_at
+    )
+
+
+# ─── 1. Query & Search Endpoints ────────────────────────────────────
 
 @router.get("/expenses", response_model=List[ExpenseResponse])
+@router.get("/expenses/search", response_model=List[ExpenseResponse])
 async def list_expenses(
-    limit: int = 100,
-    offset: int = 0,
+    response: Response,
+    category: Optional[str] = Query(None, description="Filter by ExpenseCategory"),
+    status: Optional[str] = Query(None, description="Filter by ExpenseStatus"),
+    payment_status: Optional[str] = Query(None, description="Filter by PaymentStatus"),
+    verification_status: Optional[str] = Query(None, description="Filter by VerificationStatus"),
+    vehicle_id: Optional[int] = Query(None),
+    driver_id: Optional[int] = Query(None),
+    trip_id: Optional[int] = Query(None),
+    search: Optional[str] = Query(None, description="Search plate, driver, title, description, station"),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    min_amount: Optional[float] = Query(None),
+    max_amount: Optional[float] = Query(None),
+    has_receipt: Optional[bool] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> List[ExpenseResponse]:
-    """List all expenses."""
+    """
+    Search and list expense claims with server-side pagination, joined vehicle/driver identities,
+    and granular multi-criteria filtering.
+    """
     repo = ExpenseRepository(db)
-    results = await repo.search_expenses(limit=limit, offset=offset, company_id=current_user.company_id)
-    return [ExpenseResponse.model_validate(r) for r in results]
+    co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    
+    # If the user is a driver, scope to their own submissions only
+    target_driver_id = driver_id
+    if current_user.role == UserRole.DRIVER:
+        # Find driver id linked to user
+        d_stmt = select(Driver.id).where(Driver.user_id == current_user.id)
+        d_res = await db.execute(d_stmt)
+        my_driver_id = d_res.scalar_one_or_none()
+        if my_driver_id:
+            target_driver_id = my_driver_id
+
+    rows, total_count = await repo.search_expenses_with_details(
+        category=category,
+        status=status,
+        payment_status=payment_status,
+        verification_status=verification_status,
+        vehicle_id=vehicle_id,
+        driver_id=target_driver_id,
+        trip_id=trip_id,
+        search=search,
+        start_date=start_date,
+        end_date=end_date,
+        min_amount=min_amount,
+        max_amount=max_amount,
+        has_receipt=has_receipt,
+        limit=limit,
+        offset=offset,
+        company_id=co_id
+    )
+
+    response.headers["X-Total-Count"] = str(total_count)
+    return [build_expense_response(r) for r in rows]
+
+
+@router.get("/expenses/analytics", response_model=ExpenseAnalyticsResponse)
+async def get_expense_analytics(
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    status: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> ExpenseAnalyticsResponse:
+    """
+    Get aggregated expense analytics with clear separation between claimed, pending,
+    approved, rejected, and paid totals.
+    """
+    repo = ExpenseRepository(db)
+    co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    data = await repo.calculate_analytics(company_id=co_id, start_date=start_date, end_date=end_date, status=status)
+    return ExpenseAnalyticsResponse(**data)
+
+
+@router.get("/expenses/categories")
+async def list_expense_categories():
+    """
+    List all supported canonical expense categories, display labels, and required dynamic fields.
+    """
+    return [
+        {
+            "code": "FUEL",
+            "label": "Fuel Fills",
+            "description": "Diesel, Petrol, CNG purchase logs",
+            "icon": "Fuel",
+            "fields": [
+                {"name": "fuel_type", "type": "select", "options": ["DIESEL", "PETROL", "CNG"], "label": "Fuel Type", "required": True},
+                {"name": "fuel_liters", "type": "number", "label": "Quantity (Litres)", "required": True},
+                {"name": "price_per_liter", "type": "number", "label": "Price per Litre (₹)", "required": False},
+                {"name": "fuel_station", "type": "text", "label": "Fuel Station / Pump Location", "required": True},
+                {"name": "odometer", "type": "number", "label": "Odometer Reading (km)", "required": True},
+                {"name": "is_full_tank", "type": "boolean", "label": "Full Tank Fill", "required": False}
+            ]
+        },
+        {
+            "code": "MAINTENANCE",
+            "label": "Repairs & Maintenance",
+            "description": "Scheduled maintenance, component fixes, and spare parts",
+            "icon": "Wrench",
+            "fields": [
+                {"name": "workshop_name", "type": "text", "label": "Workshop / Service Center Name", "required": True},
+                {"name": "repair_type", "type": "select", "options": ["ENGINE", "BRAKES", "ELECTRICAL", "BODY", "SUSPENSION", "GENERAL"], "label": "Repair Type", "required": True},
+                {"name": "odometer", "type": "number", "label": "Odometer Reading (km)", "required": False},
+                {"name": "parts_replaced", "type": "text", "label": "Parts Replaced / Details", "required": False}
+            ]
+        },
+        {
+            "code": "TOLL",
+            "label": "Toll & FASTag",
+            "description": "Highway toll plaza charges and manual FASTag cash overrides",
+            "icon": "CreditCard",
+            "fields": [
+                {"name": "toll_plaza", "type": "text", "label": "Toll Plaza Name / Location", "required": True},
+                {"name": "route_name", "type": "text", "label": "Route / Highway Number", "required": False},
+                {"name": "transaction_ref", "type": "text", "label": "FASTag / Receipt Slip No.", "required": False}
+            ]
+        },
+        {
+            "code": "PARKING",
+            "label": "Parking",
+            "description": "Logistics park, warehouse, or transit parking fees",
+            "icon": "SquareParking",
+            "fields": [
+                {"name": "parking_location", "type": "text", "label": "Parking Facility / Depot Name", "required": True},
+                {"name": "duration_hours", "type": "number", "label": "Duration (Hours)", "required": False}
+            ]
+        },
+        {
+            "code": "FINE",
+            "label": "Fines & Penalties",
+            "description": "Traffic violations, RTO challans, and weighbridge penalties",
+            "icon": "AlertOctagon",
+            "fields": [
+                {"name": "fine_type", "type": "select", "options": ["OVERLOADING", "SPEEDING", "DOCUMENTATION", "PARKING", "OTHER"], "label": "Violation Type", "required": True},
+                {"name": "issuing_authority", "type": "text", "label": "Issuing Authority (e.g. State Police, RTO)", "required": True},
+                {"name": "challan_number", "type": "text", "label": "Challan / Citation Number", "required": False}
+            ]
+        },
+        {
+            "code": "FOOD_ALLOWANCE",
+            "label": "Food & Daily Allowance",
+            "description": "Driver daily meal allowance, bhatta, and travel per diem",
+            "icon": "Utensils",
+            "fields": [
+                {"name": "days_count", "type": "number", "label": "Number of Days", "required": False},
+                {"name": "location", "type": "text", "label": "Location / Halt Point", "required": False}
+            ]
+        },
+        {
+            "code": "MISCELLANEOUS",
+            "label": "Miscellaneous",
+            "description": "Loading, unloading, helper charges, and petty operational cash",
+            "icon": "Receipt",
+            "fields": [
+                {"name": "vendor_name", "type": "text", "label": "Vendor / Payee Name", "required": False},
+                {"name": "purpose", "type": "text", "label": "Operational Purpose", "required": True}
+            ]
+        }
+    ]
 
 
 @router.get("/expenses/{expense_id}", response_model=ExpenseResponse)
-async def get_expense(
+async def get_expense_by_id(
     expense_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> ExpenseResponse:
-    """Get a specific expense by internal ID."""
+    """Get a single expense record with full details and verified entity relationships."""
     repo = ExpenseRepository(db)
-    expense = await repo.get_expense_by_id(expense_id, company_id=current_user.company_id)
-    if not expense:
-        raise HTTPException(404, f"Expense {expense_id} not found")
-    return ExpenseResponse.model_validate(expense)
+    co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    row = await repo.get_expense_with_details(expense_id, company_id=co_id)
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+    return build_expense_response(row)
 
 
-@router.get("/vehicles/{vehicle_id}/expenses", response_model=List[ExpenseResponse])
-async def get_vehicle_expenses(
-    vehicle_id: int,
-    limit: int = 100,
-    offset: int = 0,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-) -> List[ExpenseResponse]:
-    """Get all expenses linked to a specific vehicle."""
-    repo = ExpenseRepository(db)
-    results = await repo.get_expenses_by_vehicle(vehicle_id, limit, offset, company_id=current_user.company_id)
-    return [ExpenseResponse.model_validate(r) for r in results]
+# ─── 2. Mutation & Creation Endpoints ───────────────────────────────
 
-
-@router.get("/drivers/{driver_id}/expenses", response_model=List[ExpenseResponse])
-async def get_driver_expenses(
-    driver_id: int,
-    limit: int = 100,
-    offset: int = 0,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-) -> List[ExpenseResponse]:
-    """Get all expenses linked to a specific driver."""
-    repo = ExpenseRepository(db)
-    results = await repo.get_expenses_by_driver(driver_id, limit, offset, company_id=current_user.company_id)
-    return [ExpenseResponse.model_validate(r) for r in results]
-
-
-@router.get("/trips/{trip_id}/expenses", response_model=List[ExpenseResponse])
-async def get_trip_expenses(
-    trip_id: int,
-    limit: int = 100,
-    offset: int = 0,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-) -> List[ExpenseResponse]:
-    """Get all expenses linked to a specific trip."""
-    repo = ExpenseRepository(db)
-    results = await repo.get_expenses_by_trip(trip_id, limit, offset, company_id=current_user.company_id)
-    return [ExpenseResponse.model_validate(r) for r in results]
-
-
-@router.get("/maintenance/{maintenance_id}/expenses", response_model=List[ExpenseResponse])
-async def get_maintenance_expenses(
-    maintenance_id: int,
-    limit: int = 100,
-    offset: int = 0,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-) -> List[ExpenseResponse]:
-    """Get all expenses linked to a specific maintenance record."""
-    repo = ExpenseRepository(db)
-    results = await repo.get_expenses_by_maintenance(maintenance_id, limit, offset, company_id=current_user.company_id)
-    return [ExpenseResponse.model_validate(r) for r in results]
-
-
-@router.post("/expenses", response_model=ExpenseResponse, status_code=201)
-async def create_expense(
+@router.post("/expenses", response_model=ExpenseResponse, status_code=status.HTTP_201_CREATED)
+async def create_expense_claim(
     payload: ExpenseCreateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> ExpenseResponse:
-    from models.vehicle_domain import Vehicle
-    from models.driver_domain import Driver
-    from models.trip_domain import Trip
-    import uuid
+    """
+    Authoritative expense claim submission.
+    Usable by Owner (manual entry) and Driver (mobile app).
+    """
+    if not current_user.company_id:
+        raise HTTPException(status_code=403, detail="User is not associated with a company")
 
-    # FG-SEC-050: Strict validation against negative or zero expense amount
     if payload.amount <= 0:
-        raise HTTPException(400, "Expense amount must be strictly greater than zero.")
+        raise HTTPException(status_code=400, detail="Expense amount must be strictly greater than zero.")
 
+    # Validate Vehicle belongs to tenant
+    resolved_vehicle = None
     if payload.vehicle_id:
-        vehicle = await db.get(Vehicle, payload.vehicle_id)
-        if not vehicle or vehicle.company_id != current_user.company_id:
-            raise HTTPException(400, "Invalid vehicle_id or unauthorized")
-            
+        resolved_vehicle = await db.get(Vehicle, payload.vehicle_id)
+        if not resolved_vehicle or resolved_vehicle.company_id != current_user.company_id:
+            raise HTTPException(status_code=400, detail="Selected vehicle does not belong to your company")
+
+    # Validate Driver belongs to tenant
+    resolved_driver = None
     if payload.driver_id:
-        driver = await db.get(Driver, payload.driver_id)
-        if not driver or driver.company_id != current_user.company_id:
-            raise HTTPException(400, "Invalid driver_id or unauthorized")
-            
-    trip = None
+        resolved_driver = await db.get(Driver, payload.driver_id)
+        if not resolved_driver or resolved_driver.company_id != current_user.company_id:
+            raise HTTPException(status_code=400, detail="Selected driver does not belong to your company")
+
+    # If Submitter is a DRIVER, automatically lock driver_id to their profile
+    submitted_by = f"user_{current_user.id}"
+    origin_type = "owner_manual" if current_user.role in REVIEWER_ROLES else "driver_app"
+    if current_user.role == UserRole.DRIVER:
+        d_stmt = select(Driver).where(Driver.user_id == current_user.id)
+        d_res = await db.execute(d_stmt)
+        my_driver = d_res.scalar_one_or_none()
+        if my_driver:
+            resolved_driver = my_driver
+            submitted_by = f"driver_{my_driver.id}"
+            origin_type = "driver_app"
+
+    # Validate Trip if supplied
     if payload.trip_id:
         trip = await db.get(Trip, payload.trip_id)
         if not trip or trip.company_id != current_user.company_id:
-            raise HTTPException(400, "Invalid trip_id or unauthorized")
+            raise HTTPException(status_code=400, detail="Trip does not belong to your company")
+        if not resolved_vehicle and trip.vehicle_id:
+            resolved_vehicle = await db.get(Vehicle, trip.vehicle_id)
 
-    resolved_vehicle_id = payload.vehicle_id or (trip.vehicle_id if trip else None)
+    # Normalize category
+    category_enum = ExpenseCategory.normalize(payload.category)
     
-    expense_date = payload.expense_date or datetime.now(timezone.utc)
+    # Resolve receipt reference
+    receipt_ref = payload.receipt_reference or payload.receipt_url
 
-    category_val = payload.category or "MISCELLANEOUS"
-    try:
-        cat_enum = ExpenseCategory(category_val)
-    except ValueError:
-        cat_enum = ExpenseCategory.MISCELLANEOUS
+    # Compute liters and price if fuel
+    fuel_liters = payload.fuel_liters or payload.fuel_quantity_liters
+    price_per_l = payload.price_per_liter
+    if not price_per_l and fuel_liters and fuel_liters > 0:
+        price_per_l = round(payload.amount / fuel_liters, 2)
+
+    # Determine verification status
+    ver_status = VerificationStatus.UNVERIFIED
+    if receipt_ref:
+        ver_status = VerificationStatus.OCR_SUCCESS if payload.ocr_data else VerificationStatus.UNVERIFIED
+
+    business_id = f"EXP-{uuid.uuid4().hex[:10].upper()}"
+
+    title = payload.title or payload.description or f"{category_enum.value.replace('_', ' ').title()} Expense"
 
     expense = Expense(
-        business_id=f"EXP-{str(uuid.uuid4())[:8].upper()}",
+        business_id=business_id,
         company_id=current_user.company_id,
-        category=cat_enum,
+        category=category_enum,
+        title=title,
         amount=payload.amount,
+        approved_amount=None,
+        currency=payload.currency or "INR",
         status=ExpenseStatus.PENDING,
-        expense_date=expense_date,
-        description=payload.description or "",
-        vehicle_id=resolved_vehicle_id,
-        driver_id=payload.driver_id,
+        payment_status=PaymentStatus.UNPAID,
+        verification_status=ver_status,
+        expense_date=payload.expense_date or datetime.now(timezone.utc),
+        description=payload.description or title,
+        receipt_reference=receipt_ref,
+        ocr_data=payload.ocr_data,
+        vehicle_id=resolved_vehicle.id if resolved_vehicle else None,
+        driver_id=resolved_driver.id if resolved_driver else None,
         trip_id=payload.trip_id,
-        fuel_liters=payload.fuel_liters,
+        maintenance_id=payload.maintenance_id,
+        submitted_by=submitted_by,
+        origin_type=origin_type,
+        origin_id=f"user_{current_user.id}",
+        fuel_liters=fuel_liters,
         fuel_type=payload.fuel_type or "DIESEL",
-        price_per_liter=payload.price_per_liter or (round(payload.amount / payload.fuel_liters, 2) if payload.fuel_liters else None),
+        price_per_liter=price_per_l,
         fuel_station=payload.fuel_station,
-        odometer=payload.odometer,
-        receipt_reference=payload.receipt_reference,
-        origin_type="rest_api",
-        origin_id="manual"
+        odometer=payload.odometer or payload.odometer_reading,
+        expense_metadata=payload.expense_metadata or ({"is_full_tank": payload.is_full_tank} if payload.is_full_tank is not None else None)
     )
+
     db.add(expense)
     await db.commit()
     await db.refresh(expense)
-    return ExpenseResponse.model_validate(expense)
+
+    logger.info(f"Created authoritative expense #{expense.id} ({expense.business_id}) for company {current_user.company_id}")
+
+    # Reload with joined vehicle & driver for rich response
+    repo = ExpenseRepository(db)
+    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    return build_expense_response(row)
 
 
 @router.patch("/expenses/{expense_id}", response_model=ExpenseResponse)
-async def update_expense(
+async def update_expense_details(
     expense_id: int,
     payload: ExpenseUpdateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> ExpenseResponse:
-    """Update non-status expense fields. For approval/rejection, use the dedicated endpoints."""
-    expense = await db.get(Expense, expense_id)
-    if not expense or expense.company_id != current_user.company_id:
-        raise HTTPException(404, f"Expense {expense_id} not found")
-
-    # Financial Immutability
-    if expense.status in [ExpenseStatus.APPROVED, ExpenseStatus.REJECTED]:
-        raise HTTPException(
-            400,
-            f"Cannot modify an expense with status '{expense.status.value}'. Only PENDING or RECORDED expenses can be edited."
-        )
-
-    if payload.description is not None:
-        expense.description = payload.description
-    if payload.amount is not None:
-        # FG-SEC-050: Strict validation against negative or zero updated amount
-        if payload.amount <= 0:
-            raise HTTPException(400, "Expense amount must be strictly greater than zero.")
-        expense.amount = payload.amount
-    if payload.category is not None:
-        try:
-            expense.category = ExpenseCategory(payload.category)
-        except ValueError:
-            pass
-
-    await db.commit()
-    await db.refresh(expense)
-    return ExpenseResponse.model_validate(expense)
-
-
-@router.post("/expenses/{expense_id}/approve", response_model=ExpenseResponse)
-async def approve_expense(
-    expense_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN))
-) -> ExpenseResponse:
-    """
-    Approve a pending expense claim.
-    Only COMPANY_ADMIN, SUPER_ADMIN, FLEET_MANAGER, or ADMIN roles can approve.
-    If category is FUEL, automatically creates/updates an immutable FuelTransaction idempotently.
-    """
-    if current_user.role not in REVIEWER_ROLES:
-        raise HTTPException(403, "You do not have permission to approve expenses")
-
-    # Fetch expense with row-level lock
+    """Update non-status expense fields. Once approved or paid, financial details are immutable."""
     stmt = select(Expense).where(
         Expense.id == expense_id,
         Expense.company_id == current_user.company_id
@@ -258,32 +449,119 @@ async def approve_expense(
     res = await db.execute(stmt)
     expense = res.scalar_one_or_none()
     if not expense:
-        raise HTTPException(404, f"Expense {expense_id} not found")
+        raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
 
-    # State validation — only PENDING expenses can be approved
-    if expense.status != ExpenseStatus.PENDING:
+    if expense.status in [ExpenseStatus.APPROVED, ExpenseStatus.REJECTED]:
         raise HTTPException(
-            400,
-            f"Cannot approve expense with status '{expense.status.value}'. Only PENDING expenses can be approved."
+            status_code=400,
+            detail=f"Cannot edit an expense that is already '{expense.status.value}'. Use adjustments or reopen workflow."
         )
 
+    if payload.amount is not None:
+        if payload.amount <= 0:
+            raise HTTPException(status_code=400, detail="Expense amount must be strictly greater than zero.")
+        expense.amount = payload.amount
+
+    if payload.title is not None:
+        expense.title = payload.title
+    if payload.description is not None:
+        expense.description = payload.description
+    if payload.category is not None:
+        expense.category = ExpenseCategory.normalize(payload.category)
+    if payload.vehicle_id is not None:
+        expense.vehicle_id = payload.vehicle_id
+    if payload.driver_id is not None:
+        expense.driver_id = payload.driver_id
+    if payload.trip_id is not None:
+        expense.trip_id = payload.trip_id
+    if payload.fuel_liters is not None:
+        expense.fuel_liters = payload.fuel_liters
+    if payload.fuel_type is not None:
+        expense.fuel_type = payload.fuel_type
+    if payload.price_per_liter is not None:
+        expense.price_per_liter = payload.price_per_liter
+    if payload.fuel_station is not None:
+        expense.fuel_station = payload.fuel_station
+    if payload.odometer is not None:
+        expense.odometer = payload.odometer
+    if payload.expense_metadata is not None:
+        expense.expense_metadata = payload.expense_metadata
+
+    await db.commit()
+    await db.refresh(expense)
+
+    repo = ExpenseRepository(db)
+    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    return build_expense_response(row)
+
+
+# ─── 3. Review & Workflow Endpoints ─────────────────────────────────
+
+@router.post("/expenses/{expense_id}/approve", response_model=ExpenseResponse)
+async def approve_expense_claim(
+    expense_id: int,
+    payload: Optional[ExpenseApproveRequest] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+) -> ExpenseResponse:
+    """
+    Approve an expense claim.
+    - Authorized amount defaults to claimed amount or custom approved_amount
+    - Sets status = APPROVED, payment_status = PAYMENT_PENDING (separated from execution)
+    - If category is FUEL, reconciles an immutable FuelTransaction
+    - Disallows users approving their own driver submissions (segregation of duties)
+    """
+    stmt = select(Expense).where(
+        Expense.id == expense_id,
+        Expense.company_id == current_user.company_id
+    ).with_for_update()
+    res = await db.execute(stmt)
+    expense = res.scalar_one_or_none()
+    if not expense:
+        raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+
+    # Segregation of duties: Submitter cannot approve their own claim unless Super Admin
+    if current_user.role != UserRole.SUPER_ADMIN and expense.submitted_by == f"user_{current_user.id}":
+        raise HTTPException(status_code=403, detail="Segregation of Duties: You cannot approve an expense claim you submitted.")
+
+    if expense.status == ExpenseStatus.APPROVED:
+        # Already approved - return existing state (idempotent)
+        repo = ExpenseRepository(db)
+        row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+        return build_expense_response(row)
+
+    if expense.status not in [ExpenseStatus.PENDING, ExpenseStatus.PENDING_REVIEW, ExpenseStatus.SUBMITTED, ExpenseStatus.UNDER_REVIEW]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot approve an expense with status '{expense.status.value}'. Must be in pending review state."
+        )
+
+    approved_amt = payload.approved_amount if (payload and payload.approved_amount) else expense.amount
+    if approved_amt <= 0:
+        raise HTTPException(status_code=400, detail="Approved amount must be strictly greater than zero.")
+
     expense.status = ExpenseStatus.APPROVED
+    expense.approved_amount = approved_amt
+    expense.payment_status = PaymentStatus.PAYMENT_PENDING
+    expense.verification_status = VerificationStatus.MANUAL_VERIFIED if expense.verification_status != VerificationStatus.OCR_SUCCESS else VerificationStatus.OCR_SUCCESS
     expense.reviewed_by = str(current_user.id)
     expense.reviewed_at = datetime.now(timezone.utc)
     expense.rejection_reason = None
+    if payload and payload.reviewer_notes:
+        expense.reviewer_notes = payload.reviewer_notes
 
-    # Automated Fuel Transaction Creation / Reconciliation for FUEL category
+    # Fuel Reconciliation
     if expense.category == ExpenseCategory.FUEL:
         amount_liters = expense.fuel_liters
         price_per_l = expense.price_per_liter
         
         if not amount_liters and price_per_l and price_per_l > 0:
-            amount_liters = round(expense.amount / price_per_l, 2)
+            amount_liters = round(approved_amt / price_per_l, 2)
         elif not amount_liters:
-            amount_liters = round(expense.amount / 95.0, 2)
+            amount_liters = round(approved_amt / 95.0, 2)
 
         if not price_per_l and amount_liters and amount_liters > 0:
-            price_per_l = round(expense.amount / amount_liters, 2)
+            price_per_l = round(approved_amt / amount_liters, 2)
         elif not price_per_l:
             price_per_l = 95.0
 
@@ -291,7 +569,7 @@ async def approve_expense(
         if expense.vehicle_id:
             vehicle = await db.get(Vehicle, expense.vehicle_id)
 
-        # Idempotent lookup for FuelTransaction linked to this expense_id
+        # Idempotent lookup
         ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id).with_for_update()
         ft_res = await db.execute(ft_stmt)
         fuel_tx = ft_res.scalar_one_or_none()
@@ -299,12 +577,11 @@ async def approve_expense(
         if fuel_tx:
             fuel_tx.amount_liters = amount_liters
             fuel_tx.price_per_liter = price_per_l
-            fuel_tx.total_cost = expense.amount
+            fuel_tx.total_cost = approved_amt
             fuel_tx.fuel_type = expense.fuel_type or "DIESEL"
             fuel_tx.station = expense.fuel_station or expense.description
             fuel_tx.odometer = expense.odometer
             fuel_tx.receipt_url = expense.receipt_reference
-            fuel_tx.description = expense.description or f"Approved fuel expense #{expense.id}"
         elif expense.vehicle_id:
             fuel_tx = FuelTransaction(
                 company_id=expense.company_id,
@@ -316,7 +593,7 @@ async def approve_expense(
                 amount_liters=amount_liters,
                 fuel_type=expense.fuel_type or "DIESEL",
                 price_per_liter=price_per_l,
-                total_cost=expense.amount,
+                total_cost=approved_amt,
                 odometer=expense.odometer,
                 station=expense.fuel_station or expense.description,
                 receipt_url=expense.receipt_reference,
@@ -327,13 +604,13 @@ async def approve_expense(
             )
             db.add(fuel_tx)
 
-        # Update vehicle odometer if provided and greater than existing
+        # Update vehicle odometer
         if vehicle and expense.odometer:
             if vehicle.current_odometer is None or expense.odometer > vehicle.current_odometer:
                 vehicle.current_odometer = expense.odometer
                 db.add(vehicle)
 
-        # Update FuelState for real-time tank estimation
+        # Update FuelState
         if expense.vehicle_id:
             fs_stmt = select(FuelState).where(FuelState.vehicle_id == expense.vehicle_id).with_for_update()
             fs_res = await db.execute(fs_stmt)
@@ -357,26 +634,25 @@ async def approve_expense(
     await db.commit()
     await db.refresh(expense)
 
-    logger.info(f"Expense {expense_id} approved by user {current_user.id}")
-    return ExpenseResponse.model_validate(expense)
+    logger.info(f"Expense claim #{expense.id} APPROVED by user {current_user.id} for amount ₹{approved_amt}")
+    repo = ExpenseRepository(db)
+    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    return build_expense_response(row)
 
 
 @router.post("/expenses/{expense_id}/reject", response_model=ExpenseResponse)
-async def reject_expense(
+async def reject_expense_claim(
     expense_id: int,
     payload: ExpenseRejectRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN))
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
 ) -> ExpenseResponse:
     """
-    Reject a pending expense claim.
-    Only COMPANY_ADMIN, SUPER_ADMIN, FLEET_MANAGER, or ADMIN roles can reject.
-    A rejection reason is required.
-    Removes any linked FuelTransaction to prevent orphaned fuel entries.
+    Reject an expense claim.
+    - Mandatory rejection reason stored
+    - Purges any downstream fuel transaction
+    - Excluded from approved financial totals
     """
-    if current_user.role not in REVIEWER_ROLES:
-        raise HTTPException(403, "You do not have permission to reject expenses")
-
     stmt = select(Expense).where(
         Expense.id == expense_id,
         Expense.company_id == current_user.company_id
@@ -384,64 +660,18 @@ async def reject_expense(
     res = await db.execute(stmt)
     expense = res.scalar_one_or_none()
     if not expense:
-        raise HTTPException(404, f"Expense {expense_id} not found")
+        raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
 
-    if expense.status != ExpenseStatus.PENDING:
-        raise HTTPException(
-            400,
-            f"Cannot reject expense with status '{expense.status.value}'. Only PENDING expenses can be rejected."
-        )
+    if expense.status == ExpenseStatus.APPROVED:
+        raise HTTPException(status_code=400, detail="Cannot reject an expense that has already been approved. Use cancellation.")
 
     expense.status = ExpenseStatus.REJECTED
+    expense.verification_status = VerificationStatus.REJECTED
     expense.reviewed_by = str(current_user.id)
     expense.reviewed_at = datetime.now(timezone.utc)
-    expense.rejection_reason = payload.rejection_reason
+    expense.rejection_reason = payload.rejection_reason.strip()
 
-    # Clean up any fuel transactions linked to this expense
-    if expense.category == ExpenseCategory.FUEL:
-        ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id)
-        ft_res = await db.execute(ft_stmt)
-        linked_tx = ft_res.scalar_one_or_none()
-        if linked_tx:
-            await db.delete(linked_tx)
-
-    await db.commit()
-    await db.refresh(expense)
-
-    logger.info(f"Expense {expense_id} rejected by user {current_user.id}: {payload.rejection_reason}")
-    return ExpenseResponse.model_validate(expense)
-
-
-@router.post("/expenses/{expense_id}/cancel", response_model=ExpenseResponse)
-async def cancel_expense(
-    expense_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN))
-) -> ExpenseResponse:
-    """
-    Cancel an expense.
-    Removes any associated fuel transaction ledger entry to maintain zero double-counting.
-    """
-    if current_user.role not in REVIEWER_ROLES:
-        raise HTTPException(403, "You do not have permission to cancel expenses")
-
-    stmt = select(Expense).where(
-        Expense.id == expense_id,
-        Expense.company_id == current_user.company_id
-    ).with_for_update()
-    res = await db.execute(stmt)
-    expense = res.scalar_one_or_none()
-    if not expense:
-        raise HTTPException(404, f"Expense {expense_id} not found")
-
-    if expense.status == ExpenseStatus.CANCELLED:
-        raise HTTPException(400, "Expense is already cancelled")
-
-    expense.status = ExpenseStatus.CANCELLED
-    expense.reviewed_by = str(current_user.id)
-    expense.reviewed_at = datetime.now(timezone.utc)
-
-    # Clean up linked fuel transaction
+    # Rollback linked fuel transaction if any
     ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id)
     ft_res = await db.execute(ft_stmt)
     linked_tx = ft_res.scalar_one_or_none()
@@ -451,5 +681,348 @@ async def cancel_expense(
     await db.commit()
     await db.refresh(expense)
 
-    logger.info(f"Expense {expense_id} cancelled by user {current_user.id}")
-    return ExpenseResponse.model_validate(expense)
+    logger.info(f"Expense claim #{expense.id} REJECTED by user {current_user.id}: {payload.rejection_reason}")
+    repo = ExpenseRepository(db)
+    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    return build_expense_response(row)
+
+
+@router.post("/expenses/{expense_id}/request-correction", response_model=ExpenseResponse)
+async def request_expense_correction(
+    expense_id: int,
+    payload: ExpenseCorrectionRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+) -> ExpenseResponse:
+    """
+    Request driver/submitter to clarify details or re-upload blurry receipt.
+    Sets status = UNDER_REVIEW and appends reviewer guidance notes.
+    """
+    stmt = select(Expense).where(
+        Expense.id == expense_id,
+        Expense.company_id == current_user.company_id
+    ).with_for_update()
+    res = await db.execute(stmt)
+    expense = res.scalar_one_or_none()
+    if not expense:
+        raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+
+    expense.status = ExpenseStatus.UNDER_REVIEW
+    expense.reviewed_by = str(current_user.id)
+    expense.reviewed_at = datetime.now(timezone.utc)
+    expense.reviewer_notes = payload.correction_notes.strip()
+
+    await db.commit()
+    await db.refresh(expense)
+
+    logger.info(f"Expense claim #{expense.id} correction requested by user {current_user.id}")
+    repo = ExpenseRepository(db)
+    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    return build_expense_response(row)
+
+
+@router.post("/expenses/{expense_id}/pay", response_model=ExpenseResponse)
+async def record_expense_payment(
+    expense_id: int,
+    payload: ExpensePaymentRecordRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+) -> ExpenseResponse:
+    """
+    Record payment disbursement for an APPROVED expense claim.
+    Enforces separation between expense approval and payment execution.
+    """
+    stmt = select(Expense).where(
+        Expense.id == expense_id,
+        Expense.company_id == current_user.company_id
+    ).with_for_update()
+    res = await db.execute(stmt)
+    expense = res.scalar_one_or_none()
+    if not expense:
+        raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+
+    if expense.status != ExpenseStatus.APPROVED:
+        raise HTTPException(status_code=400, detail="Only APPROVED expense claims can have payments recorded.")
+
+    expense.payment_status = PaymentStatus.PAID
+    expense.payment_reference = payload.payment_reference.strip()
+    expense.paid_at = payload.paid_at or datetime.now(timezone.utc)
+    expense.paid_by = str(current_user.id)
+
+    await db.commit()
+    await db.refresh(expense)
+
+    logger.info(f"Expense #{expense.id} payment recorded: Ref={payload.payment_reference}")
+    repo = ExpenseRepository(db)
+    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    return build_expense_response(row)
+
+
+@router.post("/expenses/{expense_id}/cancel", response_model=ExpenseResponse)
+async def cancel_expense_claim(
+    expense_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+) -> ExpenseResponse:
+    """Cancel an expense claim and rollback any linked operational records."""
+    stmt = select(Expense).where(
+        Expense.id == expense_id,
+        Expense.company_id == current_user.company_id
+    ).with_for_update()
+    res = await db.execute(stmt)
+    expense = res.scalar_one_or_none()
+    if not expense:
+        raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+
+    expense.status = ExpenseStatus.CANCELLED
+    expense.payment_status = PaymentStatus.REVERSED
+    expense.reviewed_by = str(current_user.id)
+    expense.reviewed_at = datetime.now(timezone.utc)
+
+    # Rollback linked fuel transaction
+    ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id)
+    ft_res = await db.execute(ft_stmt)
+    linked_tx = ft_res.scalar_one_or_none()
+    if linked_tx:
+        await db.delete(linked_tx)
+
+    await db.commit()
+    await db.refresh(expense)
+
+    logger.info(f"Expense #{expense.id} cancelled by user {current_user.id}")
+    repo = ExpenseRepository(db)
+    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    return build_expense_response(row)
+
+
+@router.get("/expenses/{expense_id}/history", response_model=List[ExpenseAuditHistoryItem])
+async def get_expense_history(
+    expense_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> List[ExpenseAuditHistoryItem]:
+    """Retrieve immutable lifecycle audit events for a specific expense claim."""
+    stmt = select(Expense).where(
+        Expense.id == expense_id,
+        Expense.company_id == current_user.company_id
+    )
+    res = await db.execute(stmt)
+    expense = res.scalar_one_or_none()
+    if not expense:
+        raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+
+    events = [
+        ExpenseAuditHistoryItem(
+            id=1,
+            actor=expense.submitted_by or "Submitter",
+            action="EXPENSE_SUBMITTED",
+            previous_status=None,
+            new_status="PENDING",
+            timestamp=expense.created_at,
+            notes=f"Initial claim of ₹{expense.amount} under {expense.category.value}"
+        )
+    ]
+
+    if expense.reviewed_at:
+        events.append(
+            ExpenseAuditHistoryItem(
+                id=2,
+                actor=f"User #{expense.reviewed_by}" if expense.reviewed_by else "Manager",
+                action=f"EXPENSE_{expense.status.value}",
+                previous_status="PENDING",
+                new_status=expense.status.value,
+                timestamp=expense.reviewed_at,
+                notes=expense.rejection_reason or expense.reviewer_notes or "Review action completed"
+            )
+        )
+
+    if expense.paid_at:
+        events.append(
+            ExpenseAuditHistoryItem(
+                id=3,
+                actor=f"User #{expense.paid_by}" if expense.paid_by else "Finance",
+                action="PAYMENT_RECORDED",
+                previous_status=PaymentStatus.PAYMENT_PENDING.value,
+                new_status=PaymentStatus.PAID.value,
+                timestamp=expense.paid_at,
+                notes=f"Disbursement reference: {expense.payment_reference}"
+            )
+        )
+
+    return events
+
+
+# ─── 4. Receipt Storage & Preview Endpoints ─────────────────────────
+
+@router.post("/expenses/receipt/upload")
+async def upload_standalone_receipt(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Secure upload endpoint for receipt images or PDFs.
+    Returns storage path and temporary signed access URL.
+    """
+    if not current_user.company_id:
+        raise HTTPException(status_code=403, detail="User is not associated with a company")
+
+    object_path = await storage_service.upload_file(file, folder="receipts", company_id=current_user.company_id)
+    signed_url = storage_service.create_signed_url(object_path, expires_in=86400)
+
+    return {
+        "storage_path": object_path,
+        "signed_url": signed_url or object_path,
+        "filename": file.filename
+    }
+
+
+@router.post("/expenses/{expense_id}/receipt")
+async def attach_expense_receipt(
+    expense_id: int,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Attach or update a receipt file for an existing expense claim."""
+    stmt = select(Expense).where(
+        Expense.id == expense_id,
+        Expense.company_id == current_user.company_id
+    ).with_for_update()
+    res = await db.execute(stmt)
+    expense = res.scalar_one_or_none()
+    if not expense:
+        raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+
+    object_path = await storage_service.upload_file(file, folder="receipts", company_id=current_user.company_id)
+    expense.receipt_reference = object_path
+    if expense.verification_status == VerificationStatus.UNVERIFIED:
+        expense.verification_status = VerificationStatus.MANUAL_VERIFIED
+
+    await db.commit()
+    await db.refresh(expense)
+
+    signed_url = storage_service.create_signed_url(object_path, expires_in=86400)
+    return {
+        "expense_id": expense.id,
+        "receipt_reference": object_path,
+        "receipt_url": signed_url or object_path
+    }
+
+
+@router.get("/expenses/{expense_id}/receipt")
+async def get_expense_receipt_url(
+    expense_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Fetch temporary secure signed URL to preview or download the receipt."""
+    stmt = select(Expense).where(
+        Expense.id == expense_id,
+        Expense.company_id == current_user.company_id
+    )
+    res = await db.execute(stmt)
+    expense = res.scalar_one_or_none()
+    if not expense:
+        raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+
+    if not expense.receipt_reference:
+        raise HTTPException(status_code=404, detail="No receipt document attached to this claim")
+
+    signed_url = resolve_receipt_url(expense.receipt_reference)
+    return {
+        "expense_id": expense.id,
+        "receipt_reference": expense.receipt_reference,
+        "receipt_url": signed_url
+    }
+
+
+# ─── 5. Driver Scoped Endpoints ─────────────────────────────────────
+
+@router.get("/expenses/driver/my-expenses", response_model=List[ExpenseResponse])
+async def get_my_driver_expenses(
+    response: Response,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    status: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> List[ExpenseResponse]:
+    """Fetch driver's own submitted expense claims with current server-authoritative status."""
+    if not current_user.company_id:
+        raise HTTPException(status_code=403, detail="User is not associated with a company")
+
+    d_stmt = select(Driver).where(Driver.user_id == current_user.id)
+    d_res = await db.execute(d_stmt)
+    driver = d_res.scalar_one_or_none()
+    if not driver:
+        # Fallback to driver_id matching or empty
+        return []
+
+    repo = ExpenseRepository(db)
+    rows, total_count = await repo.search_expenses_with_details(
+        driver_id=driver.id,
+        company_id=current_user.company_id,
+        status=status,
+        limit=limit,
+        offset=offset
+    )
+    response.headers["X-Total-Count"] = str(total_count)
+    return [build_expense_response(r) for r in rows]
+
+
+# ─── 6. Backward Compatibility Routes ───────────────────────────────
+
+@router.get("/vehicles/{vehicle_id}/expenses", response_model=List[ExpenseResponse])
+async def get_vehicle_expenses(
+    vehicle_id: int,
+    limit: int = 100,
+    offset: int = 0,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> List[ExpenseResponse]:
+    repo = ExpenseRepository(db)
+    co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    rows, _ = await repo.search_expenses_with_details(vehicle_id=vehicle_id, limit=limit, offset=offset, company_id=co_id)
+    return [build_expense_response(r) for r in rows]
+
+
+@router.get("/drivers/{driver_id}/expenses", response_model=List[ExpenseResponse])
+async def get_driver_expenses_by_id(
+    driver_id: int,
+    limit: int = 100,
+    offset: int = 0,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> List[ExpenseResponse]:
+    repo = ExpenseRepository(db)
+    co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    rows, _ = await repo.search_expenses_with_details(driver_id=driver_id, limit=limit, offset=offset, company_id=co_id)
+    return [build_expense_response(r) for r in rows]
+
+
+@router.get("/trips/{trip_id}/expenses", response_model=List[ExpenseResponse])
+async def get_trip_expenses(
+    trip_id: int,
+    limit: int = 100,
+    offset: int = 0,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> List[ExpenseResponse]:
+    repo = ExpenseRepository(db)
+    co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    rows, _ = await repo.search_expenses_with_details(trip_id=trip_id, limit=limit, offset=offset, company_id=co_id)
+    return [build_expense_response(r) for r in rows]
+
+
+@router.get("/maintenance/{maintenance_id}/expenses", response_model=List[ExpenseResponse])
+async def get_maintenance_expenses(
+    maintenance_id: int,
+    limit: int = 100,
+    offset: int = 0,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+) -> List[ExpenseResponse]:
+    repo = ExpenseRepository(db)
+    co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    rows, _ = await repo.search_expenses_with_details(limit=limit, offset=offset, company_id=co_id)
+    return [build_expense_response(r) for r in rows if r[0].maintenance_id == maintenance_id]

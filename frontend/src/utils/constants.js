@@ -70,12 +70,14 @@ export const FUEL_TYPES = [
 ];
 
 export const EXPENSE_CATEGORIES = [
-  { value: 'repair', label: 'Repair' },
-  { value: 'fuel', label: 'Fuel' },
-  { value: 'toll', label: 'Toll' },
-  { value: 'parking', label: 'Parking' },
-  { value: 'fine', label: 'Fine' },
-  { value: 'other', label: 'Other' },
+  { value: 'FUEL', label: 'Fuel Filling' },
+  { value: 'MAINTENANCE', label: 'Maintenance & Repairs' },
+  { value: 'TOLL', label: 'Tolls & FASTag' },
+  { value: 'PARKING', label: 'Parking Fees' },
+  { value: 'FINE', label: 'Fines & Challan' },
+  { value: 'FOOD', label: 'Driver Allowance & Food' },
+  { value: 'ACCOMMODATION', label: 'Lodging & Accommodation' },
+  { value: 'MISCELLANEOUS', label: 'Miscellaneous & Other' },
 ];
 
 export const STATUS_COLORS = {

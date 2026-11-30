@@ -7,7 +7,6 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../../core/utils/validators.dart';
-import '../../../../core/storage/secure_storage.dart';
 import '../../../dashboard/presentation/providers/dashboard_providers.dart';
 import '../../data/expense_repository.dart';
 import '../providers/expense_provider.dart';
@@ -20,32 +19,57 @@ class CreateExpenseScreen extends ConsumerStatefulWidget {
 }
 
 class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
+  final _formKey = GlobalKey<FormState>();
+
+  // Universal controllers
   final _amountController = TextEditingController();
-  final _vendorController = TextEditingController();
-  final _gstController = TextEditingController();
+  final _descriptionController = TextEditingController();
+
+  // Dynamic Fuel controllers
   final _litersController = TextEditingController();
   final _odometerController = TextEditingController();
   final _stationController = TextEditingController();
-  final _formKey = GlobalKey<FormState>();
 
+  // Dynamic Repair controllers
+  final _workshopController = TextEditingController();
+  final _partsController = TextEditingController();
+
+  // Dynamic Toll & Parking controllers
+  final _tollPlazaController = TextEditingController();
+  final _routeController = TextEditingController();
+  final _parkingLocationController = TextEditingController();
+  final _durationController = TextEditingController();
+
+  // Dynamic Fine controllers
+  final _authorityController = TextEditingController();
+  final _challanController = TextEditingController();
+
+  // Dynamic Food / Misc controllers
+  final _vendorController = TextEditingController();
+  final _daysController = TextEditingController();
+  final _locationController = TextEditingController();
+
+  // State selections
   String _category = 'FUEL';
   String _fuelType = 'DIESEL';
+  String _repairType = 'GENERAL';
+  String _fineType = 'OVERLOADING';
   bool _isFullTank = false;
   bool _isOcrProcessing = false;
   bool _isSubmitting = false;
+
   File? _receiptImage;
+  String? _uploadedReceiptUrl;
 
   @override
   void initState() {
     super.initState();
-    _amountController.addListener(_onAmountOrLitersChanged);
-    _litersController.addListener(_onAmountOrLitersChanged);
+    _amountController.addListener(_recalculate);
+    _litersController.addListener(_recalculate);
   }
 
-  void _onAmountOrLitersChanged() {
-    if (mounted) {
-      setState(() {});
-    }
+  void _recalculate() {
+    if (mounted) setState(() {});
   }
 
   double? get _calculatedPricePerLiter {
@@ -57,13 +81,11 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
     return null;
   }
 
-  void _simulateCameraAndOcr() async {
+  void _captureAndScanReceipt() async {
     final picker = ImagePicker();
     final pickedFile = await picker.pickImage(source: ImageSource.camera);
-    
     if (pickedFile == null) return;
 
-    // Compress image to ensure it is under 1MB for OCR
     final targetPath = '${pickedFile.path}_compressed.jpg';
     final compressedFile = await FlutterImageCompress.compressAndGetFile(
       pickedFile.path,
@@ -79,51 +101,47 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
       _isOcrProcessing = true;
       _receiptImage = File(compressedFile.path);
     });
-    
+
     try {
       final repo = ref.read(expenseRepositoryProvider);
       final ocrResult = await repo.processReceiptOcr(_receiptImage!);
-      
+
       setState(() {
         _isOcrProcessing = false;
+        _uploadedReceiptUrl = ocrResult['receipt_url'] ?? ocrResult['receipt_reference'] ?? ocrResult['signed_url'];
+
         final vendor = ocrResult['vendor'] ?? '';
-        _vendorController.text = vendor;
-        _stationController.text = vendor;
-        _gstController.text = ocrResult['gst_number'] ?? '';
-        if (ocrResult['amount'] != null) {
+        if (vendor.isNotEmpty && vendor != 'Unknown Vendor') {
+          _vendorController.text = vendor;
+          _stationController.text = vendor;
+          _workshopController.text = vendor;
+        }
+
+        if (ocrResult['amount'] != null && (ocrResult['amount'] as num) > 0) {
           _amountController.text = ocrResult['amount'].toString();
         }
-        
-        final String suggestedCategory = ocrResult['category'] ?? 'FUEL';
-        if (['FUEL', 'TOLL', 'PARKING', 'REPAIR', 'FOOD'].contains(suggestedCategory)) {
-          _category = suggestedCategory;
+
+        final String? suggestedCategory = ocrResult['category'];
+        if (suggestedCategory != null && ['FUEL', 'REPAIR', 'TOLL', 'PARKING', 'FINE', 'FOOD_ALLOWANCE', 'MISCELLANEOUS'].contains(suggestedCategory.toUpperCase())) {
+          _category = suggestedCategory.toUpperCase();
         }
       });
 
       if (mounted) {
-        final risk = (ocrResult['fraud_risk_score'] * 100).toStringAsFixed(0);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('AI OCR Extracted: ${ocrResult['vendor']}, ₹${ocrResult['amount']}. Fraud Risk: $risk%')),
+          SnackBar(
+            content: Text('Receipt Scanned: Extracted ₹${_amountController.text} from ${_vendorController.text.isNotEmpty ? _vendorController.text : "Vendor"}'),
+            backgroundColor: Colors.green.shade700,
+          ),
         );
       }
     } catch (e) {
       setState(() => _isOcrProcessing = false);
       if (mounted) {
-        String errorMessage = e.toString();
-        if (errorMessage.startsWith('Exception: ')) {
-          errorMessage = errorMessage.substring(11);
-        }
-        
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('OCR Failed: $errorMessage'),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 4),
-            action: SnackBarAction(
-              label: 'Retry',
-              textColor: Colors.white,
-              onPressed: _simulateCameraAndOcr,
-            ),
+            content: Text('OCR Scan note: $e (You can still enter details manually)'),
+            backgroundColor: Colors.blueGrey,
           ),
         );
       }
@@ -133,64 +151,98 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
   void _submitExpense() async {
     if (!_formKey.currentState!.validate()) return;
 
-    // Strict validation: Fuel expense requires a photo of the receipt
-    if (_category == 'FUEL' && _receiptImage == null) {
+    // Strict validation: Fuel, Repair, and Fine require a physical receipt photo
+    if ((_category == 'FUEL' || _category == 'REPAIR' || _category == 'FINE') && _receiptImage == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Receipt photo is required for fuel expense verification.'),
-          backgroundColor: Colors.orange,
+        SnackBar(
+          content: Text('A receipt photo is strictly required for $_category expense verification.'),
+          backgroundColor: Colors.orange.shade800,
         ),
       );
       return;
     }
 
     setState(() => _isSubmitting = true);
-    
+
     try {
       final repo = ref.read(expenseRepositoryProvider);
       String? base64Image;
-      
       if (_receiptImage != null) {
         final bytes = await _receiptImage!.readAsBytes();
         base64Image = base64Encode(bytes);
       }
 
-      // Check assigned vehicle
       final assignedVehicle = ref.read(assignedVehicleProvider).valueOrNull;
       final int? vehicleId = assignedVehicle?['id'] is int ? assignedVehicle!['id'] as int : null;
 
       final double amount = double.tryParse(_amountController.text) ?? 0;
       final double? liters = double.tryParse(_litersController.text);
       final double? odometer = double.tryParse(_odometerController.text);
-      final double? pricePerL = _calculatedPricePerLiter;
-      final String station = _stationController.text.isNotEmpty
-          ? _stationController.text
-          : _vendorController.text;
 
-      final description = _category == 'FUEL'
-          ? 'Fuel: ${liters ?? 0}L ${_fuelType} at ${station.isEmpty ? "Fuel Pump" : station} (GST: ${_gstController.text})'
-          : '${_vendorController.text} (GST: ${_gstController.text})';
+      // Category-specific metadata dictionary
+      final metadata = <String, dynamic>{};
+      String title = '';
+
+      if (_category == 'FUEL') {
+        final station = _stationController.text.isNotEmpty ? _stationController.text : _vendorController.text;
+        title = 'Fuel: ${liters ?? 0}L $_fuelType at ${station.isEmpty ? "Pump" : station}';
+        metadata['station_name'] = station;
+        metadata['fuel_type'] = _fuelType;
+        metadata['is_full_tank'] = _isFullTank;
+      } else if (_category == 'REPAIR') {
+        title = 'Repair: $_repairType at ${_workshopController.text}';
+        metadata['workshop_name'] = _workshopController.text;
+        metadata['repair_type'] = _repairType;
+        metadata['parts_replaced'] = _partsController.text;
+        metadata['odometer_km'] = odometer;
+      } else if (_category == 'TOLL') {
+        title = 'Toll: ${_tollPlazaController.text}';
+        metadata['toll_plaza'] = _tollPlazaController.text;
+        metadata['route'] = _routeController.text;
+      } else if (_category == 'PARKING') {
+        title = 'Parking: ${_parkingLocationController.text}';
+        metadata['parking_location'] = _parkingLocationController.text;
+        metadata['duration_hours'] = double.tryParse(_durationController.text);
+      } else if (_category == 'FINE') {
+        title = 'Challan: $_fineType by ${_authorityController.text}';
+        metadata['fine_type'] = _fineType;
+        metadata['issuing_authority'] = _authorityController.text;
+        metadata['challan_number'] = _challanController.text;
+      } else if (_category == 'FOOD_ALLOWANCE') {
+        title = 'Daily Food Allowance - ${_locationController.text}';
+        metadata['days_count'] = int.tryParse(_daysController.text) ?? 1;
+        metadata['halt_location'] = _locationController.text;
+      } else {
+        title = _descriptionController.text.isNotEmpty ? _descriptionController.text : 'Miscellaneous Operational Expense';
+        metadata['vendor_name'] = _vendorController.text;
+      }
 
       await repo.createExpense(
         category: _category,
+        title: title,
         amount: amount,
-        description: description,
+        description: _descriptionController.text.isNotEmpty ? _descriptionController.text : title,
         base64ReceiptImage: base64Image,
+        receiptUrl: _uploadedReceiptUrl,
         vehicleId: vehicleId,
         fuelQuantityLiters: _category == 'FUEL' ? liters : null,
         fuelType: _category == 'FUEL' ? _fuelType : null,
-        pricePerLiter: _category == 'FUEL' ? pricePerL : null,
-        fuelStation: _category == 'FUEL' ? station : null,
-        odometerReading: _category == 'FUEL' ? odometer : null,
+        pricePerLiter: _category == 'FUEL' ? _calculatedPricePerLiter : null,
+        fuelStation: _category == 'FUEL' ? _stationController.text : null,
+        odometerReading: odometer,
         isFullTank: _category == 'FUEL' ? _isFullTank : null,
+        expenseMetadata: metadata,
       );
-      
+
       setState(() => _isSubmitting = false);
 
       if (mounted) {
         ref.invalidate(driverExpensesProvider);
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Expense claim submitted for fleet manager review!')),
+          const SnackBar(
+            content: Text('Expense claim submitted for fleet manager review!'),
+            backgroundColor: Colors.green,
+          ),
         );
         context.pop();
       }
@@ -198,7 +250,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
       setState(() => _isSubmitting = false);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to submit expense: $e')),
+          SnackBar(content: Text('Failed to submit expense: $e'), backgroundColor: Colors.red),
         );
       }
     }
@@ -206,14 +258,24 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
 
   @override
   void dispose() {
-    _amountController.removeListener(_onAmountOrLitersChanged);
-    _litersController.removeListener(_onAmountOrLitersChanged);
+    _amountController.removeListener(_recalculate);
+    _litersController.removeListener(_recalculate);
     _amountController.dispose();
-    _vendorController.dispose();
-    _gstController.dispose();
+    _descriptionController.dispose();
     _litersController.dispose();
     _odometerController.dispose();
     _stationController.dispose();
+    _workshopController.dispose();
+    _partsController.dispose();
+    _tollPlazaController.dispose();
+    _routeController.dispose();
+    _parkingLocationController.dispose();
+    _durationController.dispose();
+    _authorityController.dispose();
+    _challanController.dispose();
+    _vendorController.dispose();
+    _daysController.dispose();
+    _locationController.dispose();
     super.dispose();
   }
 
@@ -222,9 +284,9 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
     final assignedVehicleAsync = ref.watch(assignedVehicleProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Add New Expense')),
+      appBar: AppBar(title: const Text('Submit Expense Claim')),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24.0),
+        padding: const EdgeInsets.all(20.0),
         child: Form(
           key: _formKey,
           child: Column(
@@ -265,198 +327,291 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                 error: (_, __) => const SizedBox.shrink(),
               ),
 
-              // AI Camera OCR Scanner Card
+              // AI Receipt Scanner Card
               Card(
                 color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.4),
                 child: Padding(
                   padding: const EdgeInsets.all(16.0),
                   child: Column(
                     children: [
-                      const Icon(Icons.auto_awesome, size: 36, color: Colors.blue),
-                      const SizedBox(height: 6),
-                      const Text('Scan Receipt with AI OCR', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                      const Text('Automatically extract vendor, liters, amount & detect receipt fraud', textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
-                      const SizedBox(height: 12),
-                      ElevatedButton.icon(
-                        onPressed: _isOcrProcessing ? null : _simulateCameraAndOcr,
-                        icon: const Icon(Icons.camera_alt),
-                        label: Text(_isOcrProcessing ? 'Processing OCR...' : 'Capture Receipt Photo'),
-                      ),
                       if (_receiptImage != null) ...[
-                        const SizedBox(height: 12),
                         ClipRRect(
                           borderRadius: BorderRadius.circular(8),
-                          child: Stack(
-                            alignment: Alignment.topRight,
-                            children: [
-                              Image.file(_receiptImage!, height: 120, width: double.infinity, fit: BoxFit.cover),
-                              IconButton(
-                                icon: const Icon(Icons.cancel, color: Colors.red),
-                                onPressed: () => setState(() => _receiptImage = null),
-                              ),
-                            ],
-                          ),
+                          child: Image.file(_receiptImage!, height: 140, width: double.infinity, fit: BoxFit.cover),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(Icons.check_circle, color: Colors.green, size: 16),
+                            const SizedBox(width: 6),
+                            const Text('Receipt attached & verified', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.green)),
+                            const Spacer(),
+                            TextButton.icon(
+                              onPressed: _captureAndScanReceipt,
+                              icon: const Icon(Icons.refresh, size: 14),
+                              label: const Text('Retake', style: TextStyle(fontSize: 12)),
+                            )
+                          ],
+                        )
+                      ] else ...[
+                        const Icon(Icons.camera_enhance, size: 36, color: Colors.blue),
+                        const SizedBox(height: 6),
+                        const Text('Scan Receipt with AI OCR', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                        const Text('Automatically extract vendor, amount, liters & attach receipt proof', textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
+                        const SizedBox(height: 12),
+                        ElevatedButton.icon(
+                          onPressed: _isOcrProcessing ? null : _captureAndScanReceipt,
+                          icon: _isOcrProcessing
+                              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.camera_alt),
+                          label: Text(_isOcrProcessing ? 'Reading Receipt...' : 'Take Photo of Receipt'),
                         ),
                       ],
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
 
-              // Expense Category Dropdown
+              // Category Selector Dropdown
               DropdownButtonFormField<String>(
                 value: _category,
-                decoration: const InputDecoration(labelText: 'Expense Category', prefixIcon: Icon(Icons.category)),
+                decoration: const InputDecoration(labelText: 'Expense Category *', border: OutlineInputBorder()),
                 items: const [
-                  DropdownMenuItem(value: 'FUEL', child: Text('Fuel')),
-                  DropdownMenuItem(value: 'TOLL', child: Text('Toll')),
-                  DropdownMenuItem(value: 'PARKING', child: Text('Parking')),
-                  DropdownMenuItem(value: 'REPAIR', child: Text('Repair / Maintenance')),
-                  DropdownMenuItem(value: 'FOOD', child: Text('Food / Allowance')),
+                  DropdownMenuItem(value: 'FUEL', child: Text('Fuel Fill (Diesel/CNG)')),
+                  DropdownMenuItem(value: 'REPAIR', child: Text('Repairs & Workshop')),
+                  DropdownMenuItem(value: 'TOLL', child: Text('Toll & FASTag')),
+                  DropdownMenuItem(value: 'PARKING', child: Text('Parking Fee')),
+                  DropdownMenuItem(value: 'FINE', child: Text('Traffic Fine / RTO Challan')),
+                  DropdownMenuItem(value: 'FOOD_ALLOWANCE', child: Text('Daily Food / Bhatta Allowance')),
+                  DropdownMenuItem(value: 'MISCELLANEOUS', child: Text('Miscellaneous Operational')),
                 ],
-                onChanged: (v) => setState(() => _category = v!),
+                onChanged: (val) {
+                  if (val != null) setState(() => _category = val);
+                },
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
 
-              // Fuel-Specific Fields
-              if (_category == 'FUEL') ...[
-                DropdownButtonFormField<String>(
-                  value: _fuelType,
-                  decoration: const InputDecoration(labelText: 'Fuel Type', prefixIcon: Icon(Icons.local_gas_station)),
-                  items: const [
-                    DropdownMenuItem(value: 'DIESEL', child: Text('Diesel (HSD)')),
-                    DropdownMenuItem(value: 'PETROL', child: Text('Petrol')),
-                    DropdownMenuItem(value: 'CNG', child: Text('CNG')),
-                  ],
-                  onChanged: (v) => setState(() => _fuelType = v!),
+              // Claim Cost Amount
+              TextFormField(
+                controller: _amountController,
+                decoration: const InputDecoration(
+                  labelText: 'Claim Amount (₹) *',
+                  prefixText: '₹ ',
+                  border: OutlineInputBorder(),
                 ),
-                const SizedBox(height: 16),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                validator: (val) {
+                  if (val == null || val.isEmpty) return 'Claim amount is required';
+                  final numVal = double.tryParse(val);
+                  if (numVal == null || numVal <= 0) return 'Must be strictly greater than 0';
+                  return null;
+                },
+              ),
+              const SizedBox(height: 14),
 
+              // ─── DYNAMIC CONDITIONAL FIELDS ──────────────────────
+
+              // 1. FUEL FIELDS
+              if (_category == 'FUEL') ...[
                 Row(
                   children: [
                     Expanded(
+                      flex: 3,
                       child: TextFormField(
                         controller: _litersController,
+                        decoration: const InputDecoration(labelText: 'Volume (Litres) *', border: OutlineInputBorder()),
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        decoration: const InputDecoration(
-                          labelText: 'Litres Purchased',
-                          prefixIcon: Icon(Icons.water_drop),
-                          suffixText: 'L',
-                        ),
-                        validator: (v) {
-                          if (v == null || v.isEmpty) return 'Enter litres';
-                          final val = double.tryParse(v);
-                          if (val == null || val <= 0) return 'Must be > 0';
-                          return null;
-                        },
+                        validator: (val) => val == null || val.isEmpty ? 'Volume is required' : null,
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
                     Expanded(
-                      child: TextFormField(
-                        controller: _amountController,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        decoration: const InputDecoration(
-                          labelText: 'Total Cost (₹)',
-                          prefixIcon: Icon(Icons.currency_rupee),
-                        ),
-                        validator: Validators.amount,
+                      flex: 2,
+                      child: DropdownButtonFormField<String>(
+                        value: _fuelType,
+                        decoration: const InputDecoration(labelText: 'Type', border: OutlineInputBorder()),
+                        items: const [
+                          DropdownMenuItem(value: 'DIESEL', child: Text('Diesel')),
+                          DropdownMenuItem(value: 'PETROL', child: Text('Petrol')),
+                          DropdownMenuItem(value: 'CNG', child: Text('CNG')),
+                        ],
+                        onChanged: (val) => setState(() => _fuelType = val ?? 'DIESEL'),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 12),
-
-                // Auto-Calculated Price Per Liter Banner
                 if (_calculatedPricePerLiter != null)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     decoration: BoxDecoration(
-                      color: Colors.blue.withOpacity(0.1),
+                      color: Colors.blue.withOpacity(0.08),
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.blue.withOpacity(0.25)),
+                      border: Border.all(color: Colors.blue.withOpacity(0.2)),
                     ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text('Calculated Price / Litre:', style: TextStyle(fontSize: 13, color: Colors.blueGrey)),
-                        Text(
-                          '₹${_calculatedPricePerLiter!.toStringAsFixed(2)} / L',
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.blue),
-                        ),
+                        const Text('Calculated Price / Litre:', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
+                        Text('₹${_calculatedPricePerLiter!.toStringAsFixed(2)} / L', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
                       ],
                     ),
                   ),
-                const SizedBox(height: 16),
-
+                const SizedBox(height: 12),
                 TextFormField(
                   controller: _stationController,
-                  decoration: const InputDecoration(
-                    labelText: 'Fuel Station / Pump Name',
-                    prefixIcon: Icon(Icons.storefront),
-                    hintText: 'e.g. Indian Oil NH-48 Pump',
-                  ),
-                  validator: (v) => (v == null || v.isEmpty) ? 'Enter station name' : null,
+                  decoration: const InputDecoration(labelText: 'Fuel Station / Pump Name *', border: OutlineInputBorder()),
+                  validator: (val) => val == null || val.isEmpty ? 'Fuel station location is required' : null,
                 ),
-                const SizedBox(height: 16),
-
+                const SizedBox(height: 12),
                 TextFormField(
                   controller: _odometerController,
+                  decoration: const InputDecoration(labelText: 'Odometer Reading (km) *', border: OutlineInputBorder()),
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Current Odometer (km)',
-                    prefixIcon: Icon(Icons.speed),
-                    suffixText: 'km',
-                  ),
-                  validator: (v) {
-                    if (v == null || v.isEmpty) return 'Enter odometer reading';
-                    final val = double.tryParse(v);
-                    if (val == null || val < 0) return 'Must be >= 0';
-                    return null;
-                  },
+                  validator: (val) => val == null || val.isEmpty ? 'Odometer reading is required' : null,
                 ),
                 const SizedBox(height: 8),
-
-                SwitchListTile(
+                CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Full Tank Refill', style: TextStyle(fontSize: 14)),
-                  subtitle: const Text('Check if tank was filled to 100% capacity', style: TextStyle(fontSize: 12)),
+                  title: const Text('Full Tank Filled', style: TextStyle(fontSize: 13)),
                   value: _isFullTank,
-                  onChanged: (val) => setState(() => _isFullTank = val),
-                ),
-              ] else ...[
-                TextFormField(
-                  controller: _amountController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Amount (₹)', prefixIcon: Icon(Icons.currency_rupee)),
-                  validator: Validators.amount,
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _vendorController,
-                  decoration: const InputDecoration(labelText: 'Vendor Name', prefixIcon: Icon(Icons.store)),
-                  validator: (v) => Validators.required(v, 'Vendor name'),
+                  onChanged: (val) => setState(() => _isFullTank = val ?? false),
                 ),
               ],
 
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: _gstController,
-                decoration: const InputDecoration(labelText: 'GST Number (Optional)', prefixIcon: Icon(Icons.receipt_long)),
-              ),
-              const SizedBox(height: 32),
+              // 2. REPAIR FIELDS
+              if (_category == 'REPAIR') ...[
+                TextFormField(
+                  controller: _workshopController,
+                  decoration: const InputDecoration(labelText: 'Workshop / Service Center *', border: OutlineInputBorder()),
+                  validator: (val) => val == null || val.isEmpty ? 'Workshop name is required' : null,
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: _repairType,
+                  decoration: const InputDecoration(labelText: 'Repair Type', border: OutlineInputBorder()),
+                  items: const [
+                    DropdownMenuItem(value: 'ENGINE', child: Text('Engine & Transmission')),
+                    DropdownMenuItem(value: 'BRAKES', child: Text('Brakes & Clutch')),
+                    DropdownMenuItem(value: 'ELECTRICAL', child: Text('Electrical & Battery')),
+                    DropdownMenuItem(value: 'BODY', child: Text('Body / Welding / Denting')),
+                    DropdownMenuItem(value: 'GENERAL', child: Text('General Servicing / Lubrication')),
+                  ],
+                  onChanged: (val) => setState(() => _repairType = val ?? 'GENERAL'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _partsController,
+                  decoration: const InputDecoration(labelText: 'Parts Replaced / Work Done', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _odometerController,
+                  decoration: const InputDecoration(labelText: 'Vehicle Odometer (km)', border: OutlineInputBorder()),
+                  keyboardType: TextInputType.number,
+                ),
+              ],
 
+              // 3. TOLL FIELDS
+              if (_category == 'TOLL') ...[
+                TextFormField(
+                  controller: _tollPlazaController,
+                  decoration: const InputDecoration(labelText: 'Toll Plaza Name / Location *', border: OutlineInputBorder()),
+                  validator: (val) => val == null || val.isEmpty ? 'Toll plaza name is required' : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _routeController,
+                  decoration: const InputDecoration(labelText: 'Highway / Route No. (e.g. NH-48)', border: OutlineInputBorder()),
+                ),
+              ],
+
+              // 4. PARKING FIELDS
+              if (_category == 'PARKING') ...[
+                TextFormField(
+                  controller: _parkingLocationController,
+                  decoration: const InputDecoration(labelText: 'Parking Facility / Depot *', border: OutlineInputBorder()),
+                  validator: (val) => val == null || val.isEmpty ? 'Parking location is required' : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _durationController,
+                  decoration: const InputDecoration(labelText: 'Duration in Hours', border: OutlineInputBorder()),
+                  keyboardType: TextInputType.number,
+                ),
+              ],
+
+              // 5. FINE FIELDS
+              if (_category == 'FINE') ...[
+                DropdownButtonFormField<String>(
+                  value: _fineType,
+                  decoration: const InputDecoration(labelText: 'Violation Type', border: OutlineInputBorder()),
+                  items: const [
+                    DropdownMenuItem(value: 'OVERLOADING', child: Text('Overloading')),
+                    DropdownMenuItem(value: 'SPEEDING', child: Text('Speed Violation')),
+                    DropdownMenuItem(value: 'DOCUMENTATION', child: Text('Missing Permit / Document')),
+                    DropdownMenuItem(value: 'PARKING', child: Text('Unauthorized Parking')),
+                    DropdownMenuItem(value: 'OTHER', child: Text('Other RTO Penalty')),
+                  ],
+                  onChanged: (val) => setState(() => _fineType = val ?? 'OVERLOADING'),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _authorityController,
+                  decoration: const InputDecoration(labelText: 'Issuing Authority (State Police/RTO) *', border: OutlineInputBorder()),
+                  validator: (val) => val == null || val.isEmpty ? 'Issuing authority is required' : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _challanController,
+                  decoration: const InputDecoration(labelText: 'Challan / Citation Number', border: OutlineInputBorder()),
+                ),
+              ],
+
+              // 6. FOOD & ALLOWANCE FIELDS
+              if (_category == 'FOOD_ALLOWANCE') ...[
+                TextFormField(
+                  controller: _locationController,
+                  decoration: const InputDecoration(labelText: 'Halt City / Location *', border: OutlineInputBorder()),
+                  validator: (val) => val == null || val.isEmpty ? 'Location is required' : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _daysController,
+                  decoration: const InputDecoration(labelText: 'Number of Days', border: OutlineInputBorder()),
+                  keyboardType: TextInputType.number,
+                ),
+              ],
+
+              // 7. MISCELLANEOUS / GENERAL DESCRIPTION
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _descriptionController,
+                decoration: const InputDecoration(
+                  labelText: 'Remarks / Additional Notes',
+                  border: OutlineInputBorder(),
+                  helperText: 'Add details for fleet manager approval',
+                ),
+                maxLines: 2,
+              ),
+              const SizedBox(height: 24),
+
+              // Submit Button
               SizedBox(
                 width: double.infinity,
+                height: 50,
                 child: ElevatedButton(
                   onPressed: _isSubmitting ? null : _submitExpense,
                   style: ElevatedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    backgroundColor: Colors.green.shade700,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   child: _isSubmitting
-                      ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Text('Submit Expense Claim', style: TextStyle(fontSize: 16)),
+                      ? const CircularProgressIndicator(color: Colors.white)
+                      : const Text('SUBMIT EXPENSE CLAIM', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                 ),
               ),
             ],

@@ -16,7 +16,7 @@ from sqlalchemy import select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db, get_uow
-from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
+from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus, PaymentStatus, VerificationStatus
 from models.operational_event import EventType, CaptureMethod, EntityType
 from models.driver_domain import Driver
 from services.auth_service import get_current_user
@@ -91,6 +91,9 @@ class OcrExtractResponse(BaseModel):
     fraud_risk_score: float  # 0.0 to 1.0
     is_suspicious: bool
     fraud_flags: List[str] = []
+    receipt_url: Optional[str] = None
+    receipt_reference: Optional[str] = None
+    signed_url: Optional[str] = None
 
 
 @router.post("/expenses/ocr", response_model=OcrExtractResponse)
@@ -250,6 +253,8 @@ async def process_receipt_ocr(
         logger.error(f"Failed to save OCR evidence: {e}")
         await db.rollback()
 
+    signed_url = storage_service.create_signed_url(url, expires_in=86400)
+
     return OcrExtractResponse(
         vendor=vendor,
         gst_number=gst_number,
@@ -259,6 +264,9 @@ async def process_receipt_ocr(
         fraud_risk_score=0.0,
         is_suspicious=False,
         fraud_flags=[],
+        receipt_url=url,
+        receipt_reference=url,
+        signed_url=signed_url or url,
     )
 
 
@@ -348,9 +356,12 @@ async def create_expense(
     expense = Expense(
         business_id=business_id,
         category=cat_enum,
+        title=payload.description or f"{cat_enum.value.replace('_', ' ').title()} Claim",
         amount=payload.amount,
         currency="INR",
         status=ExpenseStatus.PENDING,
+        payment_status=PaymentStatus.UNPAID,
+        verification_status=VerificationStatus.OCR_SUCCESS if payload.receipt_url else VerificationStatus.UNVERIFIED,
         expense_date=datetime.now(timezone.utc),
         description=payload.description,
         receipt_reference=payload.receipt_url,
@@ -358,6 +369,7 @@ async def create_expense(
         driver_id=target_driver.id,
         company_id=target_driver.company_id,
         trip_id=payload.trip_id,
+        submitted_by=f"driver_{target_driver.id}",
         fuel_liters=payload.fuel_quantity_liters,
         fuel_type=payload.fuel_type or "DIESEL",
         price_per_liter=price_per_l,

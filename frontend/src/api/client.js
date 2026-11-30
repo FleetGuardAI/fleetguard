@@ -250,7 +250,7 @@ const api = {
     intelligence: (tripId) => request(`/v1/trips/${tripId}/intelligence`),
   },
 
-  // ── Expense Domain (NEW - /api/v1/expenses) ─────────
+  // ── Expense Domain (/api/v1/expenses) ─────────
   expenses: {
     list: (params = {}) => {
       const query = new URLSearchParams(params).toString();
@@ -259,6 +259,43 @@ const api = {
     get: (id) => request(`/v1/expenses/${id}`),
     create: (data) => request('/v1/expenses', { method: 'POST', body: JSON.stringify(data) }),
     update: (id, data) => request(`/v1/expenses/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+    delete: (id) => request(`/v1/expenses/${id}`, { method: 'DELETE' }),
+    approve: (id, data = {}) => request(`/v1/expenses/${id}/approve`, { method: 'POST', body: JSON.stringify(data) }),
+    reject: (id, data) => request(`/v1/expenses/${id}/reject`, { method: 'POST', body: JSON.stringify(data) }),
+    requestCorrection: (id, data) => request(`/v1/expenses/${id}/request-correction`, { method: 'POST', body: JSON.stringify(data) }),
+    pay: (id, data) => request(`/v1/expenses/${id}/pay`, { method: 'POST', body: JSON.stringify(data) }),
+    cancel: (id, data = {}) => request(`/v1/expenses/${id}/cancel`, { method: 'POST', body: JSON.stringify(data) }),
+    history: (id) => request(`/v1/expenses/${id}/history`),
+    analytics: (params = {}) => {
+      const query = new URLSearchParams(params).toString();
+      return request(`/v1/expenses/analytics${query ? `?${query}` : ''}`);
+    },
+    categories: () => request('/v1/expenses/categories'),
+    receipt: (id) => request(`/v1/expenses/${id}/receipt`),
+    uploadReceipt: (formData) => {
+      const localToken = localStorage.getItem('fleetguard_token');
+      const sessionToken = sessionStorage.getItem('fleetguard_token');
+      const token = localToken || sessionToken;
+      const tokenType = localToken
+        ? localStorage.getItem('fleetguard_token_type') || 'bearer'
+        : sessionStorage.getItem('fleetguard_token_type') || 'bearer';
+      
+      const headers = {};
+      if (token) {
+        headers['Authorization'] = `${tokenType} ${token}`;
+      }
+      return fetch(`${API_BASE}/v1/expenses/receipt/upload`, {
+        method: 'POST',
+        headers,
+        body: formData,
+      }).then(async r => {
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({ detail: r.statusText }));
+          throw new Error(err.detail || 'Receipt upload failed');
+        }
+        return r.json();
+      });
+    },
     byVehicle: (vehicleId, params = {}) => {
       const query = new URLSearchParams(params).toString();
       return request(`/v1/vehicles/${vehicleId}/expenses${query ? `?${query}` : ''}`);

@@ -12,7 +12,6 @@ final expenseRepositoryProvider = Provider<ExpenseRepository>((ref) {
 });
 
 class ExpenseRepository {
-
   ExpenseRepository(this._dio);
   final Dio _dio;
 
@@ -38,21 +37,25 @@ class ExpenseRepository {
     required String category,
     required double amount,
     required String description,
+    String? title,
     String? base64ReceiptImage,
     int? vehicleId,
     int? tripId,
+    String? receiptUrl,
+    // Fuel Specific
     double? fuelQuantityLiters,
     String? fuelType,
     double? pricePerLiter,
     String? fuelStation,
     double? odometerReading,
     bool? isFullTank,
-    String? receiptUrl,
+    // Extensible dynamic attributes (Repair, Toll, Parking, Fine, Allowance)
+    Map<String, dynamic>? expenseMetadata,
   }) async {
     try {
       final connectivityResult = await (Connectivity().checkConnectivity());
       if (connectivityResult == ConnectivityResult.none) {
-        // Offline → Save to sqflite
+        // Offline → Save to sqflite queue
         final syncService = await SyncService.init();
         final expense = OfflineExpense(
           amount: amount,
@@ -68,23 +71,37 @@ class ExpenseRepository {
 
       // Online
       final payload = <String, dynamic>{
-        'category': category,
+        'category': category.toUpperCase(),
         'amount': amount,
         'description': description,
       };
 
+      if (title != null && title.isNotEmpty) payload['title'] = title;
       if (vehicleId != null) payload['vehicle_id'] = vehicleId;
       if (tripId != null) payload['trip_id'] = tripId;
+      if (receiptUrl != null && receiptUrl.isNotEmpty) {
+        payload['receipt_url'] = receiptUrl;
+        payload['receipt_reference'] = receiptUrl;
+      }
+
+      // Fuel specific
       if (fuelQuantityLiters != null) payload['fuel_quantity_liters'] = fuelQuantityLiters;
       if (fuelType != null) payload['fuel_type'] = fuelType;
       if (pricePerLiter != null) payload['price_per_liter'] = pricePerLiter;
       if (fuelStation != null) payload['fuel_station'] = fuelStation;
       if (odometerReading != null) payload['odometer_reading'] = odometerReading;
       if (isFullTank != null) payload['is_full_tank'] = isFullTank;
-      if (receiptUrl != null) payload['receipt_url'] = receiptUrl;
+
+      // Dynamic category metadata
+      if (expenseMetadata != null && expenseMetadata.isNotEmpty) {
+        payload['expense_metadata'] = expenseMetadata;
+      }
 
       final response = await _dio.post('/api/v1/driver-app/expenses', data: payload);
       return response.data as Map<String, dynamic>;
+    } on DioException catch (e) {
+      final detail = e.response?.data?['detail'] ?? 'Failed to submit expense (HTTP ${e.response?.statusCode})';
+      throw Exception(detail);
     } catch (e) {
       throw Exception('Failed to create expense: $e');
     }
@@ -97,25 +114,28 @@ class ExpenseRepository {
 
       final localData = offlineExpenses.map((e) => {
         'id': 'offline_${e.id}',
+        'business_id': 'QUEUED_OFFLINE',
         'category': e.category,
         'amount': e.amount,
         'description': e.description,
+        'status': 'QUEUED_OFFLINE',
         'expense_date': e.createdAt.toIso8601String(),
-        'status': 'PENDING SYNC',
+        'is_offline': true,
       }).toList();
 
-      List<Map<String, dynamic>> remoteData = [];
       try {
-        final connectivityResult = await (Connectivity().checkConnectivity());
-        if (connectivityResult != ConnectivityResult.none) {
-          final response = await _dio.get('/api/v1/driver-app/expenses');
-          remoteData = List<Map<String, dynamic>>.from(response.data);
+        final response = await _dio.get('/api/v1/driver-app/expenses');
+        final serverList = (response.data as List).cast<Map<String, dynamic>>();
+        return [...localData, ...serverList];
+      } catch (networkError) {
+        // If offline or network error, return local queued items
+        if (localData.isNotEmpty) {
+          return localData;
         }
-      } catch (_) {}
-
-      return [...localData, ...remoteData];
+        rethrow;
+      }
     } catch (e) {
-      throw Exception('Failed to fetch expenses: $e');
+      throw Exception('Failed to load expenses: $e');
     }
   }
 }
