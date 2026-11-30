@@ -41,6 +41,74 @@ import { Modal } from '@/components/ui/Modal';
 import { Input, Select } from '@/components/ui/Input';
 import { cn } from '@/utils/cn';
 
+const safeText = (val, fallback = '—') => {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === 'string') return val.trim() || fallback;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  if (typeof val === 'object') {
+    if (val.name) return safeText(val.name, fallback);
+    if (val.label) return safeText(val.label, fallback);
+    if (val.title) return safeText(val.title, fallback);
+    if (val.value) return safeText(val.value, fallback);
+    return JSON.stringify(val);
+  }
+  return fallback;
+};
+
+const safeNum = (val, fallback = 0) => {
+  if (typeof val === 'number' && !isNaN(val)) return val;
+  const parsed = parseFloat(val);
+  return isNaN(parsed) ? fallback : parsed;
+};
+
+const normalizeList = (res) => {
+  if (Array.isArray(res)) return res;
+  if (Array.isArray(res?.items)) return res.items;
+  if (Array.isArray(res?.data)) return res.data;
+  return [];
+};
+
+class TabErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+  componentDidCatch(error, info) {
+    console.error(`TabErrorBoundary [${this.props.name}]:`, error, info);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <Card className="p-6 border-l-4 border-l-amber-500">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 mt-0.5 flex-shrink-0" />
+            <div className="flex-1">
+              <h4 className="font-semibold text-content text-sm">
+                Unable to display {this.props.name || 'this section'}
+              </h4>
+              <p className="text-xs text-content-secondary mt-1">
+                {this.state.error?.message || 'A data formatting issue occurred while rendering this tab.'}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-3 text-xs"
+                onClick={() => this.setState({ hasError: false, error: null })}
+              >
+                Retry Section
+              </Button>
+            </div>
+          </div>
+        </Card>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const PAYMENT_METHODS = ['UPI', 'NEFT', 'IMPS', 'RTGS', 'BANK_TRANSFER', 'CASH', 'CHEQUE'];
 
 const TRANSACTION_TYPES = [
@@ -167,11 +235,11 @@ export default function Payments() {
       ]);
 
       if (analyticsData) setAnalytics(analyticsData);
-      setTransactions(txData?.items || []);
-      setVendors(venData?.items || []);
-      setApprovals(apprData?.items || []);
-      setAdvances(advData?.items || []);
-      setReconciliation(Array.isArray(recData) ? recData : []);
+      setTransactions(normalizeList(txData));
+      setVendors(normalizeList(venData));
+      setApprovals(normalizeList(apprData));
+      setAdvances(normalizeList(advData));
+      setReconciliation(normalizeList(recData));
     } catch (e) {
       setErr(e);
       error('Data Load Error', 'Failed to retrieve financial records.');
@@ -447,8 +515,10 @@ export default function Payments() {
       label: 'TXN ID',
       render: (item) => (
         <div>
-          <div className="font-semibold text-content text-sm">{item.business_id || `TXN-${item.id}`}</div>
-          <div className="text-[10px] text-content-secondary font-mono">{new Date(item.transaction_date).toLocaleString()}</div>
+          <div className="font-semibold text-content text-sm">{safeText(item.business_id, `TXN-${item.id}`)}</div>
+          <div className="text-[10px] text-content-secondary font-mono">
+            {item.transaction_date ? new Date(item.transaction_date).toLocaleString() : '—'}
+          </div>
         </div>
       )
     },
@@ -457,9 +527,9 @@ export default function Payments() {
       label: 'Recipient',
       render: (item) => (
         <div>
-          <div className="font-medium text-content">{item.recipient_name}</div>
+          <div className="font-medium text-content">{safeText(item.recipient_name)}</div>
           <span className="text-[10px] font-semibold uppercase tracking-wider text-content-secondary px-1.5 py-0.5 bg-slate-100 rounded">
-            {item.recipient_type}
+            {safeText(item.recipient_type)}
           </span>
         </div>
       )
@@ -469,7 +539,7 @@ export default function Payments() {
       label: 'Category',
       render: (item) => (
         <span className="text-xs font-medium text-slate-700">
-          {(item.transaction_type || '').replace(/_/g, ' ')}
+          {safeText(item.transaction_type).replace(/_/g, ' ')}
         </span>
       )
     },
@@ -478,7 +548,7 @@ export default function Payments() {
       label: 'Net Amount',
       render: (item) => (
         <div className="font-bold text-slate-900">
-          ₹{Number(item.net_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          ₹{safeNum(item.net_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
         </div>
       )
     },
@@ -487,7 +557,7 @@ export default function Payments() {
       label: 'Method',
       render: (item) => (
         <span className="text-xs px-2 py-0.5 bg-emerald-50 text-emerald-700 font-mono font-medium rounded border border-emerald-200">
-          {item.payment_method}
+          {safeText(item.payment_method)}
         </span>
       )
     },
@@ -495,7 +565,7 @@ export default function Payments() {
       key: 'proof_status',
       label: 'Proof (PoP)',
       render: (item) => {
-        const ps = (item.proof_status || '').toUpperCase();
+        const ps = safeText(item.proof_status).toUpperCase();
         if (ps === 'UPLOADED' || ps === 'VERIFIED') {
           return (
             <Badge variant="success" className="gap-1">
@@ -517,14 +587,14 @@ export default function Payments() {
       key: 'status',
       label: 'Status',
       render: (item) => {
-        const st = (item.status || '').toUpperCase();
+        const st = safeText(item.status).toUpperCase();
         if (st === 'COMPLETED' || st === 'PAID') {
           return <Badge variant="success" dot>COMPLETED</Badge>;
         }
         if (st === 'FAILED' || st === 'REJECTED') {
           return <Badge variant="danger" dot>FAILED</Badge>;
         }
-        return <Badge variant="warning" dot>{st}</Badge>;
+        return <Badge variant="warning" dot>{st || 'PENDING'}</Badge>;
       }
     },
     {
@@ -554,9 +624,9 @@ export default function Payments() {
       label: 'Vendor Name',
       render: (v) => (
         <div>
-          <div className="font-semibold text-content">{v.display_name}</div>
+          <div className="font-semibold text-content">{safeText(v.display_name)}</div>
           {v.legal_name !== v.display_name && (
-            <div className="text-[10px] text-content-secondary">{v.legal_name}</div>
+            <div className="text-[10px] text-content-secondary">{safeText(v.legal_name)}</div>
           )}
         </div>
       )
@@ -566,7 +636,7 @@ export default function Payments() {
       label: 'Category',
       render: (v) => (
         <span className="text-xs px-2 py-0.5 bg-slate-100 rounded text-slate-700 font-medium">
-          {(v.category || '').replace(/_/g, ' ')}
+          {safeText(v.category).replace(/_/g, ' ')}
         </span>
       )
     },
@@ -575,8 +645,8 @@ export default function Payments() {
       label: 'Contact',
       render: (v) => (
         <div className="text-xs">
-          <div>{v.contact_person || 'N/A'}</div>
-          <div className="text-content-secondary">{v.mobile_number || 'No phone'}</div>
+          <div>{safeText(v.contact_person, 'N/A')}</div>
+          <div className="text-content-secondary">{safeText(v.mobile_number, 'No phone')}</div>
         </div>
       )
     },
@@ -585,8 +655,8 @@ export default function Payments() {
       label: 'Bank Account (Masked)',
       render: (v) => (
         <div className="font-mono text-xs">
-          <div>{v.bank_name || 'Bank'}</div>
-          <div className="text-content-secondary font-bold">{v.bank_account_masked || '••••'}</div>
+          <div>{safeText(v.bank_name, 'Bank')}</div>
+          <div className="text-content-secondary font-bold">{safeText(v.bank_account_masked, '••••')}</div>
         </div>
       )
     },
@@ -594,7 +664,7 @@ export default function Payments() {
       key: 'kyc_status',
       label: 'KYC Status',
       render: (v) => {
-        const ks = (v.kyc_status || '').toUpperCase();
+        const ks = safeText(v.kyc_status).toUpperCase();
         if (ks === 'VERIFIED') return <Badge variant="success">VERIFIED</Badge>;
         if (ks === 'REJECTED') return <Badge variant="danger">REJECTED</Badge>;
         return <Badge variant="warning">PENDING</Badge>;
@@ -605,7 +675,7 @@ export default function Payments() {
       label: 'Disbursed',
       render: (v) => (
         <span className="font-bold text-slate-800">
-          ₹{Number(v.total_paid || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          ₹{safeNum(v.total_paid).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
         </span>
       )
     },
@@ -615,7 +685,7 @@ export default function Payments() {
       className: 'text-right',
       render: (v) => (
         <div className="flex justify-end gap-1">
-          {v.kyc_status !== 'VERIFIED' ? (
+          {safeText(v.kyc_status).toUpperCase() !== 'VERIFIED' ? (
             <Button
               variant="outline"
               size="sm"
@@ -646,8 +716,10 @@ export default function Payments() {
       label: 'Request ID',
       render: (item) => (
         <div>
-          <span className="font-semibold text-content">{item.business_id || `REQ-${item.id}`}</span>
-          <div className="text-[10px] text-content-secondary">{new Date(item.requested_at).toLocaleDateString()}</div>
+          <span className="font-semibold text-content">{safeText(item.business_id, `REQ-${item.id}`)}</span>
+          <div className="text-[10px] text-content-secondary">
+            {item.requested_at ? new Date(item.requested_at).toLocaleDateString() : '—'}
+          </div>
         </div>
       )
     },
@@ -656,7 +728,7 @@ export default function Payments() {
       label: 'Request Type',
       render: (item) => (
         <span className="text-xs font-medium text-slate-700">
-          {(item.request_type || '').replace(/_/g, ' ')}
+          {safeText(item.request_type).replace(/_/g, ' ')}
         </span>
       )
     },
@@ -665,8 +737,8 @@ export default function Payments() {
       label: 'Recipient',
       render: (item) => (
         <div>
-          <div className="font-medium text-content">{item.recipient_name}</div>
-          <div className="text-[10px] text-content-secondary uppercase">{item.recipient_type}</div>
+          <div className="font-medium text-content">{safeText(item.recipient_name)}</div>
+          <div className="text-[10px] text-content-secondary uppercase">{safeText(item.recipient_type)}</div>
         </div>
       )
     },
@@ -675,30 +747,36 @@ export default function Payments() {
       label: 'Amount',
       render: (item) => (
         <span className="font-bold text-slate-900 text-sm">
-          ₹{Number(item.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          ₹{safeNum(item.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
         </span>
       )
     },
     {
       key: 'priority',
       label: 'Priority',
-      render: (item) => (
-        <span className={cn(
-          "text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider",
-          item.priority === 'HIGH' ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-700"
-        )}>
-          {item.priority || 'NORMAL'}
-        </span>
-      )
+      render: (item) => {
+        const pr = safeText(item.priority, 'NORMAL');
+        return (
+          <span className={cn(
+            "text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider",
+            pr === 'HIGH' ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-700"
+          )}>
+            {pr}
+          </span>
+        );
+      }
     },
     {
       key: 'status',
       label: 'Status',
-      render: (item) => (
-        <Badge variant={item.status === 'PENDING' ? 'warning' : item.status === 'EXECUTED' || item.status === 'APPROVED' ? 'success' : 'danger'} dot>
-          {item.status}
-        </Badge>
-      )
+      render: (item) => {
+        const st = safeText(item.status);
+        return (
+          <Badge variant={st === 'PENDING' ? 'warning' : st === 'EXECUTED' || st === 'APPROVED' ? 'success' : 'danger'} dot>
+            {st}
+          </Badge>
+        );
+      }
     },
     {
       key: 'actions',
@@ -706,7 +784,7 @@ export default function Payments() {
       className: 'text-right',
       render: (item) => (
         <div className="flex justify-end gap-1">
-          {item.status === 'PENDING' ? (
+          {safeText(item.status) === 'PENDING' ? (
             <Button
               variant="primary"
               size="sm"
@@ -733,8 +811,10 @@ export default function Payments() {
       label: 'Advance ID',
       render: (item) => (
         <div>
-          <span className="font-semibold text-content">{item.business_id || `ADV-${item.id}`}</span>
-          <div className="text-[10px] text-content-secondary">{new Date(item.created_at).toLocaleDateString()}</div>
+          <span className="font-semibold text-content">{safeText(item.business_id, `ADV-${item.id}`)}</span>
+          <div className="text-[10px] text-content-secondary">
+            {item.created_at ? new Date(item.created_at).toLocaleDateString() : '—'}
+          </div>
         </div>
       )
     },
@@ -743,8 +823,8 @@ export default function Payments() {
       label: 'Driver Name',
       render: (item) => (
         <div>
-          <div className="font-medium text-content">{item.driver_name || `Driver #${item.driver_id}`}</div>
-          <div className="text-[10px] text-content-secondary">{item.driver_phone || item.vehicle_plate || 'Unassigned'}</div>
+          <div className="font-medium text-content">{safeText(item.driver_name, `Driver #${item.driver_id}`)}</div>
+          <div className="text-[10px] text-content-secondary">{safeText(item.driver_phone || item.vehicle_plate, 'Unassigned')}</div>
         </div>
       )
     },
@@ -753,7 +833,7 @@ export default function Payments() {
       label: 'Purpose',
       render: (item) => (
         <span className="text-xs font-medium text-slate-700">
-          {(item.purpose || '').replace(/_/g, ' ')}
+          {safeText(item.purpose).replace(/_/g, ' ')}
         </span>
       )
     },
@@ -762,7 +842,7 @@ export default function Payments() {
       label: 'Disbursed',
       render: (item) => (
         <span className="font-bold text-slate-900">
-          ₹{Number(item.disbursed_amount || item.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          ₹{safeNum(item.disbursed_amount || item.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
         </span>
       )
     },
@@ -771,7 +851,7 @@ export default function Payments() {
       label: 'Settled',
       render: (item) => (
         <span className="font-semibold text-emerald-700">
-          ₹{Number(item.settled_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          ₹{safeNum(item.settled_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
         </span>
       )
     },
@@ -780,7 +860,7 @@ export default function Payments() {
       label: 'Remaining Balance',
       render: (item) => (
         <span className="font-extrabold text-amber-600">
-          ₹{Number(item.remaining_balance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          ₹{safeNum(item.remaining_balance).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
         </span>
       )
     },
@@ -788,7 +868,7 @@ export default function Payments() {
       key: 'status',
       label: 'Status',
       render: (item) => {
-        const st = (item.status || '').toUpperCase();
+        const st = safeText(item.status).toUpperCase();
         if (st === 'SETTLED') return <Badge variant="success">SETTLED</Badge>;
         if (st === 'PARTIALLY_SETTLED') return <Badge variant="warning">PARTIAL</Badge>;
         return <Badge variant="default">ACTIVE</Badge>;
@@ -800,7 +880,7 @@ export default function Payments() {
       className: 'text-right',
       render: (item) => (
         <div className="flex justify-end gap-1">
-          {Number(item.remaining_balance || 0) > 0 ? (
+          {safeNum(item.remaining_balance) > 0 ? (
             <Button
               variant="outline"
               size="sm"
@@ -827,32 +907,32 @@ export default function Payments() {
     {
       key: 'external_reference',
       label: 'External UTR / Ref',
-      render: (r) => <span className="font-mono text-xs font-semibold">{r.external_reference}</span>
+      render: (r) => <span className="font-mono text-xs font-semibold">{safeText(r.external_reference)}</span>
     },
     {
       key: 'statement_date',
       label: 'Statement Date',
-      render: (r) => <span>{new Date(r.statement_date).toLocaleDateString()}</span>
+      render: (r) => <span>{r.statement_date ? new Date(r.statement_date).toLocaleDateString() : '—'}</span>
     },
     {
       key: 'amount',
       label: 'Amount',
       render: (r) => (
         <span className="font-bold text-slate-900">
-          ₹{Number(r.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          ₹{safeNum(r.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
         </span>
       )
     },
     {
       key: 'description',
       label: 'Narration / Description',
-      render: (r) => <span className="text-xs text-content-secondary line-clamp-1">{r.description || 'N/A'}</span>
+      render: (r) => <span className="text-xs text-content-secondary line-clamp-1">{safeText(r.description, 'N/A')}</span>
     },
     {
       key: 'match_status',
       label: 'Reconciliation Status',
       render: (r) => {
-        const ms = (r.match_status || '').toUpperCase();
+        const ms = safeText(r.match_status).toUpperCase();
         if (ms === 'MATCHED') {
           return (
             <Badge variant="success" className="gap-1">
@@ -916,7 +996,7 @@ export default function Payments() {
             <DollarSign className="w-4 h-4 text-emerald-600" />
           </div>
           <h3 className="text-xl font-extrabold text-content mt-2">
-            ₹{(analytics?.disbursed_today || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            ₹{safeNum(analytics?.disbursed_today).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </h3>
           <span className="text-[10px] text-emerald-600 font-semibold flex items-center gap-0.5 mt-1">
             <CheckCircle2 className="w-3 h-3" /> Live Verified
@@ -929,7 +1009,7 @@ export default function Payments() {
             <Calendar className="w-4 h-4 text-blue-600" />
           </div>
           <h3 className="text-xl font-extrabold text-content mt-2">
-            ₹{(analytics?.disbursed_this_month || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            ₹{safeNum(analytics?.disbursed_this_month).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </h3>
           <span className="text-[10px] text-content-secondary mt-1">Current Calendar Month</span>
         </Card>
@@ -940,10 +1020,10 @@ export default function Payments() {
             <Clock className="w-4 h-4 text-amber-600" />
           </div>
           <h3 className="text-xl font-extrabold text-content mt-2">
-            ₹{(analytics?.pending_approvals_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            ₹{safeNum(analytics?.pending_approvals_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </h3>
           <span className="text-[10px] text-amber-700 font-bold mt-1">
-            {analytics?.pending_approvals_count || 0} Requests in Queue
+            {safeNum(analytics?.pending_approvals_count)} Requests in Queue
           </span>
         </Card>
 
@@ -953,7 +1033,7 @@ export default function Payments() {
             <AlertTriangle className="w-4 h-4 text-rose-600" />
           </div>
           <h3 className="text-xl font-extrabold text-content mt-2">
-            ₹{(analytics?.total_outstanding_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            ₹{safeNum(analytics?.total_outstanding_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </h3>
           <span className="text-[10px] text-rose-600 font-semibold mt-1">Pending Liabilities</span>
         </Card>
@@ -964,10 +1044,10 @@ export default function Payments() {
             <Users className="w-4 h-4 text-purple-600" />
           </div>
           <h3 className="text-xl font-extrabold text-content mt-2">
-            ₹{(analytics?.active_advances_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            ₹{safeNum(analytics?.active_advances_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </h3>
           <span className="text-[10px] text-purple-700 font-bold mt-1">
-            {analytics?.active_advances_count || 0} Active Balances
+            {safeNum(analytics?.active_advances_count)} Active Balances
           </span>
         </Card>
 
@@ -977,7 +1057,7 @@ export default function Payments() {
             <Building2 className="w-4 h-4 text-teal-600" />
           </div>
           <h3 className="text-xl font-extrabold text-content mt-2">
-            {analytics?.verified_vendors_count || 0} <span className="text-sm font-normal text-content-secondary">/ {analytics?.total_vendors_count || 0}</span>
+            {safeNum(analytics?.verified_vendors_count)} <span className="text-sm font-normal text-content-secondary">/ {safeNum(analytics?.total_vendors_count)}</span>
           </h3>
           <span className="text-[10px] text-teal-700 font-bold mt-1">Verified KYC Partners</span>
         </Card>
@@ -986,11 +1066,11 @@ export default function Payments() {
       {/* ─── Navigation Tabs ─── */}
       <div className="flex border-b border-border space-x-6 overflow-x-auto">
         {[
-          { id: 'transactions', label: 'Settlements & Transactions', icon: Layers, count: transactions.length },
-          { id: 'vendors', label: 'Vendor Directory', icon: Building2, count: vendors.length },
-          { id: 'approvals', label: 'Approval Requests', icon: Clock, count: approvals.filter(a => a.status === 'PENDING').length },
-          { id: 'advances', label: 'Driver Advances', icon: Users, count: advances.length },
-          { id: 'reconciliation', label: 'Bank Reconciliation', icon: ArrowRightLeft, count: reconciliation.length },
+          { id: 'transactions', label: 'Settlements & Transactions', icon: Layers, count: (transactions || []).length },
+          { id: 'vendors', label: 'Vendor Directory', icon: Building2, count: (vendors || []).length },
+          { id: 'approvals', label: 'Approval Requests', icon: Clock, count: (approvals || []).filter(a => safeText(a.status) === 'PENDING').length },
+          { id: 'advances', label: 'Driver Advances', icon: Users, count: (advances || []).length },
+          { id: 'reconciliation', label: 'Bank Reconciliation', icon: ArrowRightLeft, count: (reconciliation || []).length },
           { id: 'reports', label: 'Financial Reports', icon: PieIcon }
         ].map((tab) => {
           const Icon = tab.icon;
@@ -1023,269 +1103,298 @@ export default function Payments() {
 
       {/* ─── Tab 1: Transactions ─── */}
       {activeTab === 'transactions' && (
-        <Card className="p-6">
-          <div className="flex flex-col sm:flex-row justify-between items-center gap-4 mb-6">
-            <div className="w-full sm:w-80">
-              <SearchBox
-                value={search}
-                onChange={setSearch}
-                placeholder="Search recipient, UTR, ref #..."
-              />
-            </div>
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <Select
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value)}
-                className="w-44 text-xs"
-              >
-                <option value="ALL">All Categories</option>
-                {TRANSACTION_TYPES.map(t => (
-                  <option key={t.value} value={t.value}>{t.label}</option>
-                ))}
-              </Select>
-            </div>
-          </div>
-
-          {loading ? (
-            <SkeletonTable columns={7} rows={6} />
-          ) : transactions.length === 0 ? (
-            <EmptyState
-              icon={CreditCard}
-              title="No Financial Transactions Found"
-              description="Disburse a new vendor settlement or driver advance to record authoritative ledger transactions."
-              action={
-                <Button variant="primary" onClick={() => setNewPayoutModalOpen(true)}>
-                  New Payout
-                </Button>
-              }
-            />
-          ) : (
-            <Table
-              columns={transactionColumns}
-              data={transactions.filter(t => typeFilter === 'ALL' || t.transaction_type === typeFilter)}
-            />
-          )}
-        </Card>
-      )}
-
-      {/* ─── Tab 2: Vendor Directory ─── */}
-      {activeTab === 'vendors' && (
-        <Card className="p-6">
-          <div className="flex flex-col sm:flex-row justify-between items-center gap-4 mb-6">
-            <div className="w-full sm:w-80">
-              <SearchBox
-                value={search}
-                onChange={setSearch}
-                placeholder="Search vendor name, GSTIN, PAN..."
-              />
-            </div>
-            <Button
-              variant="primary"
-              icon={<Plus className="w-4 h-4" />}
-              onClick={() => setAddVendorModalOpen(true)}
-            >
-              Add Vendor
-            </Button>
-          </div>
-
-          {loading ? (
-            <SkeletonTable columns={7} rows={5} />
-          ) : vendors.length === 0 ? (
-            <EmptyState
-              icon={Building2}
-              title="No Vendors Registered"
-              description="Onboard fuel stations, workshops, parts suppliers and logistics partners."
-              action={
-                <Button variant="primary" onClick={() => setAddVendorModalOpen(true)}>
-                  Add First Vendor
-                </Button>
-              }
-            />
-          ) : (
-            <Table columns={vendorColumns} data={vendors} />
-          )}
-        </Card>
-      )}
-
-      {/* ─── Tab 3: Approval Requests ─── */}
-      {activeTab === 'approvals' && (
-        <Card className="p-6">
-          <div className="flex justify-between items-center mb-6">
-            <div>
-              <h3 className="font-bold text-lg text-content">Centralized Approval Queue</h3>
-              <p className="text-xs text-content-secondary">Segregated review for driver advances, settlements, and expense claims.</p>
-            </div>
-          </div>
-
-          {loading ? (
-            <SkeletonTable columns={7} rows={4} />
-          ) : approvals.length === 0 ? (
-            <EmptyState
-              icon={CheckCircle2}
-              title="Approval Queue is Clear"
-              description="All pending payouts and driver requests have been processed."
-            />
-          ) : (
-            <Table columns={approvalColumns} data={approvals} />
-          )}
-        </Card>
-      )}
-
-      {/* ─── Tab 4: Driver Advances ─── */}
-      {activeTab === 'advances' && (
-        <Card className="p-6">
-          <div className="flex justify-between items-center mb-6">
-            <div>
-              <h3 className="font-bold text-lg text-content">Driver Cash & Fuel Advances</h3>
-              <p className="text-xs text-content-secondary">Track disbursed advances, settled expenses, and remaining wallet balance.</p>
-            </div>
-            <Button
-              variant="primary"
-              icon={<Plus className="w-4 h-4" />}
-              onClick={() => setIssueAdvanceModalOpen(true)}
-            >
-              Issue Advance
-            </Button>
-          </div>
-
-          {loading ? (
-            <SkeletonTable columns={8} rows={4} />
-          ) : advances.length === 0 ? (
-            <EmptyState
-              icon={Users}
-              title="No Driver Advances Recorded"
-              description="Issue cash or fuel advances to drivers for on-road trips and operational expenses."
-              action={
-                <Button variant="primary" onClick={() => setIssueAdvanceModalOpen(true)}>
-                  Issue First Advance
-                </Button>
-              }
-            />
-          ) : (
-            <Table columns={advanceColumns} data={advances} />
-          )}
-        </Card>
-      )}
-
-      {/* ─── Tab 5: Bank Reconciliation ─── */}
-      {activeTab === 'reconciliation' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <Card className="p-4 border-l-4 border-l-emerald-500">
-              <span className="text-[10px] font-bold uppercase text-content-secondary">Matched Transactions</span>
-              <h3 className="text-2xl font-extrabold text-content mt-1">
-                {reconciliation.filter(r => r.match_status === 'MATCHED').length}
-              </h3>
-              <span className="text-xs text-emerald-600 font-semibold">100% Reconciled to Ledger</span>
-            </Card>
-
-            <Card className="p-4 border-l-4 border-l-rose-500">
-              <span className="text-[10px] font-bold uppercase text-content-secondary">Discrepancies</span>
-              <h3 className="text-2xl font-extrabold text-content mt-1">
-                {reconciliation.filter(r => r.match_status === 'DISCREPANCY').length}
-              </h3>
-              <span className="text-xs text-rose-600 font-semibold">Requires Investigation</span>
-            </Card>
-
-            <Card className="p-4 border-l-4 border-l-amber-500">
-              <span className="text-[10px] font-bold uppercase text-content-secondary">Unmatched Records</span>
-              <h3 className="text-2xl font-extrabold text-content mt-1">
-                {reconciliation.filter(r => r.match_status === 'UNRECONCILED').length}
-              </h3>
-              <span className="text-xs text-amber-700 font-semibold">Awaiting Statement Matching</span>
-            </Card>
-          </div>
-
+        <TabErrorBoundary name="Settlements & Transactions">
           <Card className="p-6">
-            <div className="flex justify-between items-center mb-6">
-              <div>
-                <h3 className="font-bold text-lg text-content">Bank Statement Matching</h3>
-                <p className="text-xs text-content-secondary">Import bank CSV statements to auto-match UTR references against internal disbursements.</p>
+            <div className="flex flex-col sm:flex-row justify-between items-center gap-4 mb-6">
+              <div className="w-full sm:w-80">
+                <SearchBox
+                  value={search}
+                  onChange={setSearch}
+                  placeholder="Search recipient, UTR, ref #..."
+                />
               </div>
-              <Button
-                variant="outline"
-                icon={<FileSpreadsheet className="w-4 h-4" />}
-                onClick={() => setReconcileModalOpen(true)}
-              >
-                Import Statement
-              </Button>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <Select
+                  value={typeFilter}
+                  onChange={(e) => setTypeFilter(e.target.value)}
+                  className="w-44 text-xs"
+                >
+                  <option value="ALL">All Categories</option>
+                  {TRANSACTION_TYPES.map(t => (
+                    <option key={t.value} value={t.value}>{t.label}</option>
+                  ))}
+                </Select>
+              </div>
             </div>
 
-            {reconciliation.length === 0 ? (
+            {loading ? (
+              <SkeletonTable columns={7} rows={6} />
+            ) : (transactions || []).length === 0 ? (
               <EmptyState
-                icon={FileSpreadsheet}
-                title="No Bank Statements Imported"
-                description="Import your bank or payment gateway statements to automatically reconcile disbursed payments."
+                icon={<CreditCard className="w-8 h-8 text-content-muted" />}
+                title="No Financial Transactions Found"
+                description="Disburse a new vendor settlement or driver advance to record authoritative ledger transactions."
                 action={
-                  <Button variant="primary" onClick={() => setReconcileModalOpen(true)}>
-                    Import Statement
+                  <Button variant="primary" onClick={() => setNewPayoutModalOpen(true)}>
+                    New Payout
                   </Button>
                 }
               />
             ) : (
-              <Table columns={reconciliationColumns} data={reconciliation} />
+              <Table
+                columns={transactionColumns}
+                data={(transactions || []).filter(t => typeFilter === 'ALL' || t.transaction_type === typeFilter)}
+                keyExtractor={(item, idx) => item.business_id || item.id || `txn-${idx}`}
+              />
             )}
           </Card>
-        </div>
+        </TabErrorBoundary>
+      )}
+
+      {/* ─── Tab 2: Vendor Directory ─── */}
+      {activeTab === 'vendors' && (
+        <TabErrorBoundary name="Vendor Directory">
+          <Card className="p-6">
+            <div className="flex flex-col sm:flex-row justify-between items-center gap-4 mb-6">
+              <div className="w-full sm:w-80">
+                <SearchBox
+                  value={search}
+                  onChange={setSearch}
+                  placeholder="Search vendor name, GSTIN, PAN..."
+                />
+              </div>
+              <Button
+                variant="primary"
+                icon={<Plus className="w-4 h-4" />}
+                onClick={() => setAddVendorModalOpen(true)}
+              >
+                Add Vendor
+              </Button>
+            </div>
+
+            {loading ? (
+              <SkeletonTable columns={7} rows={5} />
+            ) : (vendors || []).length === 0 ? (
+              <EmptyState
+                icon={<Building2 className="w-8 h-8 text-content-muted" />}
+                title="No Vendors Registered"
+                description="Onboard fuel stations, workshops, parts suppliers and logistics partners."
+                action={
+                  <Button variant="primary" onClick={() => setAddVendorModalOpen(true)}>
+                    Add First Vendor
+                  </Button>
+                }
+              />
+            ) : (
+              <Table
+                columns={vendorColumns}
+                data={vendors}
+                keyExtractor={(v, idx) => v.id || v.business_id || `ven-${idx}`}
+              />
+            )}
+          </Card>
+        </TabErrorBoundary>
+      )}
+
+      {/* ─── Tab 3: Approval Requests ─── */}
+      {activeTab === 'approvals' && (
+        <TabErrorBoundary name="Approval Requests">
+          <Card className="p-6">
+            <div className="flex justify-between items-center mb-6">
+              <div>
+                <h3 className="font-bold text-lg text-content">Centralized Approval Queue</h3>
+                <p className="text-xs text-content-secondary">Segregated review for driver advances, settlements, and expense claims.</p>
+              </div>
+            </div>
+
+            {loading ? (
+              <SkeletonTable columns={7} rows={4} />
+            ) : (approvals || []).length === 0 ? (
+              <EmptyState
+                icon={<CheckCircle2 className="w-8 h-8 text-content-muted" />}
+                title="Approval Queue is Clear"
+                description="All pending payouts and driver requests have been processed."
+              />
+            ) : (
+              <Table
+                columns={approvalColumns}
+                data={approvals}
+                keyExtractor={(a, idx) => a.business_id || a.id || `appr-${idx}`}
+              />
+            )}
+          </Card>
+        </TabErrorBoundary>
+      )}
+
+      {/* ─── Tab 4: Driver Advances ─── */}
+      {activeTab === 'advances' && (
+        <TabErrorBoundary name="Driver Advances">
+          <Card className="p-6">
+            <div className="flex justify-between items-center mb-6">
+              <div>
+                <h3 className="font-bold text-lg text-content">Driver Cash & Fuel Advances</h3>
+                <p className="text-xs text-content-secondary">Track disbursed advances, settled expenses, and remaining wallet balance.</p>
+              </div>
+              <Button
+                variant="primary"
+                icon={<Plus className="w-4 h-4" />}
+                onClick={() => setIssueAdvanceModalOpen(true)}
+              >
+                Issue Advance
+              </Button>
+            </div>
+
+            {loading ? (
+              <SkeletonTable columns={8} rows={4} />
+            ) : (advances || []).length === 0 ? (
+              <EmptyState
+                icon={<Users className="w-8 h-8 text-content-muted" />}
+                title="No Driver Advances Recorded"
+                description="Issue cash or fuel advances to drivers for on-road trips and operational expenses."
+                action={
+                  <Button variant="primary" onClick={() => setIssueAdvanceModalOpen(true)}>
+                    Issue First Advance
+                  </Button>
+                }
+              />
+            ) : (
+              <Table
+                columns={advanceColumns}
+                data={advances}
+                keyExtractor={(adv, idx) => adv.business_id || adv.id || `adv-${idx}`}
+              />
+            )}
+          </Card>
+        </TabErrorBoundary>
+      )}
+
+      {/* ─── Tab 5: Bank Reconciliation ─── */}
+      {activeTab === 'reconciliation' && (
+        <TabErrorBoundary name="Bank Reconciliation">
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              <Card className="p-4 border-l-4 border-l-emerald-500">
+                <span className="text-[10px] font-bold uppercase text-content-secondary">Matched Transactions</span>
+                <h3 className="text-2xl font-extrabold text-content mt-1">
+                  {(reconciliation || []).filter(r => safeText(r.match_status).toUpperCase() === 'MATCHED').length}
+                </h3>
+                <span className="text-xs text-emerald-600 font-semibold">100% Reconciled to Ledger</span>
+              </Card>
+
+              <Card className="p-4 border-l-4 border-l-rose-500">
+                <span className="text-[10px] font-bold uppercase text-content-secondary">Discrepancies</span>
+                <h3 className="text-2xl font-extrabold text-content mt-1">
+                  {(reconciliation || []).filter(r => safeText(r.match_status).toUpperCase() === 'DISCREPANCY').length}
+                </h3>
+                <span className="text-xs text-rose-600 font-semibold">Requires Investigation</span>
+              </Card>
+
+              <Card className="p-4 border-l-4 border-l-amber-500">
+                <span className="text-[10px] font-bold uppercase text-content-secondary">Unmatched Records</span>
+                <h3 className="text-2xl font-extrabold text-content mt-1">
+                  {(reconciliation || []).filter(r => safeText(r.match_status).toUpperCase() === 'UNRECONCILED').length}
+                </h3>
+                <span className="text-xs text-amber-700 font-semibold">Awaiting Statement Matching</span>
+              </Card>
+            </div>
+
+            <Card className="p-6">
+              <div className="flex justify-between items-center mb-6">
+                <div>
+                  <h3 className="font-bold text-lg text-content">Bank Statement Matching</h3>
+                  <p className="text-xs text-content-secondary">Import bank CSV statements to auto-match UTR references against internal disbursements.</p>
+                </div>
+                <Button
+                  variant="outline"
+                  icon={<FileSpreadsheet className="w-4 h-4" />}
+                  onClick={() => setReconcileModalOpen(true)}
+                >
+                  Import Statement
+                </Button>
+              </div>
+
+              {(reconciliation || []).length === 0 ? (
+                <EmptyState
+                  icon={<FileSpreadsheet className="w-8 h-8 text-content-muted" />}
+                  title="No Bank Statements Imported"
+                  description="Import your bank or payment gateway statements to automatically reconcile disbursed payments."
+                  action={
+                    <Button variant="primary" onClick={() => setReconcileModalOpen(true)}>
+                      Import Statement
+                    </Button>
+                  }
+                />
+              ) : (
+                <Table
+                  columns={reconciliationColumns}
+                  data={reconciliation}
+                  keyExtractor={(r, idx) => r.id || r.external_reference || `rec-${idx}`}
+                />
+              )}
+            </Card>
+          </div>
+        </TabErrorBoundary>
       )}
 
       {/* ─── Tab 6: Financial Reports ─── */}
       {activeTab === 'reports' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <Card className="p-6">
-              <h3 className="font-bold text-base text-content mb-4 flex items-center gap-2">
-                <PieIcon className="w-4 h-4 text-emerald-600" /> Payment Method Breakdown
-              </h3>
-              <div className="space-y-3">
-                {Object.entries(analytics?.method_distribution || {}).map(([method, amt]) => (
-                  <div key={method} className="flex justify-between items-center p-2 rounded bg-slate-50 border border-slate-100">
-                    <span className="font-mono text-xs font-bold text-slate-700">{method}</span>
-                    <span className="font-bold text-slate-900">₹{Number(amt).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-                  </div>
-                ))}
-                {Object.keys(analytics?.method_distribution || {}).length === 0 && (
-                  <div className="text-xs text-content-secondary italic">No completed payouts recorded yet.</div>
-                )}
-              </div>
-            </Card>
+        <TabErrorBoundary name="Financial Reports">
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <Card className="p-6">
+                <h3 className="font-bold text-base text-content mb-4 flex items-center gap-2">
+                  <PieIcon className="w-4 h-4 text-emerald-600" /> Payment Method Breakdown
+                </h3>
+                <div className="space-y-3">
+                  {Object.entries(analytics?.method_distribution || {}).map(([method, amt]) => (
+                    <div key={method} className="flex justify-between items-center p-2 rounded bg-slate-50 border border-slate-100">
+                      <span className="font-mono text-xs font-bold text-slate-700">{safeText(method)}</span>
+                      <span className="font-bold text-slate-900">₹{safeNum(amt).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                    </div>
+                  ))}
+                  {Object.keys(analytics?.method_distribution || {}).length === 0 && (
+                    <div className="text-xs text-content-secondary italic">No completed payouts recorded yet.</div>
+                  )}
+                </div>
+              </Card>
+
+              <Card className="p-6">
+                <h3 className="font-bold text-base text-content mb-4 flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-blue-600" /> Category Distribution
+                </h3>
+                <div className="space-y-3">
+                  {Object.entries(analytics?.category_distribution || {}).map(([cat, amt]) => (
+                    <div key={cat} className="flex justify-between items-center p-2 rounded bg-slate-50 border border-slate-100">
+                      <span className="text-xs font-semibold text-slate-700">{safeText(cat).replace(/_/g, ' ')}</span>
+                      <span className="font-bold text-slate-900">₹{safeNum(amt).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                    </div>
+                  ))}
+                  {Object.keys(analytics?.category_distribution || {}).length === 0 && (
+                    <div className="text-xs text-content-secondary italic">No category data available.</div>
+                  )}
+                </div>
+              </Card>
+            </div>
 
             <Card className="p-6">
               <h3 className="font-bold text-base text-content mb-4 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-blue-600" /> Category Distribution
+                <TrendingUp className="w-4 h-4 text-emerald-600" /> 7-Day Settlement Trend
               </h3>
-              <div className="space-y-3">
-                {Object.entries(analytics?.category_distribution || {}).map(([cat, amt]) => (
-                  <div key={cat} className="flex justify-between items-center p-2 rounded bg-slate-50 border border-slate-100">
-                    <span className="text-xs font-semibold text-slate-700">{cat.replace(/_/g, ' ')}</span>
-                    <span className="font-bold text-slate-900">₹{Number(amt).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+              <div className="grid grid-cols-2 sm:grid-cols-7 gap-3">
+                {(analytics?.recent_trends || []).map((t, idx) => (
+                  <div key={idx} className="p-3 bg-slate-50 rounded border border-slate-200 text-center">
+                    <div className="text-[10px] text-content-secondary font-semibold">{safeText(t.date)}</div>
+                    <div className="text-sm font-extrabold text-slate-900 mt-1">₹{safeNum(t.amount).toLocaleString('en-IN')}</div>
+                    <div className="text-[10px] text-emerald-700 font-bold mt-0.5">{safeNum(t.count)} txns</div>
                   </div>
                 ))}
-                {Object.keys(analytics?.category_distribution || {}).length === 0 && (
-                  <div className="text-xs text-content-secondary italic">No category data available.</div>
+                {(analytics?.recent_trends || []).length === 0 && (
+                  <div className="col-span-7 text-xs text-content-secondary text-center py-4">No disbursements recorded in the last 7 days.</div>
                 )}
               </div>
             </Card>
           </div>
-
-          <Card className="p-6">
-            <h3 className="font-bold text-base text-content mb-4 flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-emerald-600" /> 7-Day Settlement Trend
-            </h3>
-            <div className="grid grid-cols-2 sm:grid-cols-7 gap-3">
-              {(analytics?.recent_trends || []).map((t, idx) => (
-                <div key={idx} className="p-3 bg-slate-50 rounded border border-slate-200 text-center">
-                  <div className="text-[10px] text-content-secondary font-semibold">{t.date}</div>
-                  <div className="text-sm font-extrabold text-slate-900 mt-1">₹{Number(t.amount).toLocaleString('en-IN')}</div>
-                  <div className="text-[10px] text-emerald-700 font-bold mt-0.5">{t.count} txns</div>
-                </div>
-              ))}
-              {(analytics?.recent_trends || []).length === 0 && (
-                <div className="col-span-7 text-xs text-content-secondary text-center py-4">No disbursements recorded in the last 7 days.</div>
-              )}
-            </div>
-          </Card>
-        </div>
+        </TabErrorBoundary>
       )}
 
       {/* ─── MODAL 1: New Payout / Settlement ─── */}
@@ -1791,13 +1900,13 @@ export default function Payments() {
               <div className="flex justify-between items-center border-b pb-2">
                 <div>
                   <div className="text-xs text-content-secondary uppercase font-bold">Recipient</div>
-                  <div className="font-bold text-content text-base">{selectedTransaction.recipient_name}</div>
-                  <span className="text-[10px] uppercase font-semibold text-content-secondary">{selectedTransaction.recipient_type}</span>
+                  <div className="font-bold text-content text-base">{safeText(selectedTransaction.recipient_name)}</div>
+                  <span className="text-[10px] uppercase font-semibold text-content-secondary">{safeText(selectedTransaction.recipient_type)}</span>
                 </div>
                 <div className="text-right">
                   <div className="text-xs text-content-secondary uppercase font-bold">Net Disbursed</div>
                   <div className="text-xl font-extrabold text-emerald-800">
-                    ₹{Number(selectedTransaction.net_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    ₹{safeNum(selectedTransaction.net_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </div>
                 </div>
               </div>
@@ -1805,15 +1914,15 @@ export default function Payments() {
               <div className="grid grid-cols-3 gap-2 text-xs">
                 <div>
                   <span className="text-content-secondary">Gross Amount:</span>
-                  <div className="font-semibold">₹{Number(selectedTransaction.gross_amount || 0).toLocaleString('en-IN')}</div>
+                  <div className="font-semibold">₹{safeNum(selectedTransaction.gross_amount).toLocaleString('en-IN')}</div>
                 </div>
                 <div>
                   <span className="text-content-secondary">Deductions:</span>
-                  <div className="font-semibold">₹{Number(selectedTransaction.deductions || 0).toLocaleString('en-IN')}</div>
+                  <div className="font-semibold">₹{safeNum(selectedTransaction.deductions).toLocaleString('en-IN')}</div>
                 </div>
                 <div>
                   <span className="text-content-secondary">Adjustments:</span>
-                  <div className="font-semibold">₹{Number(selectedTransaction.adjustments || 0).toLocaleString('en-IN')}</div>
+                  <div className="font-semibold">₹{safeNum(selectedTransaction.adjustments).toLocaleString('en-IN')}</div>
                 </div>
               </div>
             </div>
@@ -1821,20 +1930,22 @@ export default function Payments() {
             <div className="grid grid-cols-2 gap-4 text-xs">
               <div>
                 <span className="text-content-secondary block">Payment Method:</span>
-                <span className="font-mono font-bold text-slate-800">{selectedTransaction.payment_method}</span>
+                <span className="font-mono font-bold text-slate-800">{safeText(selectedTransaction.payment_method)}</span>
               </div>
               <div>
                 <span className="text-content-secondary block">UTR / Payment Reference:</span>
-                <span className="font-mono font-bold text-slate-800">{selectedTransaction.payment_reference || 'N/A'}</span>
+                <span className="font-mono font-bold text-slate-800">{safeText(selectedTransaction.payment_reference, 'N/A')}</span>
               </div>
               <div>
                 <span className="text-content-secondary block">Transaction Date:</span>
-                <span className="font-medium text-slate-800">{new Date(selectedTransaction.transaction_date).toLocaleString()}</span>
+                <span className="font-medium text-slate-800">
+                  {selectedTransaction.transaction_date ? new Date(selectedTransaction.transaction_date).toLocaleString() : '—'}
+                </span>
               </div>
               <div>
                 <span className="text-content-secondary block">Ledger Status:</span>
-                <Badge variant={selectedTransaction.status === 'COMPLETED' ? 'success' : 'warning'}>
-                  {selectedTransaction.status}
+                <Badge variant={safeText(selectedTransaction.status) === 'COMPLETED' ? 'success' : 'warning'}>
+                  {safeText(selectedTransaction.status)}
                 </Badge>
               </div>
             </div>
@@ -1842,22 +1953,22 @@ export default function Payments() {
             {selectedTransaction.remarks && (
               <div className="p-3 bg-white border border-slate-200 rounded text-xs">
                 <span className="text-content-secondary block font-bold mb-1">Remarks / Purpose</span>
-                <p className="text-slate-800">{selectedTransaction.remarks}</p>
+                <p className="text-slate-800">{safeText(selectedTransaction.remarks)}</p>
               </div>
             )}
 
             {/* Proof of Payment (PoP) Documents */}
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
               <span className="text-xs font-bold text-content-secondary uppercase block mb-2">
-                Proof of Payment Documents ({selectedTransaction.proofs?.length || selectedTransaction.proof_count || 0})
+                Proof of Payment Documents ({(selectedTransaction.proofs || []).length || safeNum(selectedTransaction.proof_count)})
               </span>
               {selectedTransaction.proofs && selectedTransaction.proofs.length > 0 ? (
                 <div className="space-y-2">
                   {selectedTransaction.proofs.map((p, idx) => (
                     <div key={idx} className="flex justify-between items-center p-2 bg-white rounded border border-slate-200 text-xs">
                       <div>
-                        <div className="font-semibold text-slate-800">{p.document_name}</div>
-                        <div className="text-[10px] text-content-secondary">Uploaded by {p.uploaded_by}</div>
+                        <div className="font-semibold text-slate-800">{safeText(p.document_name)}</div>
+                        <div className="text-[10px] text-content-secondary">Uploaded by {safeText(p.uploaded_by)}</div>
                       </div>
                       <a
                         href={p.file_url}
@@ -1872,7 +1983,7 @@ export default function Payments() {
                 </div>
               ) : (
                 <div className="text-xs text-content-secondary italic">
-                  {selectedTransaction.payment_method === 'CASH'
+                  {safeText(selectedTransaction.payment_method) === 'CASH'
                     ? 'Cash transaction — physical receipt archived.'
                     : 'Pending verification document upload.'}
                 </div>
