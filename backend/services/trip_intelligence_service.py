@@ -105,11 +105,18 @@ class TripIntelligenceService:
 
         # ── Compute sections ─────────────────────────────────────
         active_expenses = [e for e in expenses if e.status == ExpenseStatus.APPROVED]
+        if not active_expenses and expenses:
+            # If no expenses approved yet, use submitted/pending expenses as estimate
+            active_expenses = [e for e in expenses if e.status != ExpenseStatus.REJECTED]
+
+        # Fetch actual historical expenses for historical comparison
+        all_hist_trips = {t.id: t for t in historical_vehicle_trips + historical_driver_trips}
+        hist_costs = await self._get_historical_trip_costs(list(all_hist_trips.values()))
 
         financial_summary = self._compute_financial_summary(trip, active_expenses)
         cost_breakdown = self._compute_cost_breakdown(active_expenses, trip.revenue)
         planned_vs_actual = self._compute_planned_vs_actual(trip, active_expenses, fuel_transactions)
-        insights = self._generate_insights(trip, active_expenses, fuel_transactions, historical_vehicle_trips)
+        insights = self._generate_insights(trip, active_expenses, fuel_transactions, historical_vehicle_trips, hist_costs)
         profit_loss_contributors = self._compute_profit_loss_contributors(
             trip, active_expenses, insights
         )
@@ -117,7 +124,7 @@ class TripIntelligenceService:
             trip, active_expenses, fuel_transactions, financial_summary
         )
         historical_comparisons = self._compute_historical_comparisons(
-            trip, active_expenses, historical_vehicle_trips, historical_driver_trips, historical_route_trips
+            trip, active_expenses, historical_vehicle_trips, historical_driver_trips, historical_route_trips, hist_costs
         )
         recommendations = self._generate_recommendations(insights)
 
@@ -191,10 +198,21 @@ class TripIntelligenceService:
     async def _get_trip_expenses(self, trip: Trip) -> Sequence[Expense]:
         try:
             expenses = await self.uow.repositories.expense.get_expenses_by_trip(trip.id)
-            return [e for e in expenses if e.status == ExpenseStatus.APPROVED]
+            return [e for e in expenses if e.status != ExpenseStatus.REJECTED]
         except Exception:
             logger.warning(f"Failed to load expenses for trip {trip.id}")
             return []
+
+    async def _get_historical_trip_costs(self, trips: List[Trip]) -> dict[int, float]:
+        """Load actual historical expenses for trips, falling back to planned_cost."""
+        costs: dict[int, float] = {}
+        for t in trips:
+            actual = await self._get_historical_expenses_for_trip(t.id)
+            if actual and actual > 0:
+                costs[t.id] = round(actual, 2)
+            elif t.planned_cost and t.planned_cost > 0:
+                costs[t.id] = round(t.planned_cost, 2)
+        return costs
 
     async def _get_trip_fuel_transactions(self, trip: Trip) -> Sequence[FuelTransaction]:
         """Get fuel transactions for the trip's vehicle during the trip time window."""
@@ -430,6 +448,7 @@ class TripIntelligenceService:
         self, trip: Trip, expenses: Sequence[Expense],
         fuel_transactions: Sequence[FuelTransaction],
         historical_trips: List[Trip],
+        hist_costs: Optional[dict[int, float]] = None,
     ) -> List[Insight]:
         insights = []
 
@@ -450,7 +469,7 @@ class TripIntelligenceService:
                         f"{actual_fuel:.0f}L actual)."
                     ),
                     impact_amount=self._estimate_fuel_cost_impact(
-                        actual_fuel - trip.planned_fuel_liters, expenses
+                        actual_fuel - trip.planned_fuel_liters, expenses, fuel_transactions
                     ),
                     is_estimate=True,
                     evidence=[
@@ -531,7 +550,7 @@ class TripIntelligenceService:
 
         # ── Expense anomaly (compare to historical average) ──
         if expenses and historical_trips:
-            avg_historical_cost = self._calc_avg_trip_cost_from_history(historical_trips)
+            avg_historical_cost = self._calc_avg_trip_cost_from_history(historical_trips, hist_costs)
             if avg_historical_cost and avg_historical_cost > 0:
                 current_cost = sum(e.amount for e in expenses)
                 expense_variance_pct = ((current_cost - avg_historical_cost) / avg_historical_cost) * 100
@@ -735,13 +754,19 @@ class TripIntelligenceService:
         if summary.profit_margin_pct is None:
             return None
         margin = summary.profit_margin_pct
-        # 60%+ margin = 100, 0% margin = 40, negative = 0-40 scaled
-        if margin >= 60:
+        # Commercial freight realistic benchmarks:
+        # >= 20% margin is outstanding (100)
+        # 10% to 20% margin is healthy (75 to 100)
+        # 0% to 10% margin is break-even to modest (40 to 75)
+        # Negative margin scales down from 40 to 0
+        if margin >= 20.0:
             return 100
+        elif margin >= 10.0:
+            return round(75 + ((margin - 10.0) / 10.0) * 25)
         elif margin >= 0:
-            return round(40 + (margin / 60) * 60)
+            return round(40 + (margin / 10.0) * 35)
         else:
-            return round(max(0, 40 + margin))  # Negative margin reduces from 40
+            return round(max(0, 40 + (margin / 10.0) * 40))
 
     def _score_to_grade(self, score: float) -> str:
         if score >= 90:
@@ -779,6 +804,7 @@ class TripIntelligenceService:
         self, trip: Trip, expenses: Sequence[Expense],
         vehicle_trips: List[Trip], driver_trips: List[Trip],
         route_trips: List[Trip],
+        hist_costs: Optional[dict[int, float]] = None,
     ) -> List[HistoricalComparison]:
         comparisons = []
         current_cost = sum(e.amount for e in expenses) if expenses else None
@@ -787,7 +813,7 @@ class TripIntelligenceService:
 
         # ── vs Same Vehicle ──
         if vehicle_trips and current_cost is not None:
-            vehicle_costs = [self._estimate_trip_cost(t) for t in vehicle_trips]
+            vehicle_costs = [self._estimate_trip_cost(t, hist_costs) for t in vehicle_trips]
             vehicle_costs = [c for c in vehicle_costs if c is not None and c > 0]
             if vehicle_costs:
                 avg = sum(vehicle_costs) / len(vehicle_costs)
@@ -828,7 +854,7 @@ class TripIntelligenceService:
 
         # ── vs Same Route ──
         if route_trips and current_cost is not None:
-            route_costs = [self._estimate_trip_cost(t) for t in route_trips]
+            route_costs = [self._estimate_trip_cost(t, hist_costs) for t in route_trips]
             route_costs = [c for c in route_costs if c is not None and c > 0]
             if route_costs:
                 avg = sum(route_costs) / len(route_costs)
@@ -847,21 +873,24 @@ class TripIntelligenceService:
 
         return comparisons
 
-    def _estimate_trip_cost(self, trip: Trip) -> Optional[float]:
-        """Estimate a historical trip's cost from its planned_cost field."""
+    def _estimate_trip_cost(self, trip: Trip, hist_costs: Optional[dict[int, float]] = None) -> Optional[float]:
+        """Estimate a historical trip's cost, preferring actual approved expenses over planned_cost."""
+        if hist_costs and trip.id in hist_costs:
+            return hist_costs[trip.id]
         return trip.planned_cost
 
     async def _get_historical_expenses_for_trip(self, trip_id: int) -> float:
-        """Load actual expenses for a historical trip. Used sparingly."""
+        """Load actual expenses for a historical trip."""
         try:
             expenses = await self.uow.repositories.expense.get_expenses_by_trip(trip_id)
             return sum(e.amount for e in expenses if e.status == ExpenseStatus.APPROVED)
         except Exception:
             return 0
 
-    def _calc_avg_trip_cost_from_history(self, trips: List[Trip]) -> Optional[float]:
-        """Calculate average planned cost from historical trips."""
-        costs = [t.planned_cost for t in trips if t.planned_cost is not None and t.planned_cost > 0]
+    def _calc_avg_trip_cost_from_history(self, trips: List[Trip], hist_costs: Optional[dict[int, float]] = None) -> Optional[float]:
+        """Calculate average cost from historical trips using real expenses where available."""
+        costs = [self._estimate_trip_cost(t, hist_costs) for t in trips]
+        costs = [c for c in costs if c is not None and c > 0]
         if not costs:
             return None
         return sum(costs) / len(costs)
@@ -998,18 +1027,41 @@ class TripIntelligenceService:
 
     @staticmethod
     def _estimate_fuel_cost_impact(
-        excess_liters: float, expenses: Sequence[Expense]
+        excess_liters: float,
+        expenses: Sequence[Expense],
+        fuel_transactions: Optional[Sequence[FuelTransaction]] = None,
     ) -> Optional[float]:
-        """Estimate the cost impact of excess fuel consumption."""
+        """Estimate the cost impact of excess fuel consumption using verified rates."""
+        # 1. Derive effective per-liter rate from real fuel transactions during trip
+        if fuel_transactions:
+            valid_txns = [
+                t for t in fuel_transactions
+                if getattr(t, "cost", None) is not None and getattr(t, "amount_liters", None) and t.amount_liters > 0
+            ]
+            if valid_txns:
+                total_cost = sum(t.cost for t in valid_txns)
+                total_liters = sum(t.amount_liters for t in valid_txns)
+                if total_liters > 0:
+                    avg_rate = total_cost / total_liters
+                    return round(excess_liters * avg_rate, 2)
+
+        # 2. Try to derive from expenses if volume is recorded in expense metadata
         fuel_expenses = [e for e in expenses if e.category and e.category.value == "FUEL"]
         if fuel_expenses:
             total_fuel_cost = sum(e.amount for e in fuel_expenses)
-            total_fuel_liters = sum(e.amount for e in fuel_expenses)  # rough
-            # Try to derive per-liter cost from fuel expenses
-            if total_fuel_cost > 0 and len(fuel_expenses) > 0:
-                avg_per_liter = total_fuel_cost / max(len(fuel_expenses), 1)
-                # Rough estimate: assume ~100 INR/liter as fallback
-                per_liter = 100.0
-                return round(excess_liters * per_liter, 2)
-        # Fallback: estimate at ₹100/liter
-        return round(excess_liters * 100, 2)
+            total_fuel_liters = 0.0
+            for e in fuel_expenses:
+                meta = getattr(e, "metadata_json", None) or getattr(e, "notes", None) or {}
+                if isinstance(meta, dict) and "liters" in meta:
+                    try:
+                        total_fuel_liters += float(meta["liters"])
+                    except (ValueError, TypeError):
+                        pass
+            if total_fuel_liters > 0:
+                avg_rate = total_fuel_cost / total_fuel_liters
+                return round(excess_liters * avg_rate, 2)
+
+        # 3. Fallback to centralized benchmark from config
+        from services.trip_intelligence_config import intelligence_config
+        per_liter = intelligence_config.default_fuel_price_per_liter
+        return round(excess_liters * per_liter, 2)

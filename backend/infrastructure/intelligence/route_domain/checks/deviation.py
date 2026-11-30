@@ -78,20 +78,15 @@ class RouteDeviationCheck(BaseCheck):
             )
 
         max_deviation = 0.0
-        
-        # Simple point-to-point shortest distance evaluation for deviation
+        from services.deviation_service import calculate_min_distance_to_polyline
+        polyline_coords = [(p["lat"], p["lon"]) for p in planned.gps_track]
+
         for actual_pt in execution.gps_track:
             act_lat = actual_pt["lat"]
             act_lon = actual_pt["lon"]
-            
-            min_dist_to_route = float('inf')
-            for plan_pt in planned.gps_track:
-                dist = haversine_distance(act_lat, act_lon, plan_pt["lat"], plan_pt["lon"])
-                if dist < min_dist_to_route:
-                    min_dist_to_route = dist
-                    
-            if min_dist_to_route > max_deviation:
-                max_deviation = min_dist_to_route
+            dist = calculate_min_distance_to_polyline(act_lat, act_lon, polyline_coords)
+            if dist > max_deviation:
+                max_deviation = dist
                 
         if max_deviation > self.config.maximum_route_deviation_meters:
             return CheckResult(

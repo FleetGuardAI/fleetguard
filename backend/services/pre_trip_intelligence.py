@@ -161,13 +161,24 @@ class PreTripIntelligenceService:
                 assumptions.append(assumption)
                 data_sources.add(assumption.source)
             else:
-                # No vehicle selected yet, use system default fleet average
-                mileage = intelligence_config.default_fuel_efficiency_kmpl
-                assumptions.append(Assumption(
-                    metric="Fuel Efficiency", value=mileage, unit="km/L",
-                    source="system_default", confidence="LOW"
-                ))
-                data_sources.add("system_default")
+                # No specific vehicle selected yet; check if required vehicle class was specified
+                from services.routing.cost_service import DEFAULT_MILEAGE_BY_CLASS
+                req_class = request.required_vehicle_class.upper() if request.required_vehicle_class else None
+                if req_class and req_class in DEFAULT_MILEAGE_BY_CLASS:
+                    mileage = DEFAULT_MILEAGE_BY_CLASS[req_class]
+                    assumptions.append(Assumption(
+                        metric="Fuel Efficiency", value=mileage, unit="km/L",
+                        source=f"benchmark_{req_class.lower()}", confidence="MEDIUM"
+                    ))
+                    data_sources.add("vehicle_class_benchmark")
+                else:
+                    # System default fleet average
+                    mileage = intelligence_config.default_fuel_efficiency_kmpl
+                    assumptions.append(Assumption(
+                        metric="Fuel Efficiency", value=mileage, unit="km/L",
+                        source="system_default", confidence="LOW"
+                    ))
+                    data_sources.add("system_default")
                 
             expected_fuel_liters = distance_km / mileage if mileage > 0 else 0.0
             expected_fuel_cost = expected_fuel_liters * intelligence_config.default_fuel_price_per_liter
@@ -239,6 +250,16 @@ class PreTripIntelligenceService:
                      reasons.append(RecommendationReason(factor_type="negative", description="Trip margin is below acceptable threshold."))
             else:
                 reasons.append(RecommendationReason(factor_type="positive", description=f"Healthy expected margin of {expected_margin_pct:.1f}%."))
+
+        # Check long-haul fatigue risk
+        if distance_km > 750 or (route_est.duration_hours and route_est.duration_hours > 14):
+            risk_factors.append(RiskFactor(
+                factor="Long-Haul Fatigue Risk",
+                severity="MEDIUM",
+                description=f"Long-haul route ({distance_km:.0f} km) requires mandatory driver rest stops or co-driver."
+            ))
+            if "Ensure driver rest schedules or relief driver are arranged for long-haul transit." not in warnings:
+                warnings.append("Ensure driver rest schedules or relief driver are arranged for long-haul transit.")
 
         # 6. Overall Confidence and Risk Level
         conf_level = ConfidenceLevel.HIGH

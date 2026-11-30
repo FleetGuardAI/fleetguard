@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from sqlalchemy import select, and_, asc
+from sqlalchemy import select, and_, or_, asc
 from sqlalchemy.ext.asyncio import AsyncSession
 from models.trip_domain import Trip
 from models.location_tracking import DriverLocation
@@ -44,12 +44,18 @@ class TripCompletionService:
             # 1. GPS Distance Calculation (freeze if already calculated)
             if trip.actual_distance is None:
                 try:
+                    id_conditions = []
+                    if trip.driver_id:
+                        id_conditions.append(DriverLocation.driver_id == trip.driver_id)
+                    id_conditions.append(DriverLocation.trip_id == str(trip.id))
+                    id_conditions.append(DriverLocation.trip_id == trip.trip_id)
+
                     stmt_loc = (
                         select(DriverLocation)
                         .where(
                             and_(
-                                DriverLocation.driver_id == trip.driver_id,
                                 DriverLocation.company_id == trip.company_id,
+                                or_(*id_conditions),
                                 DriverLocation.timestamp >= trip.actual_start_time,
                                 DriverLocation.timestamp <= trip.actual_end_time
                             )
@@ -148,8 +154,27 @@ class TripCompletionService:
                             if trip.actual_fuel_liters is None:
                                 trip.actual_fuel_liters = None
                     else:
-                        if trip.actual_fuel_liters is None:
-                            trip.actual_fuel_liters = None
+                        # Fallback: check if FuelTransactions were recorded for this vehicle during trip
+                        stmt_tx = (
+                            select(FuelTransaction)
+                            .where(
+                                and_(
+                                    FuelTransaction.vehicle_id == trip.vehicle_id,
+                                    FuelTransaction.company_id == trip.company_id,
+                                    FuelTransaction.transaction_type == FuelTransactionType.FILL,
+                                    FuelTransaction.timestamp >= trip.actual_start_time,
+                                    FuelTransaction.timestamp <= trip.actual_end_time
+                                )
+                            )
+                        )
+                        tx_result = await self.db.execute(stmt_tx)
+                        refuels = tx_result.scalars().all()
+                        total_refuel = sum(t.amount_liters for t in refuels if getattr(t, "amount_liters", None))
+                        if total_refuel > 0:
+                            trip.actual_fuel_liters = total_refuel
+                        else:
+                            if trip.actual_fuel_liters is None:
+                                trip.actual_fuel_liters = None
                 except Exception as e:
                     logger.error(f"Fuel aggregation failed for trip {trip_id}: {e}")
             else:
