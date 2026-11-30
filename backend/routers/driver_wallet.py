@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from models.driver_wallet import WalletTransaction, TransactionType, TransactionStatus
 from models.driver_domain import Driver
+from models.payment_domain import DriverAdvance, PayoutRequest, PaymentTransaction, RecipientType, PaymentMethod, AdvanceStatus
 from routers.driver_mobile import get_current_driver
 
 logger = logging.getLogger("fleetguard.wallet")
@@ -39,6 +40,8 @@ class WalletSummaryResponse(BaseModel):
     total_advances: float
     total_incentives: float
     pending_payments: float
+    active_advance_balance: float = 0.0
+    total_settled_expenses: float = 0.0
     recent_transactions: List[TransactionResponse]
 
 
@@ -61,8 +64,22 @@ async def get_driver_wallet(
     )
     txs = result.scalars().all()
 
+    # Query authoritative DriverAdvance records
+    adv_result = await db.execute(
+        select(DriverAdvance)
+        .where(DriverAdvance.driver_id == driver_id)
+        .order_by(desc(DriverAdvance.created_at))
+    )
+    advances = adv_result.scalars().all()
+
     total_salary = sum(t.amount for t in txs if t.transaction_type == TransactionType.SALARY and t.status == TransactionStatus.COMPLETED)
-    total_advances = sum(t.amount for t in txs if t.transaction_type == TransactionType.ADVANCE and t.status == TransactionStatus.APPROVED)
+    legacy_advances = sum(t.amount for t in txs if t.transaction_type == TransactionType.ADVANCE and t.status == TransactionStatus.APPROVED)
+    real_advances = sum(float(a.disbursed_amount or a.amount) for a in advances)
+    total_advances = max(legacy_advances, real_advances)
+
+    active_adv_balance = sum(float(a.remaining_balance) for a in advances if a.status in [AdvanceStatus.DISBURSED, AdvanceStatus.PARTIALLY_SETTLED])
+    total_settled_exp = sum(float(a.settled_amount) for a in advances)
+
     total_incentives = sum(t.amount for t in txs if t.transaction_type == TransactionType.INCENTIVE and t.status == TransactionStatus.COMPLETED)
     pending_payments = sum(t.amount for t in txs if t.status == TransactionStatus.PENDING)
 
@@ -81,8 +98,21 @@ async def get_driver_wallet(
         for t in txs[:20]
     ]
 
+    # Also prepend any real authoritative advances if missing from legacy
+    for a in advances[:5]:
+        if not any(r.description and a.business_id in r.description for r in recent):
+            recent.insert(0, TransactionResponse(
+                id=a.id + 100000,
+                driver_id=a.driver_id,
+                transaction_type="ADVANCE",
+                amount=float(a.amount),
+                status=str(a.status.value),
+                description=f"Advance #{a.business_id}: {a.purpose.value}",
+                created_at=a.created_at,
+            ))
+
     # Empty state logic uses actual calculated zeros
-    if not txs:
+    if not txs and not advances:
         balance = 0.0
 
     return WalletSummaryResponse(
@@ -91,7 +121,9 @@ async def get_driver_wallet(
         total_advances=total_advances,
         total_incentives=total_incentives,
         pending_payments=pending_payments,
-        recent_transactions=recent,
+        active_advance_balance=active_adv_balance,
+        total_settled_expenses=total_settled_exp,
+        recent_transactions=recent[:20],
     )
 
 
@@ -101,10 +133,11 @@ async def request_advance(
     driver: Driver = Depends(get_current_driver),
     db: AsyncSession = Depends(get_db),
 ):
-    """Submit salary advance request."""
-    # FG-SEC-050: Strict validation against zero or negative financial advances
+    """Submit salary advance request into both driver wallet and fleet approval queue."""
     if payload.amount <= 0:
         raise HTTPException(status_code=400, detail="Advance request amount must be greater than zero.")
+    
+    # 1. Driver local wallet transaction
     tx = WalletTransaction(
         driver_id=driver.id,
         company_id=driver.company_id,
@@ -113,12 +146,30 @@ async def request_advance(
         status=TransactionStatus.PENDING,
         description=payload.reason or "Salary advance request",
     )
-
     db.add(tx)
+
+    # 2. Centralized Fleet Approval Queue Payout Request
+    if driver.company_id:
+        payout_req = PayoutRequest(
+            company_id=driver.company_id,
+            request_type="DRIVER_ADVANCE",
+            recipient_type=RecipientType.DRIVER,
+            recipient_name=driver.name or f"Driver #{driver.id}",
+            recipient_id=driver.id,
+            driver_id=driver.id,
+            amount=payload.amount,
+            proposed_payment_method=PaymentMethod.CASH,
+            priority="NORMAL",
+            status="PENDING",
+            requested_by=driver.name or f"Driver #{driver.id}",
+            reviewer_remarks=payload.reason or "Requested via Driver App"
+        )
+        db.add(payout_req)
+
     await db.commit()
     await db.refresh(tx)
 
-    logger.info(f"Driver #{driver.id} requested advance of ₹{payload.amount}")
+    logger.info(f"Driver #{driver.id} requested advance of ₹{payload.amount} (synced to fleet approvals)")
 
     return TransactionResponse(
         id=tx.id,

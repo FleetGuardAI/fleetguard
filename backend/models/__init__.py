@@ -62,6 +62,15 @@ from models.emergency import EmergencyAlert
 from models.driver_wallet import WalletTransaction
 from models.trip_start_selfie import TripStartSelfie
 
+# --- Payments, Settlements, Vendors & Financial Domain ---
+from models.payment_domain import (
+    Vendor, VendorCategory, VendorKycStatus,
+    PaymentTransaction, PaymentTransactionType, RecipientType, PaymentMethod,
+    PaymentLifecycleStatus, ReconciliationStatus, ProofVerificationStatus,
+    PayoutRequest, DriverAdvance, AdvancePurpose, AdvanceStatus,
+    PaymentProofDocument, ReconciliationRecord, FinancialLedgerEntry
+)
+
 # --- Owner App ---
 from models.notification import Notification, NotificationCategory
 

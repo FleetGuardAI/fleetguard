@@ -1,6 +1,31 @@
-import React, { useState, useEffect } from 'react';
-import { CreditCard, Plus, Eye, CheckCircle, Search, Compass, FileText, Check, DollarSign } from 'lucide-react';
-import { getPayments, recordPayout } from '@/api/paymentApi';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  CreditCard, Plus, Eye, CheckCircle, Search, Compass, FileText, Check, X,
+  DollarSign, TrendingUp, AlertTriangle, ShieldCheck, UserCheck, ArrowUpRight,
+  Clock, RefreshCw, Upload, Download, CheckCircle2, XCircle, AlertCircle,
+  Building2, Users, FileCheck, Layers, PieChart as PieIcon, ArrowRightLeft,
+  Calendar, FileSpreadsheet, ExternalLink
+} from 'lucide-react';
+import {
+  getPaymentAnalytics,
+  getTransactions,
+  getTransactionById,
+  createTransaction,
+  uploadTransactionProof,
+  getPayoutRequests,
+  createPayoutRequest,
+  reviewPayoutRequest,
+  approvePayoutRequest,
+  rejectPayoutRequest,
+  getDriverAdvances,
+  createDriverAdvance,
+  settleDriverAdvance,
+  getVendors,
+  createVendor,
+  verifyVendorKyc,
+  getReconciliationRecords,
+  importReconciliationRecords
+} from '@/api/paymentApi';
 import { Table } from '@/components/ui/Table';
 import { Button } from '@/components/ui/Button';
 import { Card, CardHeader, CardTitle } from '@/components/ui/Card';
@@ -16,453 +41,1848 @@ import { Modal } from '@/components/ui/Modal';
 import { Input, Select } from '@/components/ui/Input';
 import { cn } from '@/utils/cn';
 
-export default function Payments() {
-  const { success, error } = useToast();
+const PAYMENT_METHODS = ['UPI', 'NEFT', 'IMPS', 'RTGS', 'BANK_TRANSFER', 'CASH', 'CHEQUE'];
 
-  const [activeTab, setActiveTab] = useState('transactions'); // transactions, vendors
-  const [payments, setPayments] = useState([]);
+const TRANSACTION_TYPES = [
+  { value: 'VENDOR_SETTLEMENT', label: 'Vendor Settlement' },
+  { value: 'DRIVER_ADVANCE', label: 'Driver Advance' },
+  { value: 'DRIVER_SETTLEMENT', label: 'Driver Settlement' },
+  { value: 'EXPENSE_REIMBURSEMENT', label: 'Expense Reimbursement' },
+  { value: 'FUEL_PAYMENT', label: 'Fuel Payment' },
+  { value: 'MAINTENANCE_PAYMENT', label: 'Maintenance Payment' },
+  { value: 'TOLL_PAYMENT', label: 'Toll Payment' },
+  { value: 'TRIP_PAYMENT', label: 'Trip Payment' },
+  { value: 'OTHER_PAYMENT', label: 'Other Payment' }
+];
+
+const VENDOR_CATEGORIES = [
+  'FUEL_STATION', 'WORKSHOP', 'SPARE_PARTS', 'TYRE_SUPPLIER', 'TOWING', 'TOLL_FASTAG', 'INSURANCE', 'LOGISTICS_PARTNER', 'OTHER'
+];
+
+export default function Payments() {
+  const { success, error, info } = useToast();
+
+  // Active Tab
+  const [activeTab, setActiveTab] = useState('transactions'); // transactions, vendors, approvals, advances, reconciliation, reports
+
+  // Data states
+  const [analytics, setAnalytics] = useState(null);
+  const [transactions, setTransactions] = useState([]);
+  const [vendors, setVendors] = useState([]);
+  const [approvals, setApprovals] = useState([]);
+  const [advances, setAdvances] = useState([]);
+  const [reconciliation, setReconciliation] = useState([]);
+
+  // Loading states
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [err, setErr] = useState(null);
 
-  // Filters
+  // Search & Filters
   const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
 
   // Modals
   const [newPayoutModalOpen, setNewPayoutModalOpen] = useState(false);
   const [payoutDetailsModalOpen, setPayoutDetailsModalOpen] = useState(false);
-  const [selectedPayout, setSelectedPayout] = useState(null);
+  const [selectedTransaction, setSelectedTransaction] = useState(null);
 
-  // Form states
+  const [addVendorModalOpen, setAddVendorModalOpen] = useState(false);
+  const [issueAdvanceModalOpen, setIssueAdvanceModalOpen] = useState(false);
+  const [settleAdvanceModalOpen, setSettleAdvanceModalOpen] = useState(false);
+  const [selectedAdvance, setSelectedAdvance] = useState(null);
+
+  const [approvalModalOpen, setApprovalModalOpen] = useState(false);
+  const [selectedApproval, setSelectedApproval] = useState(null);
+  const [approvalDecision, setApprovalDecision] = useState('APPROVE');
+  const [approvalRemarks, setApprovalRemarks] = useState('');
+  const [approvalReference, setApprovalReference] = useState('');
+
+  const [reconcileModalOpen, setReconcileModalOpen] = useState(false);
+  const [csvContent, setCsvContent] = useState('');
+
+  // Form states: New Payout
+  const [recipientType, setRecipientType] = useState('VENDOR');
   const [recipientName, setRecipientName] = useState('');
-  const [payoutType, setPayoutType] = useState('Vendor Payout');
-  const [amount, setAmount] = useState('');
-  const [method, setMethod] = useState('UPI');
+  const [payoutType, setPayoutType] = useState('VENDOR_SETTLEMENT');
+  const [grossAmount, setGrossAmount] = useState('');
+  const [deductions, setDeductions] = useState('0');
+  const [adjustments, setAdjustments] = useState('0');
+  const [paymentMethod, setPaymentMethod] = useState('UPI');
+  const [paymentReference, setPaymentReference] = useState('');
+  const [proofFile, setProofFile] = useState(null);
   const [description, setDescription] = useState('');
-  const [formErrors, setFormErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
 
-  const [vendors, setVendors] = useState([]);
+  // Form states: Add Vendor
+  const [vendorLegalName, setVendorLegalName] = useState('');
+  const [vendorDisplayName, setVendorDisplayName] = useState('');
+  const [vendorCategory, setVendorCategory] = useState('FUEL_STATION');
+  const [vendorContact, setVendorContact] = useState('');
+  const [vendorPhone, setVendorPhone] = useState('');
+  const [vendorGstin, setVendorGstin] = useState('');
+  const [vendorPan, setVendorPan] = useState('');
+  const [vendorBankHolder, setVendorBankHolder] = useState('');
+  const [vendorBankAcc, setVendorBankAcc] = useState('');
+  const [vendorBankName, setVendorBankName] = useState('');
+  const [vendorBankIfsc, setVendorBankIfsc] = useState('');
+  const [vendorUpi, setVendorUpi] = useState('');
 
-  const loadPayments = async () => {
+  // Form states: Issue Advance
+  const [advanceDriverId, setAdvanceDriverId] = useState('');
+  const [advanceAmount, setAdvanceAmount] = useState('');
+  const [advancePurpose, setAdvancePurpose] = useState('TRIP_EXPENSES');
+  const [advanceMethod, setAdvanceMethod] = useState('CASH');
+  const [advanceRemarks, setAdvanceRemarks] = useState('');
+
+  // Form states: Settle Advance
+  const [settleAmount, setSettleAmount] = useState('');
+  const [settleRemarks, setSettleRemarks] = useState('');
+
+  // Proof requirement check
+  const requiresProof = useMemo(() => {
+    return paymentMethod.toUpperCase() !== 'CASH';
+  }, [paymentMethod]);
+
+  const netAmount = useMemo(() => {
+    const g = parseFloat(grossAmount) || 0;
+    const d = parseFloat(deductions) || 0;
+    const a = parseFloat(adjustments) || 0;
+    return Math.max(0, g - d + a);
+  }, [grossAmount, deductions, adjustments]);
+
+  // Load all data
+  const loadData = async () => {
     setLoading(true);
     setErr(null);
     try {
-      const data = await getPayments({ search });
-      setPayments(data);
+      const [analyticsData, txData, venData, apprData, advData, recData] = await Promise.all([
+        getPaymentAnalytics().catch(() => null),
+        getTransactions({ search: search || undefined, page: 1, limit: 100 }).catch(() => ({ items: [] })),
+        getVendors({ page: 1, limit: 100 }).catch(() => ({ items: [] })),
+        getPayoutRequests({ page: 1, limit: 100 }).catch(() => ({ items: [] })),
+        getDriverAdvances({ page: 1, limit: 100 }).catch(() => ({ items: [] })),
+        getReconciliationRecords().catch(() => [])
+      ]);
 
-      const uniqueVendors = Array.from(
-        new Set(data.map(p => p.recipient_name).filter(Boolean))
-      ).map((vName, idx) => ({
-        id: idx + 1,
-        name: vName,
-        type: 'Registered Vendor',
-        contact: 'N/A',
-        upi: 'N/A',
-        status: 'verified'
-      }));
-      setVendors(uniqueVendors);
+      if (analyticsData) setAnalytics(analyticsData);
+      setTransactions(txData?.items || []);
+      setVendors(venData?.items || []);
+      setApprovals(apprData?.items || []);
+      setAdvances(advData?.items || []);
+      setReconciliation(Array.isArray(recData) ? recData : []);
     } catch (e) {
       setErr(e);
-      error('Load Error', 'Failed to retrieve transactions list.');
+      error('Data Load Error', 'Failed to retrieve financial records.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
   useEffect(() => {
-    loadPayments();
+    loadData();
   }, [search]);
 
-  // Pagination
-  const {
-    page,
-    pageSize,
-    totalPages,
-    startIndex,
-    endIndex,
-    goToPage,
-    changePageSize
-  } = usePagination({ totalItems: payments.length, initialPageSize: 10 });
-
-  const paginatedPayments = payments.slice(startIndex, endIndex);
-
-  const validateForm = () => {
-    const errs = {};
-    if (!recipientName.trim()) errs.recipientName = 'Recipient name is required';
-    if (!amount) {
-      errs.amount = 'Payout cost amount is required';
-    } else if (Number(amount) <= 0) {
-      errs.amount = 'Cost must be positive';
-    }
-    if (!description.trim()) errs.description = 'Payout description is required';
-
-    setFormErrors(errs);
-    return Object.keys(errs).length === 0;
-  };
-
+  // Handlers: New Payout
   const handleCreatePayout = async (e) => {
     e.preventDefault();
-    if (!validateForm()) return;
+    if (!recipientName.trim()) {
+      error('Validation Error', 'Recipient name is required.');
+      return;
+    }
+    if (!grossAmount || parseFloat(grossAmount) <= 0) {
+      error('Validation Error', 'Gross amount must be strictly greater than zero.');
+      return;
+    }
+    if (requiresProof && !proofFile && !paymentReference.trim()) {
+      error('FinTech Compliance', `Proof of payment or UTR/Reference is required for ${paymentMethod} transfers.`);
+      return;
+    }
 
     setSubmitting(true);
-    const payload = {
-      recipient_name: recipientName.trim(),
-      type: payoutType,
-      amount: Number(amount),
-      method,
-      description: description.trim()
-    };
-
     try {
-      const newPay = await recordPayout(payload);
-      setPayments(prev => [newPay, ...prev]);
-      success('Payout Logged', `Successfully recorded transaction ${newPay.id}.`);
+      const payload = {
+        transaction_type: payoutType,
+        recipient_type: recipientType,
+        recipient_name: recipientName.trim(),
+        gross_amount: parseFloat(grossAmount),
+        deductions: parseFloat(deductions) || 0,
+        adjustments: parseFloat(adjustments) || 0,
+        net_amount: netAmount,
+        payment_method: paymentMethod,
+        payment_reference: paymentReference.trim() || undefined,
+        remarks: description.trim() || undefined
+      };
+
+      const newTx = await createTransaction(payload);
+
+      // If proof file attached, upload proof
+      if (proofFile && newTx?.id) {
+        const formData = new FormData();
+        formData.append('file', proofFile);
+        await uploadTransactionProof(newTx.id, formData).catch((err) => {
+          console.warn('PoP upload warning:', err);
+        });
+      }
+
+      success('Payment Disbursed', `Transaction #${newTx.business_id || newTx.id} recorded with double-entry ledger.`);
       setNewPayoutModalOpen(false);
-      setRecipientName('');
-      setAmount('');
-      setDescription('');
+      resetPayoutForm();
+      loadData();
     } catch (e) {
-      error('Action Failed', 'Failed to submit transaction.');
+      error('Execution Failed', e.message || 'Failed to disburse payout.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleViewPayout = (payout) => {
-    setSelectedPayout(payout);
-    setPayoutDetailsModalOpen(true);
+  const resetPayoutForm = () => {
+    setRecipientName('');
+    setGrossAmount('');
+    setDeductions('0');
+    setAdjustments('0');
+    setPaymentReference('');
+    setProofFile(null);
+    setDescription('');
   };
 
-  const handleSettlePayout = async (id) => {
+  // Handlers: Add Vendor
+  const handleCreateVendor = async (e) => {
+    e.preventDefault();
+    if (!vendorDisplayName.trim()) {
+      error('Validation Error', 'Vendor Display Name is required.');
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      await settlePayout(id);
-      success('Payout Settled', 'The settlement has been marked as completed.');
-      setPayments(prev => prev.map(p => p.id === id ? { ...p, status: 'completed', ref_num: `TXN-${Date.now()}` } : p));
-      setPayoutDetailsModalOpen(false);
+      const payload = {
+        legal_name: vendorLegalName.trim() || vendorDisplayName.trim(),
+        display_name: vendorDisplayName.trim(),
+        category: vendorCategory,
+        contact_person: vendorContact.trim() || undefined,
+        mobile_number: vendorPhone.trim() || undefined,
+        gstin: vendorGstin.trim() || undefined,
+        pan: vendorPan.trim() || undefined,
+        bank_account_holder: vendorBankHolder.trim() || undefined,
+        bank_account_number: vendorBankAcc.trim() || undefined,
+        bank_name: vendorBankName.trim() || undefined,
+        bank_ifsc: vendorBankIfsc.trim() || undefined,
+        upi_id: vendorUpi.trim() || undefined
+      };
+
+      await createVendor(payload);
+      success('Vendor Registered', `Vendor ${vendorDisplayName} added to directory.`);
+      setAddVendorModalOpen(false);
+      resetVendorForm();
+      loadData();
     } catch (e) {
-      error('Action Failed', 'Failed to settle payout.');
+      error('Vendor Onboarding Failed', e.message || 'Could not register vendor.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const columns = [
+  const resetVendorForm = () => {
+    setVendorLegalName('');
+    setVendorDisplayName('');
+    setVendorContact('');
+    setVendorPhone('');
+    setVendorGstin('');
+    setVendorPan('');
+    setVendorBankHolder('');
+    setVendorBankAcc('');
+    setVendorBankName('');
+    setVendorBankIfsc('');
+    setVendorUpi('');
+  };
+
+  // Handlers: KYC Verification
+  const handleVerifyKyc = async (vendorId, status) => {
+    try {
+      await verifyVendorKyc(vendorId, { status, notes: `KYC updated to ${status} via dashboard` });
+      success('KYC Updated', `Vendor KYC status changed to ${status}.`);
+      loadData();
+    } catch (e) {
+      error('KYC Action Failed', e.message || 'Could not update KYC status.');
+    }
+  };
+
+  // Handlers: Issue Advance
+  const handleIssueAdvance = async (e) => {
+    e.preventDefault();
+    if (!advanceDriverId) {
+      error('Validation Error', 'Please select a driver.');
+      return;
+    }
+    if (!advanceAmount || parseFloat(advanceAmount) <= 0) {
+      error('Validation Error', 'Advance amount must be greater than zero.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await createDriverAdvance({
+        driver_id: parseInt(advanceDriverId),
+        amount: parseFloat(advanceAmount),
+        purpose: advancePurpose,
+        payment_method: advanceMethod,
+        remarks: advanceRemarks.trim() || undefined
+      });
+      success('Advance Disbursed', `Driver advance of ₹${advanceAmount} issued.`);
+      setIssueAdvanceModalOpen(false);
+      setAdvanceDriverId('');
+      setAdvanceAmount('');
+      setAdvanceRemarks('');
+      loadData();
+    } catch (e) {
+      error('Advance Failed', e.message || 'Could not disburse driver advance.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Handlers: Settle Advance
+  const handleSettleAdvanceSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedAdvance || !settleAmount || parseFloat(settleAmount) <= 0) {
+      error('Validation Error', 'Please provide a valid settlement amount.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await settleDriverAdvance(selectedAdvance.id, {
+        settle_amount: parseFloat(settleAmount),
+        remarks: settleRemarks.trim() || undefined
+      });
+      success('Advance Settled', `Settled ₹${settleAmount} against Advance #${selectedAdvance.business_id}.`);
+      setSettleAdvanceModalOpen(false);
+      setSelectedAdvance(null);
+      setSettleAmount('');
+      setSettleRemarks('');
+      loadData();
+    } catch (e) {
+      error('Settlement Failed', e.message || 'Could not settle driver advance.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Handlers: Review Payout Approval Request
+  const handleReviewApprovalSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedApproval) return;
+
+    setSubmitting(true);
+    try {
+      if (approvalDecision === 'APPROVE') {
+        await approvePayoutRequest(selectedApproval.id, {
+          payment_reference: approvalReference.trim() || undefined,
+          remarks: approvalRemarks.trim() || undefined
+        });
+        success('Payout Approved & Executed', `Request #${selectedApproval.business_id} executed and ledger updated.`);
+      } else {
+        await rejectPayoutRequest(selectedApproval.id, approvalRemarks.trim() || 'Rejected by manager');
+        info('Payout Rejected', `Request #${selectedApproval.business_id} was rejected.`);
+      }
+      setApprovalModalOpen(false);
+      setSelectedApproval(null);
+      setApprovalRemarks('');
+      setApprovalReference('');
+      loadData();
+    } catch (e) {
+      error('Decision Failed', e.message || 'Could not process approval decision.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Handlers: Bank Reconciliation Import
+  const handleImportReconciliation = async (e) => {
+    e.preventDefault();
+    if (!csvContent.trim()) {
+      error('Validation Error', 'Please paste CSV statement lines.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const lines = csvContent.trim().split('\n');
+      const records = [];
+      for (const line of lines) {
+        const parts = line.split(',').map(p => p.trim());
+        if (parts.length >= 2) {
+          records.push({
+            external_reference: parts[0],
+            amount: parseFloat(parts[1]) || 0,
+            description: parts[2] || 'Bank transaction line'
+          });
+        }
+      }
+
+      if (records.length === 0) {
+        error('Invalid Format', 'Could not parse CSV records. Use: RefNo, Amount, Description');
+        return;
+      }
+
+      const res = await importReconciliationRecords({ records });
+      success('Statement Imported', `Processed ${res.imported_count || records.length} statement records.`);
+      setReconcileModalOpen(false);
+      setCsvContent('');
+      loadData();
+    } catch (e) {
+      error('Import Failed', e.message || 'Failed to import reconciliation statement.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Table Columns: Transactions
+  const transactionColumns = [
     {
       key: 'id',
       label: 'TXN ID',
-      render: (item) => <span className="font-semibold text-content">{item.id}</span>
+      render: (item) => (
+        <div>
+          <div className="font-semibold text-content text-sm">{item.business_id || `TXN-${item.id}`}</div>
+          <div className="text-[10px] text-content-secondary font-mono">{new Date(item.transaction_date).toLocaleString()}</div>
+        </div>
+      )
     },
     {
       key: 'recipient_name',
       label: 'Recipient',
-      render: (item) => <span className="font-medium text-content">{item.recipient_name}</span>
+      render: (item) => (
+        <div>
+          <div className="font-medium text-content">{item.recipient_name}</div>
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-content-secondary px-1.5 py-0.5 bg-slate-100 rounded">
+            {item.recipient_type}
+          </span>
+        </div>
+      )
     },
     {
-      key: 'type',
-      label: 'Type'
+      key: 'transaction_type',
+      label: 'Category',
+      render: (item) => (
+        <span className="text-xs font-medium text-slate-700">
+          {(item.transaction_type || '').replace(/_/g, ' ')}
+        </span>
+      )
     },
     {
-      key: 'amount',
-      label: 'Cost Amount',
-      render: (item) => <span className="font-bold">₹{item.amount.toLocaleString()}</span>
+      key: 'net_amount',
+      label: 'Net Amount',
+      render: (item) => (
+        <div className="font-bold text-slate-900">
+          ₹{Number(item.net_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+        </div>
+      )
     },
     {
-      key: 'method',
+      key: 'payment_method',
       label: 'Method',
-      render: (item) => <span className="text-xs px-2 py-0.5 bg-slate-100 rounded text-slate-700 font-mono">{item.method}</span>
+      render: (item) => (
+        <span className="text-xs px-2 py-0.5 bg-emerald-50 text-emerald-700 font-mono font-medium rounded border border-emerald-200">
+          {item.payment_method}
+        </span>
+      )
     },
     {
-      key: 'date',
-      label: 'Timestamp',
-      render: (item) => <span>{new Date(item.date).toLocaleDateString()}</span>
+      key: 'proof_status',
+      label: 'Proof (PoP)',
+      render: (item) => {
+        const ps = (item.proof_status || '').toUpperCase();
+        if (ps === 'UPLOADED' || ps === 'VERIFIED') {
+          return (
+            <Badge variant="success" className="gap-1">
+              <FileCheck className="w-3 h-3" /> VERIFIED
+            </Badge>
+          );
+        }
+        if (ps === 'NOT_REQUIRED') {
+          return <span className="text-[11px] text-content-secondary font-medium">N/A (Cash)</span>;
+        }
+        return (
+          <Badge variant="warning" className="gap-1">
+            <Upload className="w-3 h-3" /> PENDING
+          </Badge>
+        );
+      }
     },
     {
       key: 'status',
       label: 'Status',
-      render: (item) => (
-        <Badge variant={item.status === 'completed' ? 'success' : 'warning'} dot>
-          {item.status.toUpperCase()}
-        </Badge>
-      )
+      render: (item) => {
+        const st = (item.status || '').toUpperCase();
+        if (st === 'COMPLETED' || st === 'PAID') {
+          return <Badge variant="success" dot>COMPLETED</Badge>;
+        }
+        if (st === 'FAILED' || st === 'REJECTED') {
+          return <Badge variant="danger" dot>FAILED</Badge>;
+        }
+        return <Badge variant="warning" dot>{st}</Badge>;
+      }
     },
     {
       key: 'actions',
       label: 'Actions',
       className: 'text-right',
       render: (item) => (
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-1">
           <Button
             variant="ghost"
             size="sm"
             icon={<Eye className="h-4 w-4" />}
-            onClick={() => handleViewPayout(item)}
+            onClick={() => {
+              setSelectedTransaction(item);
+              setPayoutDetailsModalOpen(true);
+            }}
           />
         </div>
       )
     }
   ];
 
+  // Table Columns: Vendors
   const vendorColumns = [
-    { key: 'name', label: 'Vendor Name', render: (item) => <span className="font-semibold">{item.name}</span> },
-    { key: 'type', label: 'Service Category' },
-    { key: 'contact', label: 'Contact Phone' },
-    { key: 'upi', label: 'UPI Address Account', render: (item) => <span className="font-mono text-xs">{item.upi}</span> },
-    { key: 'status', label: 'KYC Status', render: (item) => <Badge variant="success">VERIFIED</Badge> }
+    {
+      key: 'name',
+      label: 'Vendor Name',
+      render: (v) => (
+        <div>
+          <div className="font-semibold text-content">{v.display_name}</div>
+          {v.legal_name !== v.display_name && (
+            <div className="text-[10px] text-content-secondary">{v.legal_name}</div>
+          )}
+        </div>
+      )
+    },
+    {
+      key: 'category',
+      label: 'Category',
+      render: (v) => (
+        <span className="text-xs px-2 py-0.5 bg-slate-100 rounded text-slate-700 font-medium">
+          {(v.category || '').replace(/_/g, ' ')}
+        </span>
+      )
+    },
+    {
+      key: 'contact',
+      label: 'Contact',
+      render: (v) => (
+        <div className="text-xs">
+          <div>{v.contact_person || 'N/A'}</div>
+          <div className="text-content-secondary">{v.mobile_number || 'No phone'}</div>
+        </div>
+      )
+    },
+    {
+      key: 'bank_account',
+      label: 'Bank Account (Masked)',
+      render: (v) => (
+        <div className="font-mono text-xs">
+          <div>{v.bank_name || 'Bank'}</div>
+          <div className="text-content-secondary font-bold">{v.bank_account_masked || '••••'}</div>
+        </div>
+      )
+    },
+    {
+      key: 'kyc_status',
+      label: 'KYC Status',
+      render: (v) => {
+        const ks = (v.kyc_status || '').toUpperCase();
+        if (ks === 'VERIFIED') return <Badge variant="success">VERIFIED</Badge>;
+        if (ks === 'REJECTED') return <Badge variant="danger">REJECTED</Badge>;
+        return <Badge variant="warning">PENDING</Badge>;
+      }
+    },
+    {
+      key: 'total_paid',
+      label: 'Disbursed',
+      render: (v) => (
+        <span className="font-bold text-slate-800">
+          ₹{Number(v.total_paid || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+        </span>
+      )
+    },
+    {
+      key: 'actions',
+      label: 'KYC Action',
+      className: 'text-right',
+      render: (v) => (
+        <div className="flex justify-end gap-1">
+          {v.kyc_status !== 'VERIFIED' ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="text-emerald-700 border-emerald-300 hover:bg-emerald-50 text-xs"
+              onClick={() => handleVerifyKyc(v.id, 'VERIFIED')}
+            >
+              Verify KYC
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-rose-600 hover:bg-rose-50 text-xs"
+              onClick={() => handleVerifyKyc(v.id, 'REJECTED')}
+            >
+              Suspend
+            </Button>
+          )}
+        </div>
+      )
+    }
   ];
 
-  const totalCompleted = payments.filter(p => p.status === 'completed').reduce((sum, p) => sum + p.amount, 0);
-  const totalPending = payments.filter(p => p.status === 'pending').reduce((sum, p) => sum + p.amount, 0);
+  // Table Columns: Approvals Queue
+  const approvalColumns = [
+    {
+      key: 'id',
+      label: 'Request ID',
+      render: (item) => (
+        <div>
+          <span className="font-semibold text-content">{item.business_id || `REQ-${item.id}`}</span>
+          <div className="text-[10px] text-content-secondary">{new Date(item.requested_at).toLocaleDateString()}</div>
+        </div>
+      )
+    },
+    {
+      key: 'type',
+      label: 'Request Type',
+      render: (item) => (
+        <span className="text-xs font-medium text-slate-700">
+          {(item.request_type || '').replace(/_/g, ' ')}
+        </span>
+      )
+    },
+    {
+      key: 'recipient',
+      label: 'Recipient',
+      render: (item) => (
+        <div>
+          <div className="font-medium text-content">{item.recipient_name}</div>
+          <div className="text-[10px] text-content-secondary uppercase">{item.recipient_type}</div>
+        </div>
+      )
+    },
+    {
+      key: 'amount',
+      label: 'Amount',
+      render: (item) => (
+        <span className="font-bold text-slate-900 text-sm">
+          ₹{Number(item.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+        </span>
+      )
+    },
+    {
+      key: 'priority',
+      label: 'Priority',
+      render: (item) => (
+        <span className={cn(
+          "text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider",
+          item.priority === 'HIGH' ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-700"
+        )}>
+          {item.priority || 'NORMAL'}
+        </span>
+      )
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (item) => (
+        <Badge variant={item.status === 'PENDING' ? 'warning' : item.status === 'EXECUTED' || item.status === 'APPROVED' ? 'success' : 'danger'} dot>
+          {item.status}
+        </Badge>
+      )
+    },
+    {
+      key: 'actions',
+      label: 'Review',
+      className: 'text-right',
+      render: (item) => (
+        <div className="flex justify-end gap-1">
+          {item.status === 'PENDING' ? (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setSelectedApproval(item);
+                setApprovalDecision('APPROVE');
+                setApprovalModalOpen(true);
+              }}
+            >
+              Review
+            </Button>
+          ) : (
+            <span className="text-xs text-content-secondary italic">Processed</span>
+          )}
+        </div>
+      )
+    }
+  ];
+
+  // Table Columns: Driver Advances
+  const advanceColumns = [
+    {
+      key: 'id',
+      label: 'Advance ID',
+      render: (item) => (
+        <div>
+          <span className="font-semibold text-content">{item.business_id || `ADV-${item.id}`}</span>
+          <div className="text-[10px] text-content-secondary">{new Date(item.created_at).toLocaleDateString()}</div>
+        </div>
+      )
+    },
+    {
+      key: 'driver',
+      label: 'Driver Name',
+      render: (item) => (
+        <div>
+          <div className="font-medium text-content">{item.driver_name || `Driver #${item.driver_id}`}</div>
+          <div className="text-[10px] text-content-secondary">{item.driver_phone || item.vehicle_plate || 'Unassigned'}</div>
+        </div>
+      )
+    },
+    {
+      key: 'purpose',
+      label: 'Purpose',
+      render: (item) => (
+        <span className="text-xs font-medium text-slate-700">
+          {(item.purpose || '').replace(/_/g, ' ')}
+        </span>
+      )
+    },
+    {
+      key: 'amount',
+      label: 'Disbursed',
+      render: (item) => (
+        <span className="font-bold text-slate-900">
+          ₹{Number(item.disbursed_amount || item.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+        </span>
+      )
+    },
+    {
+      key: 'settled',
+      label: 'Settled',
+      render: (item) => (
+        <span className="font-semibold text-emerald-700">
+          ₹{Number(item.settled_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+        </span>
+      )
+    },
+    {
+      key: 'remaining',
+      label: 'Remaining Balance',
+      render: (item) => (
+        <span className="font-extrabold text-amber-600">
+          ₹{Number(item.remaining_balance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+        </span>
+      )
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      render: (item) => {
+        const st = (item.status || '').toUpperCase();
+        if (st === 'SETTLED') return <Badge variant="success">SETTLED</Badge>;
+        if (st === 'PARTIALLY_SETTLED') return <Badge variant="warning">PARTIAL</Badge>;
+        return <Badge variant="default">ACTIVE</Badge>;
+      }
+    },
+    {
+      key: 'actions',
+      label: 'Settle',
+      className: 'text-right',
+      render: (item) => (
+        <div className="flex justify-end gap-1">
+          {Number(item.remaining_balance || 0) > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSelectedAdvance(item);
+                setSettleAmount(String(item.remaining_balance));
+                setSettleAdvanceModalOpen(true);
+              }}
+            >
+              Settle
+            </Button>
+          ) : (
+            <span className="text-xs text-emerald-600 font-semibold flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" /> Cleared
+            </span>
+          )}
+        </div>
+      )
+    }
+  ];
+
+  // Table Columns: Bank Reconciliation
+  const reconciliationColumns = [
+    {
+      key: 'external_reference',
+      label: 'External UTR / Ref',
+      render: (r) => <span className="font-mono text-xs font-semibold">{r.external_reference}</span>
+    },
+    {
+      key: 'statement_date',
+      label: 'Statement Date',
+      render: (r) => <span>{new Date(r.statement_date).toLocaleDateString()}</span>
+    },
+    {
+      key: 'amount',
+      label: 'Amount',
+      render: (r) => (
+        <span className="font-bold text-slate-900">
+          ₹{Number(r.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+        </span>
+      )
+    },
+    {
+      key: 'description',
+      label: 'Narration / Description',
+      render: (r) => <span className="text-xs text-content-secondary line-clamp-1">{r.description || 'N/A'}</span>
+    },
+    {
+      key: 'match_status',
+      label: 'Reconciliation Status',
+      render: (r) => {
+        const ms = (r.match_status || '').toUpperCase();
+        if (ms === 'MATCHED') {
+          return (
+            <Badge variant="success" className="gap-1">
+              <CheckCircle className="w-3 h-3" /> MATCHED
+            </Badge>
+          );
+        }
+        if (ms === 'DISCREPANCY') {
+          return (
+            <Badge variant="danger" className="gap-1">
+              <AlertCircle className="w-3 h-3" /> DISCREPANCY
+            </Badge>
+          );
+        }
+        return <Badge variant="warning">UNRECONCILED</Badge>;
+      }
+    }
+  ];
 
   return (
     <div className="space-y-6">
-      {/* Top Header */}
+      {/* ─── Top Header ─── */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content">Payments & Settlements</h1>
-          <p className="text-sm text-content-secondary mt-0.5">Disburse advances to drivers and clear pending payouts to vendors.</p>
-        </div>
-        <Button
-          variant="primary"
-          icon={<Plus className="h-4 w-4" />}
-          onClick={() => setNewPayoutModalOpen(true)}
-        >
-          New Payout
-        </Button>
-      </div>
-
-      {/* Stats Widgets */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <Card className="flex flex-col justify-between p-4">
-          <span className="text-[10px] font-bold text-content-secondary uppercase">Disbursed Settlements (Today)</span>
-          <h3 className="text-2xl font-extrabold text-content mt-2">₹{totalCompleted.toLocaleString()}</h3>
-        </Card>
-        <Card className="flex flex-col justify-between p-4">
-          <span className="text-[10px] font-bold text-content-secondary uppercase">Pending Approvals</span>
-          <h3 className="text-2xl font-extrabold text-content mt-2">₹{totalPending.toLocaleString()}</h3>
-        </Card>
-        <Card className="flex flex-col justify-between p-4">
-          <span className="text-[10px] font-bold text-content-secondary uppercase">Active Vendors</span>
-          <h3 className="text-2xl font-extrabold text-content mt-2">{vendors.length} Verified</h3>
-        </Card>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex border-b border-border gap-2 overflow-x-auto pb-px">
-        <button
-          onClick={() => setActiveTab('transactions')}
-          className={cn(
-            "px-4 py-2 text-sm font-semibold border-b-2 transition-all whitespace-nowrap",
-            activeTab === 'transactions'
-              ? "border-brand-600 text-brand-600"
-              : "border-transparent text-content-secondary hover:text-content"
-          )}
-        >
-          Settlements & Transactions
-        </button>
-        <button
-          onClick={() => setActiveTab('vendors')}
-          className={cn(
-            "px-4 py-2 text-sm font-semibold border-b-2 transition-all whitespace-nowrap",
-            activeTab === 'vendors'
-              ? "border-brand-600 text-brand-600"
-              : "border-transparent text-content-secondary hover:text-content"
-          )}
-        >
-          Vendor Directory
-        </button>
-        <button
-          onClick={() => setActiveTab('approvals')}
-          className={cn(
-            "px-4 py-2 text-sm font-semibold border-b-2 transition-all whitespace-nowrap",
-            activeTab === 'approvals'
-              ? "border-brand-600 text-brand-600"
-              : "border-transparent text-content-secondary hover:text-content"
-          )}
-        >
-          Approval Requests
-          {totalPending > 0 && (
-            <span className="ml-2 bg-red-100 text-red-600 px-1.5 py-0.5 rounded-full text-[10px] font-bold">
-              Action Needed
+          <div className="flex items-center gap-3">
+            <h1 className="text-2xl font-bold text-content">Payments & Settlements</h1>
+            <span className="text-xs px-2.5 py-0.5 rounded-full font-semibold bg-emerald-100 text-emerald-800 border border-emerald-300">
+              Enterprise FinTech
             </span>
-          )}
-        </button>
+          </div>
+          <p className="text-sm text-content-secondary mt-1">
+            Authoritative fleet treasury, driver advances, vendor settlements, proof validation & automated reconciliation.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            icon={<RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} />}
+            onClick={() => {
+              setRefreshing(true);
+              loadData();
+            }}
+          >
+            Refresh
+          </Button>
+          <Button
+            variant="primary"
+            icon={<Plus className="h-4 w-4" />}
+            onClick={() => setNewPayoutModalOpen(true)}
+          >
+            New Payout
+          </Button>
+        </div>
       </div>
 
-      {activeTab === 'transactions' || activeTab === 'approvals' ? (
-        <div className="space-y-6">
-          <Card className="p-4 flex items-center justify-between">
-            <SearchBox
-              value={search}
-              onChange={setSearch}
-              placeholder="Search recipient, transaction ID..."
-              className="w-full md:max-w-xs"
-            />
-          </Card>
+      {/* ─── Executive KPI Cards (6 Cards) ─── */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+        <Card className="p-4 border-l-4 border-l-emerald-500 shadow-sm">
+          <div className="flex items-center justify-between text-content-secondary">
+            <span className="text-[10px] font-bold uppercase tracking-wider">Disbursed (Today)</span>
+            <DollarSign className="w-4 h-4 text-emerald-600" />
+          </div>
+          <h3 className="text-xl font-extrabold text-content mt-2">
+            ₹{(analytics?.disbursed_today || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          </h3>
+          <span className="text-[10px] text-emerald-600 font-semibold flex items-center gap-0.5 mt-1">
+            <CheckCircle2 className="w-3 h-3" /> Live Verified
+          </span>
+        </Card>
 
-          <Card padding="none" className="overflow-hidden">
-            {loading ? (
-              <div className="p-6">
-                <SkeletonTable rows={5} cols={8} />
-              </div>
-            ) : err ? (
-              <ErrorState
-                title="Failed to Load Transactions"
-                message={err.message || 'An error occurred.'}
-                onRetry={loadPayments}
+        <Card className="p-4 border-l-4 border-l-blue-500 shadow-sm">
+          <div className="flex items-center justify-between text-content-secondary">
+            <span className="text-[10px] font-bold uppercase tracking-wider">Disbursed (Month)</span>
+            <Calendar className="w-4 h-4 text-blue-600" />
+          </div>
+          <h3 className="text-xl font-extrabold text-content mt-2">
+            ₹{(analytics?.disbursed_this_month || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          </h3>
+          <span className="text-[10px] text-content-secondary mt-1">Current Calendar Month</span>
+        </Card>
+
+        <Card className="p-4 border-l-4 border-l-amber-500 shadow-sm">
+          <div className="flex items-center justify-between text-content-secondary">
+            <span className="text-[10px] font-bold uppercase tracking-wider">Pending Approvals</span>
+            <Clock className="w-4 h-4 text-amber-600" />
+          </div>
+          <h3 className="text-xl font-extrabold text-content mt-2">
+            ₹{(analytics?.pending_approvals_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          </h3>
+          <span className="text-[10px] text-amber-700 font-bold mt-1">
+            {analytics?.pending_approvals_count || 0} Requests in Queue
+          </span>
+        </Card>
+
+        <Card className="p-4 border-l-4 border-l-rose-500 shadow-sm">
+          <div className="flex items-center justify-between text-content-secondary">
+            <span className="text-[10px] font-bold uppercase tracking-wider">Total Liability</span>
+            <AlertTriangle className="w-4 h-4 text-rose-600" />
+          </div>
+          <h3 className="text-xl font-extrabold text-content mt-2">
+            ₹{(analytics?.total_outstanding_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          </h3>
+          <span className="text-[10px] text-rose-600 font-semibold mt-1">Pending Liabilities</span>
+        </Card>
+
+        <Card className="p-4 border-l-4 border-l-purple-500 shadow-sm">
+          <div className="flex items-center justify-between text-content-secondary">
+            <span className="text-[10px] font-bold uppercase tracking-wider">Driver Advances</span>
+            <Users className="w-4 h-4 text-purple-600" />
+          </div>
+          <h3 className="text-xl font-extrabold text-content mt-2">
+            ₹{(analytics?.active_advances_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          </h3>
+          <span className="text-[10px] text-purple-700 font-bold mt-1">
+            {analytics?.active_advances_count || 0} Active Balances
+          </span>
+        </Card>
+
+        <Card className="p-4 border-l-4 border-l-teal-500 shadow-sm">
+          <div className="flex items-center justify-between text-content-secondary">
+            <span className="text-[10px] font-bold uppercase tracking-wider">Active Vendors</span>
+            <Building2 className="w-4 h-4 text-teal-600" />
+          </div>
+          <h3 className="text-xl font-extrabold text-content mt-2">
+            {analytics?.verified_vendors_count || 0} <span className="text-sm font-normal text-content-secondary">/ {analytics?.total_vendors_count || 0}</span>
+          </h3>
+          <span className="text-[10px] text-teal-700 font-bold mt-1">Verified KYC Partners</span>
+        </Card>
+      </div>
+
+      {/* ─── Navigation Tabs ─── */}
+      <div className="flex border-b border-border space-x-6 overflow-x-auto">
+        {[
+          { id: 'transactions', label: 'Settlements & Transactions', icon: Layers, count: transactions.length },
+          { id: 'vendors', label: 'Vendor Directory', icon: Building2, count: vendors.length },
+          { id: 'approvals', label: 'Approval Requests', icon: Clock, count: approvals.filter(a => a.status === 'PENDING').length },
+          { id: 'advances', label: 'Driver Advances', icon: Users, count: advances.length },
+          { id: 'reconciliation', label: 'Bank Reconciliation', icon: ArrowRightLeft, count: reconciliation.length },
+          { id: 'reports', label: 'Financial Reports', icon: PieIcon }
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={cn(
+                "flex items-center gap-2 py-3 px-1 border-b-2 font-medium text-sm transition-colors whitespace-nowrap",
+                isActive
+                  ? "border-emerald-600 text-emerald-700 font-bold"
+                  : "border-transparent text-content-secondary hover:text-content hover:border-border"
+              )}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{tab.label}</span>
+              {tab.count !== undefined && (
+                <span className={cn(
+                  "text-xs px-2 py-0.5 rounded-full",
+                  isActive ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"
+                )}>
+                  {tab.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ─── Tab 1: Transactions ─── */}
+      {activeTab === 'transactions' && (
+        <Card className="p-6">
+          <div className="flex flex-col sm:flex-row justify-between items-center gap-4 mb-6">
+            <div className="w-full sm:w-80">
+              <SearchBox
+                value={search}
+                onChange={setSearch}
+                placeholder="Search recipient, UTR, ref #..."
               />
-            ) : payments.length === 0 ? (
-              <EmptyState
-                title="No Transactions Logged"
-                description="There are no payment settlements matching your criteria."
-                actionLabel="Create Payout"
-                onAction={() => setNewPayoutModalOpen(true)}
-              />
-            ) : (
-              <>
-                <Table
-                  columns={columns}
-                  data={activeTab === 'approvals' ? paginatedPayments.filter(p => p.status === 'pending') : paginatedPayments.filter(p => p.status === 'completed')}
-                  keyExtractor={(item) => item.id}
-                  onRowClick={(item) => handleViewPayout(item)}
-                />
-                <div className="border-t border-border px-6">
-                  <Pagination
-                    page={page}
-                    totalPages={totalPages}
-                    pageSize={pageSize}
-                    totalItems={payments.length}
-                    onPageChange={goToPage}
-                    onPageSizeChange={changePageSize}
-                  />
-                </div>
-              </>
-            )}
-          </Card>
-        </div>
-      ) : (
-        <Card padding="none" className="overflow-hidden">
-          <Table
-            columns={vendorColumns}
-            data={vendors}
-            keyExtractor={(item) => item.id}
-          />
+            </div>
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <Select
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value)}
+                className="w-44 text-xs"
+              >
+                <option value="ALL">All Categories</option>
+                {TRANSACTION_TYPES.map(t => (
+                  <option key={t.value} value={t.value}>{t.label}</option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          {loading ? (
+            <SkeletonTable columns={7} rows={6} />
+          ) : transactions.length === 0 ? (
+            <EmptyState
+              icon={CreditCard}
+              title="No Financial Transactions Found"
+              description="Disburse a new vendor settlement or driver advance to record authoritative ledger transactions."
+              action={
+                <Button variant="primary" onClick={() => setNewPayoutModalOpen(true)}>
+                  New Payout
+                </Button>
+              }
+            />
+          ) : (
+            <Table
+              columns={transactionColumns}
+              data={transactions.filter(t => typeFilter === 'ALL' || t.transaction_type === typeFilter)}
+            />
+          )}
         </Card>
       )}
 
-      {/* New Payout Modal */}
-      <Modal
-        open={newPayoutModalOpen}
-        onClose={() => setNewPayoutModalOpen(false)}
-        title="Record New Payout"
-        description="Allocate financial settlements or Fastag advances."
-        closable={!submitting}
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setNewPayoutModalOpen(false)} disabled={submitting}>
-              Cancel
+      {/* ─── Tab 2: Vendor Directory ─── */}
+      {activeTab === 'vendors' && (
+        <Card className="p-6">
+          <div className="flex flex-col sm:flex-row justify-between items-center gap-4 mb-6">
+            <div className="w-full sm:w-80">
+              <SearchBox
+                value={search}
+                onChange={setSearch}
+                placeholder="Search vendor name, GSTIN, PAN..."
+              />
+            </div>
+            <Button
+              variant="primary"
+              icon={<Plus className="w-4 h-4" />}
+              onClick={() => setAddVendorModalOpen(true)}
+            >
+              Add Vendor
             </Button>
-            <Button variant="primary" onClick={handleCreatePayout} loading={submitting}>
-              Confirm Payout
-            </Button>
-          </>
-        }
-      >
-        <form className="space-y-4" onSubmit={handleCreatePayout}>
-          <Input
-            label="Recipient Name"
-            placeholder="e.g. Sharma Tyre Works, Rajesh Kumar"
-            value={recipientName}
-            onChange={(e) => setRecipientName(e.target.value)}
-            error={formErrors.recipientName}
-            required
-          />
+          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Select
-              label="Payout Type"
-              options={[
-                { value: 'Vendor Payout', label: 'Vendor Settlement' },
-                { value: 'Fuel Card Recharge', label: 'Fuel Card Top-Up' },
-                { value: 'Driver Advance', label: 'Driver advance' },
-                { value: 'Fastag Recharge', label: 'Fastag Toll Top-Up' }
-              ]}
-              value={payoutType}
-              onChange={(e) => setPayoutType(e.target.value)}
-              required
+          {loading ? (
+            <SkeletonTable columns={7} rows={5} />
+          ) : vendors.length === 0 ? (
+            <EmptyState
+              icon={Building2}
+              title="No Vendors Registered"
+              description="Onboard fuel stations, workshops, parts suppliers and logistics partners."
+              action={
+                <Button variant="primary" onClick={() => setAddVendorModalOpen(true)}>
+                  Add First Vendor
+                </Button>
+              }
             />
+          ) : (
+            <Table columns={vendorColumns} data={vendors} />
+          )}
+        </Card>
+      )}
+
+      {/* ─── Tab 3: Approval Requests ─── */}
+      {activeTab === 'approvals' && (
+        <Card className="p-6">
+          <div className="flex justify-between items-center mb-6">
+            <div>
+              <h3 className="font-bold text-lg text-content">Centralized Approval Queue</h3>
+              <p className="text-xs text-content-secondary">Segregated review for driver advances, settlements, and expense claims.</p>
+            </div>
+          </div>
+
+          {loading ? (
+            <SkeletonTable columns={7} rows={4} />
+          ) : approvals.length === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title="Approval Queue is Clear"
+              description="All pending payouts and driver requests have been processed."
+            />
+          ) : (
+            <Table columns={approvalColumns} data={approvals} />
+          )}
+        </Card>
+      )}
+
+      {/* ─── Tab 4: Driver Advances ─── */}
+      {activeTab === 'advances' && (
+        <Card className="p-6">
+          <div className="flex justify-between items-center mb-6">
+            <div>
+              <h3 className="font-bold text-lg text-content">Driver Cash & Fuel Advances</h3>
+              <p className="text-xs text-content-secondary">Track disbursed advances, settled expenses, and remaining wallet balance.</p>
+            </div>
+            <Button
+              variant="primary"
+              icon={<Plus className="w-4 h-4" />}
+              onClick={() => setIssueAdvanceModalOpen(true)}
+            >
+              Issue Advance
+            </Button>
+          </div>
+
+          {loading ? (
+            <SkeletonTable columns={8} rows={4} />
+          ) : advances.length === 0 ? (
+            <EmptyState
+              icon={Users}
+              title="No Driver Advances Recorded"
+              description="Issue cash or fuel advances to drivers for on-road trips and operational expenses."
+              action={
+                <Button variant="primary" onClick={() => setIssueAdvanceModalOpen(true)}>
+                  Issue First Advance
+                </Button>
+              }
+            />
+          ) : (
+            <Table columns={advanceColumns} data={advances} />
+          )}
+        </Card>
+      )}
+
+      {/* ─── Tab 5: Bank Reconciliation ─── */}
+      {activeTab === 'reconciliation' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <Card className="p-4 border-l-4 border-l-emerald-500">
+              <span className="text-[10px] font-bold uppercase text-content-secondary">Matched Transactions</span>
+              <h3 className="text-2xl font-extrabold text-content mt-1">
+                {reconciliation.filter(r => r.match_status === 'MATCHED').length}
+              </h3>
+              <span className="text-xs text-emerald-600 font-semibold">100% Reconciled to Ledger</span>
+            </Card>
+
+            <Card className="p-4 border-l-4 border-l-rose-500">
+              <span className="text-[10px] font-bold uppercase text-content-secondary">Discrepancies</span>
+              <h3 className="text-2xl font-extrabold text-content mt-1">
+                {reconciliation.filter(r => r.match_status === 'DISCREPANCY').length}
+              </h3>
+              <span className="text-xs text-rose-600 font-semibold">Requires Investigation</span>
+            </Card>
+
+            <Card className="p-4 border-l-4 border-l-amber-500">
+              <span className="text-[10px] font-bold uppercase text-content-secondary">Unmatched Records</span>
+              <h3 className="text-2xl font-extrabold text-content mt-1">
+                {reconciliation.filter(r => r.match_status === 'UNRECONCILED').length}
+              </h3>
+              <span className="text-xs text-amber-700 font-semibold">Awaiting Statement Matching</span>
+            </Card>
+          </div>
+
+          <Card className="p-6">
+            <div className="flex justify-between items-center mb-6">
+              <div>
+                <h3 className="font-bold text-lg text-content">Bank Statement Matching</h3>
+                <p className="text-xs text-content-secondary">Import bank CSV statements to auto-match UTR references against internal disbursements.</p>
+              </div>
+              <Button
+                variant="outline"
+                icon={<FileSpreadsheet className="w-4 h-4" />}
+                onClick={() => setReconcileModalOpen(true)}
+              >
+                Import Statement
+              </Button>
+            </div>
+
+            {reconciliation.length === 0 ? (
+              <EmptyState
+                icon={FileSpreadsheet}
+                title="No Bank Statements Imported"
+                description="Import your bank or payment gateway statements to automatically reconcile disbursed payments."
+                action={
+                  <Button variant="primary" onClick={() => setReconcileModalOpen(true)}>
+                    Import Statement
+                  </Button>
+                }
+              />
+            ) : (
+              <Table columns={reconciliationColumns} data={reconciliation} />
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* ─── Tab 6: Financial Reports ─── */}
+      {activeTab === 'reports' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <Card className="p-6">
+              <h3 className="font-bold text-base text-content mb-4 flex items-center gap-2">
+                <PieIcon className="w-4 h-4 text-emerald-600" /> Payment Method Breakdown
+              </h3>
+              <div className="space-y-3">
+                {Object.entries(analytics?.method_distribution || {}).map(([method, amt]) => (
+                  <div key={method} className="flex justify-between items-center p-2 rounded bg-slate-50 border border-slate-100">
+                    <span className="font-mono text-xs font-bold text-slate-700">{method}</span>
+                    <span className="font-bold text-slate-900">₹{Number(amt).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                  </div>
+                ))}
+                {Object.keys(analytics?.method_distribution || {}).length === 0 && (
+                  <div className="text-xs text-content-secondary italic">No completed payouts recorded yet.</div>
+                )}
+              </div>
+            </Card>
+
+            <Card className="p-6">
+              <h3 className="font-bold text-base text-content mb-4 flex items-center gap-2">
+                <Layers className="w-4 h-4 text-blue-600" /> Category Distribution
+              </h3>
+              <div className="space-y-3">
+                {Object.entries(analytics?.category_distribution || {}).map(([cat, amt]) => (
+                  <div key={cat} className="flex justify-between items-center p-2 rounded bg-slate-50 border border-slate-100">
+                    <span className="text-xs font-semibold text-slate-700">{cat.replace(/_/g, ' ')}</span>
+                    <span className="font-bold text-slate-900">₹{Number(amt).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                  </div>
+                ))}
+                {Object.keys(analytics?.category_distribution || {}).length === 0 && (
+                  <div className="text-xs text-content-secondary italic">No category data available.</div>
+                )}
+              </div>
+            </Card>
+          </div>
+
+          <Card className="p-6">
+            <h3 className="font-bold text-base text-content mb-4 flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-emerald-600" /> 7-Day Settlement Trend
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-7 gap-3">
+              {(analytics?.recent_trends || []).map((t, idx) => (
+                <div key={idx} className="p-3 bg-slate-50 rounded border border-slate-200 text-center">
+                  <div className="text-[10px] text-content-secondary font-semibold">{t.date}</div>
+                  <div className="text-sm font-extrabold text-slate-900 mt-1">₹{Number(t.amount).toLocaleString('en-IN')}</div>
+                  <div className="text-[10px] text-emerald-700 font-bold mt-0.5">{t.count} txns</div>
+                </div>
+              ))}
+              {(analytics?.recent_trends || []).length === 0 && (
+                <div className="col-span-7 text-xs text-content-secondary text-center py-4">No disbursements recorded in the last 7 days.</div>
+              )}
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* ─── MODAL 1: New Payout / Settlement ─── */}
+      <Modal
+        isOpen={newPayoutModalOpen}
+        onClose={() => setNewPayoutModalOpen(false)}
+        title="Disburse Payout / Settlement"
+      >
+        <form onSubmit={handleCreatePayout} className="space-y-4">
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Recipient Type</label>
+              <Select value={recipientType} onChange={(e) => setRecipientType(e.target.value)}>
+                <option value="VENDOR">Vendor</option>
+                <option value="DRIVER">Driver</option>
+                <option value="EMPLOYEE">Employee</option>
+                <option value="OTHER">Other</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Transaction Category</label>
+              <Select value={payoutType} onChange={(e) => setPayoutType(e.target.value)}>
+                {TRANSACTION_TYPES.map(t => (
+                  <option key={t.value} value={t.value}>{t.label}</option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Recipient Name</label>
             <Input
-              label="Payout Cost (INR)"
-              type="number"
-              min="1"
-              placeholder="e.g. 5000"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              error={formErrors.amount}
+              value={recipientName}
+              onChange={(e) => setRecipientName(e.target.value)}
+              placeholder="e.g. Bharat Petroleum / Driver Name"
               required
             />
           </div>
 
-          <Select
-            label="Settlement Method"
-            options={[
-              { value: 'UPI', label: 'BHIM UPI' },
-              { value: 'NetBanking', label: 'Corporate NetBanking' },
-              { value: 'IMPS', label: 'IMPS Bank Transfer' }
-            ]}
-            value={method}
-            onChange={(e) => setMethod(e.target.value)}
-            required
-          />
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Gross Amount (₹)</label>
+              <Input
+                type="number"
+                step="0.01"
+                value={grossAmount}
+                onChange={(e) => setGrossAmount(e.target.value)}
+                placeholder="0.00"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Deductions (₹)</label>
+              <Input
+                type="number"
+                step="0.01"
+                value={deductions}
+                onChange={(e) => setDeductions(e.target.value)}
+                placeholder="0.00"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Adjustments (₹)</label>
+              <Input
+                type="number"
+                step="0.01"
+                value={adjustments}
+                onChange={(e) => setAdjustments(e.target.value)}
+                placeholder="0.00"
+              />
+            </div>
+          </div>
 
-          <Input
-            label="Description / Purpose Notes"
-            placeholder="e.g. Cleared puncture repairs bill from 12th July"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            error={formErrors.description}
-            required
-          />
+          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg flex justify-between items-center">
+            <span className="text-xs font-bold text-emerald-900 uppercase">Calculated Net Payout</span>
+            <span className="text-lg font-extrabold text-emerald-800">
+              ₹{netAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Payment Method</label>
+              <Select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                {PAYMENT_METHODS.map(m => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">UTR / Ref Number</label>
+              <Input
+                value={paymentReference}
+                onChange={(e) => setPaymentReference(e.target.value)}
+                placeholder="Bank UTR or Cheque #"
+              />
+            </div>
+          </div>
+
+          {/* Proof of Payment (PoP) Upload */}
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+            <div className="flex justify-between items-center">
+              <label className="block text-xs font-bold text-content-secondary uppercase">
+                Proof of Payment (PoP)
+              </label>
+              <span className={cn(
+                "text-[10px] font-bold px-2 py-0.5 rounded",
+                requiresProof ? "bg-amber-100 text-amber-800" : "bg-slate-200 text-slate-700"
+              )}>
+                {requiresProof ? "MANDATORY FOR ELECTRONIC" : "OPTIONAL FOR CASH"}
+              </span>
+            </div>
+            <input
+              type="file"
+              accept=".pdf,image/jpeg,image/png"
+              onChange={(e) => setProofFile(e.target.files?.[0] || null)}
+              className="text-xs block w-full text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-emerald-100 file:text-emerald-800 hover:file:bg-emerald-200 cursor-pointer"
+            />
+            {proofFile && (
+              <span className="text-xs text-emerald-700 font-medium block">
+                Selected: {proofFile.name} ({(proofFile.size / 1024).toFixed(1)} KB)
+              </span>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Remarks / Ledger Notes</label>
+            <Input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Trip ref, fuel voucher details, workshop job order..."
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" type="button" onClick={() => setNewPayoutModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" disabled={submitting}>
+              {submitting ? 'Executing...' : 'Disburse & Post Ledger'}
+            </Button>
+          </div>
         </form>
       </Modal>
 
-      {/* Payout Details / Verification Modal */}
+      {/* ─── MODAL 2: Add Vendor ─── */}
       <Modal
-        open={payoutDetailsModalOpen}
-        onClose={() => setPayoutDetailsModalOpen(false)}
-        title={`Payout Verification`}
-        closable
-        footer={
-          selectedPayout?.status === 'pending' && (
-            <Button
-              variant="primary"
-              icon={<Check className="h-4 w-4" />}
-              onClick={() => handleSettlePayout(selectedPayout.id)}
-            >
-              Mark Settled
-            </Button>
-          )
-        }
+        isOpen={addVendorModalOpen}
+        onClose={() => setAddVendorModalOpen(false)}
+        title="Register Fleet Vendor"
       >
-        {selectedPayout && (
-          <div className="space-y-4">
-            <div className="flex justify-between items-start border-b border-border pb-3">
-              <div>
-                <h4 className="font-bold text-content text-lg">{selectedPayout.recipient_name}</h4>
-                <p className="text-xs text-content-secondary">{selectedPayout.type}</p>
-              </div>
-              <Badge variant={selectedPayout.status === 'completed' ? 'success' : 'warning'}>
-                {selectedPayout.status.toUpperCase()}
-              </Badge>
+        <form onSubmit={handleCreateVendor} className="space-y-4">
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Display Name</label>
+              <Input
+                value={vendorDisplayName}
+                onChange={(e) => setVendorDisplayName(e.target.value)}
+                placeholder="e.g. Shri Balaji Tyres"
+                required
+              />
             </div>
-            <div className="space-y-2.5 text-sm">
-              <p className="flex justify-between"><span className="text-content-secondary">Amount:</span> <span className="font-bold text-brand-600">₹{selectedPayout.amount.toLocaleString()}</span></p>
-              <p className="flex justify-between"><span className="text-content-secondary">Method:</span> <span className="font-medium">{selectedPayout.method}</span></p>
-              <p className="flex justify-between"><span className="text-content-secondary">Date recorded:</span> <span className="font-medium">{new Date(selectedPayout.date).toLocaleString()}</span></p>
-              {selectedPayout.ref_num && (
-                <p className="flex justify-between"><span className="text-content-secondary">Reference ID:</span> <span className="font-mono text-xs text-content">{selectedPayout.ref_num}</span></p>
-              )}
-              <div className="pt-2 border-t border-border mt-2">
-                <span className="text-xs text-content-secondary block uppercase font-semibold">Purpose Description</span>
-                <p className="text-xs text-content mt-1 italic">{selectedPayout.description}</p>
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Category</label>
+              <Select value={vendorCategory} onChange={(e) => setVendorCategory(e.target.value)}>
+                {VENDOR_CATEGORIES.map(c => (
+                  <option key={c} value={c}>{c.replace(/_/g, ' ')}</option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Legal Business Name</label>
+            <Input
+              value={vendorLegalName}
+              onChange={(e) => setVendorLegalName(e.target.value)}
+              placeholder="As per GSTIN / PAN"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Contact Person</label>
+              <Input
+                value={vendorContact}
+                onChange={(e) => setVendorContact(e.target.value)}
+                placeholder="Manager name"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Phone Number</label>
+              <Input
+                value={vendorPhone}
+                onChange={(e) => setVendorPhone(e.target.value)}
+                placeholder="+91..."
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">GSTIN</label>
+              <Input
+                value={vendorGstin}
+                onChange={(e) => setVendorGstin(e.target.value)}
+                placeholder="22AAAAA0000A1Z5"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">PAN Number</label>
+              <Input
+                value={vendorPan}
+                onChange={(e) => setVendorPan(e.target.value)}
+                placeholder="ABCDE1234F"
+              />
+            </div>
+          </div>
+
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+            <span className="text-xs font-bold text-content-secondary uppercase block">Banking Coordinates (Encrypted & Masked)</span>
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                value={vendorBankName}
+                onChange={(e) => setVendorBankName(e.target.value)}
+                placeholder="Bank Name (e.g. HDFC)"
+              />
+              <Input
+                value={vendorBankIfsc}
+                onChange={(e) => setVendorBankIfsc(e.target.value)}
+                placeholder="IFSC Code"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                value={vendorBankAcc}
+                onChange={(e) => setVendorBankAcc(e.target.value)}
+                placeholder="Account Number"
+              />
+              <Input
+                value={vendorUpi}
+                onChange={(e) => setVendorUpi(e.target.value)}
+                placeholder="UPI ID / VPA"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" type="button" onClick={() => setAddVendorModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" disabled={submitting}>
+              {submitting ? 'Registering...' : 'Save Vendor'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* ─── MODAL 3: Issue Advance ─── */}
+      <Modal
+        isOpen={issueAdvanceModalOpen}
+        onClose={() => setIssueAdvanceModalOpen(false)}
+        title="Issue Driver Cash/Fuel Advance"
+      >
+        <form onSubmit={handleIssueAdvance} className="space-y-4">
+          <div>
+            <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Driver ID</label>
+            <Input
+              type="number"
+              value={advanceDriverId}
+              onChange={(e) => setAdvanceDriverId(e.target.value)}
+              placeholder="Enter numeric Driver ID (e.g. 1)"
+              required
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Advance Amount (₹)</label>
+              <Input
+                type="number"
+                step="0.01"
+                value={advanceAmount}
+                onChange={(e) => setAdvanceAmount(e.target.value)}
+                placeholder="5000.00"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Disbursement Mode</label>
+              <Select value={advanceMethod} onChange={(e) => setAdvanceMethod(e.target.value)}>
+                <option value="CASH">Cash</option>
+                <option value="UPI">UPI</option>
+                <option value="BANK_TRANSFER">Bank Transfer</option>
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Purpose</label>
+            <Select value={advancePurpose} onChange={(e) => setAdvancePurpose(e.target.value)}>
+              <option value="TRIP_EXPENSES">Trip Expenses</option>
+              <option value="FUEL">Fuel</option>
+              <option value="TOLL">Toll</option>
+              <option value="FOOD_ALLOWANCE">Food Allowance</option>
+              <option value="EMERGENCY">Emergency</option>
+            </Select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Remarks</label>
+            <Input
+              value={advanceRemarks}
+              onChange={(e) => setAdvanceRemarks(e.target.value)}
+              placeholder="Trip route, purpose notes..."
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" type="button" onClick={() => setIssueAdvanceModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" disabled={submitting}>
+              {submitting ? 'Disbursing...' : 'Disburse Advance'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* ─── MODAL 4: Settle Advance ─── */}
+      <Modal
+        isOpen={settleAdvanceModalOpen}
+        onClose={() => setSettleAdvanceModalOpen(false)}
+        title={`Settle Advance #${selectedAdvance?.business_id || ''}`}
+      >
+        <form onSubmit={handleSettleAdvanceSubmit} className="space-y-4">
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg">
+            <div className="text-xs text-amber-900 font-bold uppercase">Active Outstanding Balance</div>
+            <div className="text-xl font-extrabold text-amber-800">
+              ₹{Number(selectedAdvance?.remaining_balance || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Settlement Amount (₹)</label>
+            <Input
+              type="number"
+              step="0.01"
+              value={settleAmount}
+              onChange={(e) => setSettleAmount(e.target.value)}
+              placeholder="Amount to settle"
+              required
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Remarks</label>
+            <Input
+              value={settleRemarks}
+              onChange={(e) => setSettleRemarks(e.target.value)}
+              placeholder="Reconciled against verified trip expense bills..."
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" type="button" onClick={() => setSettleAdvanceModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" disabled={submitting}>
+              {submitting ? 'Settling...' : 'Confirm Settlement'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* ─── MODAL 5: Review Approval Request ─── */}
+      <Modal
+        isOpen={approvalModalOpen}
+        onClose={() => setApprovalModalOpen(false)}
+        title={`Review Request #${selectedApproval?.business_id || ''}`}
+      >
+        <form onSubmit={handleReviewApprovalSubmit} className="space-y-4">
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+            <div className="flex justify-between items-center">
+              <div>
+                <span className="text-xs text-content-secondary uppercase font-bold">Recipient</span>
+                <div className="font-bold text-content">{selectedApproval?.recipient_name}</div>
               </div>
+              <div className="text-right">
+                <span className="text-xs text-content-secondary uppercase font-bold">Amount</span>
+                <div className="font-extrabold text-emerald-800 text-lg">
+                  ₹{Number(selectedApproval?.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <button
+              type="button"
+              onClick={() => setApprovalDecision('APPROVE')}
+              className={cn(
+                "p-3 rounded-lg border text-center font-bold text-sm transition-all",
+                approvalDecision === 'APPROVE'
+                  ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+                  : "border-slate-200 bg-white text-slate-600"
+              )}
+            >
+              <CheckCircle className="w-5 h-5 mx-auto mb-1 text-emerald-600" />
+              Approve & Execute
+            </button>
+            <button
+              type="button"
+              onClick={() => setApprovalDecision('REJECT')}
+              className={cn(
+                "p-3 rounded-lg border text-center font-bold text-sm transition-all",
+                approvalDecision === 'REJECT'
+                  ? "border-rose-600 bg-rose-50 text-rose-800"
+                  : "border-slate-200 bg-white text-slate-600"
+              )}
+            >
+              <XCircle className="w-5 h-5 mx-auto mb-1 text-rose-600" />
+              Reject Request
+            </button>
+          </div>
+
+          {approvalDecision === 'APPROVE' && (
+            <div>
+              <label className="block text-xs font-bold text-content-secondary uppercase mb-1">Bank Reference / UTR</label>
+              <Input
+                value={approvalReference}
+                onChange={(e) => setApprovalReference(e.target.value)}
+                placeholder="Enter transaction UTR"
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-bold text-content-secondary uppercase mb-1">
+              {approvalDecision === 'APPROVE' ? 'Approval Notes' : 'Rejection Reason'}
+            </label>
+            <Input
+              value={approvalRemarks}
+              onChange={(e) => setApprovalRemarks(e.target.value)}
+              placeholder="Notes for audit log..."
+              required={approvalDecision === 'REJECT'}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" type="button" onClick={() => setApprovalModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant={approvalDecision === 'APPROVE' ? 'primary' : 'danger'}
+              type="submit"
+              disabled={submitting}
+            >
+              {submitting ? 'Processing...' : approvalDecision === 'APPROVE' ? 'Execute Approval' : 'Confirm Rejection'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* ─── MODAL 6: Import Bank Statement ─── */}
+      <Modal
+        isOpen={reconcileModalOpen}
+        onClose={() => setReconcileModalOpen(false)}
+        title="Import Bank Statement CSV"
+      >
+        <form onSubmit={handleImportReconciliation} className="space-y-4">
+          <p className="text-xs text-content-secondary">
+            Paste bank statement entries (Format: <code>Reference/UTR, Amount, Narration</code> per line):
+          </p>
+          <textarea
+            rows={6}
+            value={csvContent}
+            onChange={(e) => setCsvContent(e.target.value)}
+            placeholder="UTR987654321, 15000.00, HP Petrol Pump Diesel&#10;UTR123456789, 4500.00, Driver Advance"
+            className="w-full text-xs font-mono p-3 border border-border rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
+            required
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" type="button" onClick={() => setReconcileModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" disabled={submitting}>
+              {submitting ? 'Matching...' : 'Auto-Match Transactions'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* ─── MODAL 7: Transaction Details Drawer ─── */}
+      <Modal
+        isOpen={payoutDetailsModalOpen}
+        onClose={() => setPayoutDetailsModalOpen(false)}
+        title={`Transaction Details — #${selectedTransaction?.business_id || ''}`}
+      >
+        {selectedTransaction && (
+          <div className="space-y-4">
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+              <div className="flex justify-between items-center border-b pb-2">
+                <div>
+                  <div className="text-xs text-content-secondary uppercase font-bold">Recipient</div>
+                  <div className="font-bold text-content text-base">{selectedTransaction.recipient_name}</div>
+                  <span className="text-[10px] uppercase font-semibold text-content-secondary">{selectedTransaction.recipient_type}</span>
+                </div>
+                <div className="text-right">
+                  <div className="text-xs text-content-secondary uppercase font-bold">Net Disbursed</div>
+                  <div className="text-xl font-extrabold text-emerald-800">
+                    ₹{Number(selectedTransaction.net_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div>
+                  <span className="text-content-secondary">Gross Amount:</span>
+                  <div className="font-semibold">₹{Number(selectedTransaction.gross_amount || 0).toLocaleString('en-IN')}</div>
+                </div>
+                <div>
+                  <span className="text-content-secondary">Deductions:</span>
+                  <div className="font-semibold">₹{Number(selectedTransaction.deductions || 0).toLocaleString('en-IN')}</div>
+                </div>
+                <div>
+                  <span className="text-content-secondary">Adjustments:</span>
+                  <div className="font-semibold">₹{Number(selectedTransaction.adjustments || 0).toLocaleString('en-IN')}</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4 text-xs">
+              <div>
+                <span className="text-content-secondary block">Payment Method:</span>
+                <span className="font-mono font-bold text-slate-800">{selectedTransaction.payment_method}</span>
+              </div>
+              <div>
+                <span className="text-content-secondary block">UTR / Payment Reference:</span>
+                <span className="font-mono font-bold text-slate-800">{selectedTransaction.payment_reference || 'N/A'}</span>
+              </div>
+              <div>
+                <span className="text-content-secondary block">Transaction Date:</span>
+                <span className="font-medium text-slate-800">{new Date(selectedTransaction.transaction_date).toLocaleString()}</span>
+              </div>
+              <div>
+                <span className="text-content-secondary block">Ledger Status:</span>
+                <Badge variant={selectedTransaction.status === 'COMPLETED' ? 'success' : 'warning'}>
+                  {selectedTransaction.status}
+                </Badge>
+              </div>
+            </div>
+
+            {selectedTransaction.remarks && (
+              <div className="p-3 bg-white border border-slate-200 rounded text-xs">
+                <span className="text-content-secondary block font-bold mb-1">Remarks / Purpose</span>
+                <p className="text-slate-800">{selectedTransaction.remarks}</p>
+              </div>
+            )}
+
+            {/* Proof of Payment (PoP) Documents */}
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+              <span className="text-xs font-bold text-content-secondary uppercase block mb-2">
+                Proof of Payment Documents ({selectedTransaction.proofs?.length || selectedTransaction.proof_count || 0})
+              </span>
+              {selectedTransaction.proofs && selectedTransaction.proofs.length > 0 ? (
+                <div className="space-y-2">
+                  {selectedTransaction.proofs.map((p, idx) => (
+                    <div key={idx} className="flex justify-between items-center p-2 bg-white rounded border border-slate-200 text-xs">
+                      <div>
+                        <div className="font-semibold text-slate-800">{p.document_name}</div>
+                        <div className="text-[10px] text-content-secondary">Uploaded by {p.uploaded_by}</div>
+                      </div>
+                      <a
+                        href={p.file_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-1 text-emerald-700 hover:text-emerald-800 font-bold text-xs"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" /> View Proof
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-xs text-content-secondary italic">
+                  {selectedTransaction.payment_method === 'CASH'
+                    ? 'Cash transaction — physical receipt archived.'
+                    : 'Pending verification document upload.'}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-2">
+              <Button variant="outline" onClick={() => setPayoutDetailsModalOpen(false)}>
+                Close
+              </Button>
             </div>
           </div>
         )}

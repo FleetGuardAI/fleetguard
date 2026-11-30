@@ -31,8 +31,13 @@ class LicenseClass(str, enum.Enum):
     MGV = "MGV"          # Medium Goods Vehicle
     HGV = "HGV"          # Heavy Goods Vehicle
     HMV = "HMV"          # Heavy Motor Vehicle
+    HEAVY_RIGID = "HEAVY_RIGID"
+    HEAVY_COMBINATION = "HEAVY_COMBINATION"
+    MULTI_COMBINATION = "MULTI_COMBINATION"
     HAZMAT = "HAZMAT"    # Hazardous Materials Endorsement
     TANKER = "TANKER"    # Bulk Liquid/Gas Tanker
+    TRANS = "TRANS"
+    OTHER = "OTHER"
 
 
 class QualificationVerificationStatus(str, enum.Enum):

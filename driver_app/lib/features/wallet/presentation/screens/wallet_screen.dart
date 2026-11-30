@@ -117,6 +117,7 @@ class WalletScreen extends ConsumerWidget {
           final double totalSalary = (walletData['total_salary'] ?? 0).toDouble();
           final double totalAdvances = (walletData['total_advances'] ?? 0).toDouble();
           final double totalIncentives = (walletData['total_incentives'] ?? 0).toDouble();
+          final double activeAdvance = (walletData['active_advance_balance'] ?? 0).toDouble();
           final List transactions = walletData['recent_transactions'] ?? [];
 
           final currencyFormat = NumberFormat.currency(locale: 'en_IN', symbol: '₹');
@@ -159,6 +160,29 @@ class WalletScreen extends ConsumerWidget {
                       ),
                     ),
                   ),
+                  if (activeAdvance > 0) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.amber.shade300),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.info_outline, color: Colors.amber.shade800, size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Active Advance Balance: ${currencyFormat.format(activeAdvance)} (to be settled against trip expenses)',
+                              style: TextStyle(color: Colors.amber.shade900, fontWeight: FontWeight.bold, fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 20),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,

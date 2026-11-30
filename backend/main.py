@@ -243,6 +243,7 @@ from routers.maintenance_domain import router as maintenance_domain_router
 from routers.tyre_domain import router as tyre_domain_router
 from routers.asset_domain import router as asset_domain_router
 from routers.expense_domain import router as expense_router
+from routers.payment_domain import router as payment_domain_router
 from routers.vehicle_domain import router as vehicle_domain_router
 from routers.fuel import router as fuel_router
 from routers.auth import router as auth_router
@@ -480,6 +481,8 @@ app.include_router(vehicle_domain_router, prefix=API_PREFIX)
 app.include_router(vehicle_domain_router)  # Dual mount for direct /v1 client calls
 app.include_router(expense_router, prefix=API_PREFIX)
 app.include_router(expense_router)  # Dual mount for direct /v1 client calls
+app.include_router(payment_domain_router, prefix=API_PREFIX)
+app.include_router(payment_domain_router)  # Dual mount for direct /v1 client calls
 app.include_router(fuel_router, prefix=API_PREFIX)
 app.include_router(fuel_router, prefix="/api/v1")  # Mount for /api/v1/fuel
 app.include_router(fuel_router)  # Direct /fuel mount
