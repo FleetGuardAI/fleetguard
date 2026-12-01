@@ -21,7 +21,7 @@ from schemas.live_trip_intelligence import (
     Deviation,
     DeviationSeverity
 )
-from services.trip_intelligence_config import intelligence_config
+from services.trip_intelligence_config import intelligence_config, load_company_intelligence_config
 from services.deviation_service import haversine_distance, point_to_segment_distance
 
 
@@ -69,7 +69,8 @@ class LiveTripIntelligenceService:
         return None
 
     async def compute_live_health(self, trip: Trip) -> LiveTripIntelligenceResponse:
-        # 1. Base Variables
+        # 1. Base Variables & Tenant Config
+        cfg = await load_company_intelligence_config(self.db, trip.company_id)
         now = datetime.now(timezone.utc)
         deviations: List[Deviation] = []
         warnings: List[str] = []
@@ -221,7 +222,7 @@ class LiveTripIntelligenceService:
         # Cost Deviation
         if expected_cost and projected_total_cost and projected_total_cost > expected_cost:
             var_pct = round(((projected_total_cost - expected_cost) / expected_cost) * 100, 1)
-            if var_pct >= intelligence_config.cost_variance_warning_pct:
+            if var_pct >= cfg.cost_variance_warning_pct:
                 sev = DeviationSeverity.CRITICAL if var_pct >= 20 else DeviationSeverity.WARNING
                 deviations.append(Deviation(
                     metric="Total Cost", severity=sev, expected=expected_cost, actual=projected_total_cost,
@@ -233,12 +234,12 @@ class LiveTripIntelligenceService:
         if expected_duration_hours and elapsed_hours is not None:
             if elapsed_hours > expected_duration_hours:
                 var_pct = round(((elapsed_hours - expected_duration_hours) / expected_duration_hours) * 100, 1)
-                sev = DeviationSeverity.CRITICAL if var_pct >= intelligence_config.duration_variance_critical_pct else DeviationSeverity.WARNING
+                sev = DeviationSeverity.CRITICAL if var_pct >= cfg.duration_variance_critical_pct else DeviationSeverity.WARNING
                 deviations.append(Deviation(
                     metric="Duration", severity=sev, expected=expected_duration_hours, actual=round(elapsed_hours, 1),
                     variance_pct=var_pct, description=f"Trip is running behind schedule by {var_pct:.1f}%."
                 ))
-                est_remaining_hours = max(0.5, (remaining_km / intelligence_config.default_avg_speed_kmph) if remaining_km else 0.0)
+                est_remaining_hours = max(0.5, (remaining_km / cfg.default_avg_speed_kmph) if remaining_km else 0.0)
             else:
                 # Pace-adjusted remaining ETA forecast when spatial data is available
                 if remaining_km is not None and expected_distance and expected_distance > 0 and elapsed_hours >= 1.0:
@@ -248,8 +249,8 @@ class LiveTripIntelligenceService:
                         est_remaining_hours = round(remaining_km / obs_speed, 2)
                         projected_dur = elapsed_hours + est_remaining_hours
                         proj_var_pct = round(((projected_dur - expected_duration_hours) / expected_duration_hours) * 100, 1)
-                        if proj_var_pct >= intelligence_config.duration_variance_warning_pct:
-                            sev = DeviationSeverity.CRITICAL if proj_var_pct >= intelligence_config.duration_variance_critical_pct else DeviationSeverity.WARNING
+                        if proj_var_pct >= cfg.duration_variance_warning_pct:
+                            sev = DeviationSeverity.CRITICAL if proj_var_pct >= cfg.duration_variance_critical_pct else DeviationSeverity.WARNING
                             deviations.append(Deviation(
                                 metric="Pace / Projected ETA",
                                 severity=sev,
@@ -321,9 +322,9 @@ class LiveTripIntelligenceService:
             has_critical = any(d.severity == DeviationSeverity.CRITICAL for d in deviations)
             has_warning = any(d.severity == DeviationSeverity.WARNING for d in deviations)
             
-            if profit_erosion_pct >= intelligence_config.profit_erosion_critical_pct or has_critical:
+            if profit_erosion_pct >= cfg.profit_erosion_critical_pct or has_critical:
                 status = TripHealthStatus.CRITICAL
-            elif profit_erosion_pct >= intelligence_config.profit_erosion_warning_pct or has_warning:
+            elif profit_erosion_pct >= cfg.profit_erosion_warning_pct or has_warning:
                 status = TripHealthStatus.AT_RISK
                 
         return LiveTripIntelligenceResponse(
@@ -346,7 +347,7 @@ class LiveTripIntelligenceService:
             profit_erosion_pct=profit_erosion_pct,
             deviations=deviations,
             warnings=warnings,
-            intelligence_version=trip.intelligence_version or intelligence_config.intelligence_version,
+            intelligence_version=trip.intelligence_version or cfg.intelligence_version,
             snapshot_available=has_snapshot,
             calculated_at=now
         )

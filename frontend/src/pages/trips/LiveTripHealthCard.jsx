@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { getLiveTripIntelligence } from '@/api/tripApi';
+import { useFleetWebSocket } from '@/hooks/useFleetWebSocket';
 import { Activity, AlertTriangle, TrendingDown, Clock, Route, IndianRupee, RefreshCw } from 'lucide-react';
 
 export default function LiveTripHealthCard({ tripId }) {
@@ -10,6 +11,7 @@ export default function LiveTripHealthCard({ tripId }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
+  const lastWsRefreshRef = useRef(0);
 
   const fetchLiveHealth = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -24,6 +26,19 @@ export default function LiveTripHealthCard({ tripId }) {
       setRefreshing(false);
     }
   }, [tripId]);
+
+  useFleetWebSocket(
+    (msg) => {
+      if (['location_update', 'trip_status_changed', 'obstruction_reported', 'route_deviation_updated'].includes(msg.type)) {
+        const nowMs = Date.now();
+        if (nowMs - lastWsRefreshRef.current > 5000) {
+          lastWsRefreshRef.current = nowMs;
+          fetchLiveHealth(false);
+        }
+      }
+    },
+    { enabled: Boolean(tripId) }
+  );
 
   useEffect(() => {
     fetchLiveHealth(false);

@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { getTripIntelligence } from '@/api/tripApi';
+import { useNavigate } from 'react-router-dom';
+import { getTripIntelligence, getCorridorBenchmark } from '@/api/tripApi';
+import { Button } from '@/components/ui/Button';
 import { Card, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Loader } from '@/components/ui/Loader';
@@ -13,7 +15,7 @@ import {
 import {
   TrendingUp, TrendingDown, AlertTriangle, CheckCircle, Info,
   DollarSign, Fuel, Clock, MapPin, Target, BarChart3, History,
-  Lightbulb, ChevronDown, ChevronUp, FileText, Brain,
+  Lightbulb, ChevronDown, ChevronUp, FileText, Brain, Sparkles, Truck,
 } from 'lucide-react';
 import './TripIntelligence.css';
 
@@ -23,7 +25,9 @@ import './TripIntelligence.css';
  * planned vs actual comparison, insights, and recommendations.
  */
 export default function TripIntelligence({ tripId, trip }) {
+  const navigate = useNavigate();
   const [data, setData] = useState(null);
+  const [benchmark, setBenchmark] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [expandedInsight, setExpandedInsight] = useState(null);
@@ -31,6 +35,19 @@ export default function TripIntelligence({ tripId, trip }) {
   useEffect(() => {
     loadIntelligence();
   }, [tripId]);
+
+  useEffect(() => {
+    if (trip?.origin_lat && trip?.destination_lat) {
+      getCorridorBenchmark({
+        origin_lat: trip.origin_lat,
+        origin_lng: trip.origin_lng,
+        destination_lat: trip.destination_lat,
+        destination_lng: trip.destination_lng,
+      })
+        .then(setBenchmark)
+        .catch(() => {});
+    }
+  }, [trip?.origin_lat, trip?.origin_lng, trip?.destination_lat, trip?.destination_lng]);
 
   const loadIntelligence = async () => {
     setLoading(true);
@@ -67,6 +84,27 @@ export default function TripIntelligence({ tripId, trip }) {
 
   return (
     <div className="ti-container space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs text-content-secondary">
+          Intelligence Sources: <span className="font-medium text-content">{(data.data_sources_used || []).join(', ')}</span>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          icon={<Sparkles className="h-3.5 w-3.5 text-indigo-600" />}
+          onClick={() =>
+            navigate('/dashboard/chatbox', {
+              state: {
+                initialMessage: `Explain Trip ${data.trip_business_id || tripId} financial P&L (${fs.net_profit != null ? `profit ₹${fs.net_profit}` : 'summary'}), root causes, and how to improve margin on this corridor.`,
+                context: { page: 'trip_intelligence', trip_id: tripId, trip_business_id: data.trip_business_id },
+              },
+            })
+          }
+        >
+          Ask AI Copilot About This Trip
+        </Button>
+      </div>
+
       {/* ══════ Data Quality Notice ══════ */}
       {data.data_quality === 'INSUFFICIENT' && (
         <div className="flex items-start gap-3 p-4 rounded-lg bg-amber-50 border border-amber-200">
@@ -125,6 +163,58 @@ export default function TripIntelligence({ tripId, trip }) {
           color="teal"
         />
       </div>
+
+      {/* ══════ Corridor Benchmark & Lane Leaderboard ══════ */}
+      {benchmark && benchmark.sample_trips > 0 && (
+        <Card className="p-5 space-y-3 border-teal-500/20 bg-teal-50/20">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-content">
+              <History className="h-4 w-4 text-teal-600" />
+              Corridor Lane Benchmark ({benchmark.sample_trips} completed runs within {benchmark.radius_km} km)
+            </div>
+            <div className="flex items-center gap-3 text-xs text-content-secondary">
+              {benchmark.avg_margin_pct != null && (
+                <span>Lane Avg Margin: <strong className="text-content">{benchmark.avg_margin_pct}%</strong></span>
+              )}
+              {benchmark.avg_duration_hours != null && (
+                <span>Avg Transit: <strong className="text-content">{benchmark.avg_duration_hours}h</strong></span>
+              )}
+              <span>Detention Rate: <strong className="text-content">{benchmark.detention_rate_pct}%</strong></span>
+            </div>
+          </div>
+          {(benchmark.top_vehicles?.length > 0 || benchmark.top_drivers?.length > 0) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {benchmark.top_vehicles?.length > 0 && (
+                <div className="space-y-1">
+                  <p className="font-semibold text-content-secondary flex items-center gap-1"><Truck className="h-3.5 w-3.5" /> Top Lane Trucks</p>
+                  {benchmark.top_vehicles.map((v) => (
+                    <div key={v.vehicle_id} className="flex justify-between p-1.5 rounded bg-white border border-border/70">
+                      <span className="font-mono font-semibold text-content">{v.registration_number} ({v.trips}x)</span>
+                      <span className="text-content-secondary">
+                        {v.avg_margin_pct != null ? `${v.avg_margin_pct}% margin` : ''}
+                        {v.avg_cost_per_km != null ? ` • ₹${v.avg_cost_per_km}/km` : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {benchmark.top_drivers?.length > 0 && (
+                <div className="space-y-1">
+                  <p className="font-semibold text-content-secondary">Top Lane Drivers</p>
+                  {benchmark.top_drivers.map((d) => (
+                    <div key={d.driver_id} className="flex justify-between p-1.5 rounded bg-white border border-border/70">
+                      <span className="font-semibold text-content">{d.name} ({d.trips}x)</span>
+                      <span className="text-content-secondary">
+                        {d.avg_margin_pct != null ? `${d.avg_margin_pct}% margin` : 'Completed'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* ══════ Section 1.5: Original Expectation vs Outcome ══════ */}
       {data.original_expectation && data.original_expectation.has_data && (

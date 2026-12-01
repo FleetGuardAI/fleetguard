@@ -1,15 +1,44 @@
-import React from 'react';
+import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   TrendingUp, TrendingDown, AlertTriangle, CheckCircle, 
-  ShieldAlert, Activity, DollarSign, Route, Truck, User, Info, ShieldCheck, Layers
+  ShieldAlert, Activity, DollarSign, Route, Truck, User, Info, ShieldCheck, Layers,
+  Sliders, History
 } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
+import { Button } from '@/components/ui/Button';
 import { cn } from '@/utils/cn';
 import { CostBreakdownBar } from '@/pages/trips/IntelligenceCharts';
 
-export function IntelligencePanel({ intelligence, isLoading, error }) {
+export function IntelligencePanel({ intelligence, isLoading, error, benchmark = null, onApplyQuote = null }) {
+  const [dieselDelta, setDieselDelta] = useState(0);
+  const [mileageDelta, setMileageDelta] = useState(0);
+  const [detentionDays, setDetentionDays] = useState(0);
+
+  const simMetrics = useMemo(() => {
+    if (!intelligence || !intelligence.expected_total_cost) return null;
+    const assump = intelligence.assumptions || [];
+    const baseKmpl = assump.find((a) => a.metric === 'Fuel Efficiency')?.value || 4.0;
+    const basePrice = assump.find((a) => a.metric === 'Fuel Price')?.value || 100.0;
+    const baseLiters = intelligence.expected_fuel_liters || 0;
+    const baseFuelCost = intelligence.expected_fuel_cost || 0;
+    const distKm = intelligence.expected_distance || (baseLiters * baseKmpl);
+    const effKmpl = Math.max(1.0, baseKmpl + mileageDelta);
+    const effPrice = Math.max(10.0, basePrice + dieselDelta);
+    const newLiters = distKm > 0 ? distKm / effKmpl : baseLiters;
+    const newFuelCost = newLiters * effPrice;
+    const extraDetentionCost = detentionDays * 1500;
+    const otherCost = Math.max(0, intelligence.expected_total_cost - baseFuelCost);
+    const simCost = otherCost + newFuelCost + extraDetentionCost;
+    const rev = intelligence.expected_revenue;
+    const simProfit = rev != null ? rev - simCost : null;
+    const simMargin = rev && rev > 0 ? (simProfit / rev) * 100 : null;
+    const breakeven = simCost;
+    const target10 = simCost / 0.90;
+    const take15 = simCost / 0.85;
+    return { simCost, simProfit, simMargin, breakeven, target10, take15, effKmpl, effPrice };
+  }, [intelligence, dieselDelta, mileageDelta, detentionDays]);
   if (isLoading) {
     return (
       <Card className="p-6 border-brand-200 bg-brand-50/50 animate-pulse">
@@ -55,6 +84,9 @@ export function IntelligencePanel({ intelligence, isLoading, error }) {
     expected_total_cost,
     expected_revenue,
     minimum_recommended_freight,
+    has_backhaul_scheduled,
+    estimated_empty_return_cost,
+    round_trip_breakeven_freight,
     cost_breakdown = [],
     vehicle_suitability,
     driver_suitability,
@@ -179,6 +211,152 @@ export function IntelligencePanel({ intelligence, isLoading, error }) {
           {cost_breakdown.length > 0 && (
             <div className="pt-4 border-t border-border">
               <CostBreakdownBar items={cost_breakdown} revenue={expected_revenue} />
+            </div>
+          )}
+
+          {has_backhaul_scheduled === false && estimated_empty_return_cost != null && (
+            <div className="mt-4 p-3 rounded-lg bg-amber-50/70 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-semibold block">Unpaired Empty-Return Risk</span>
+                <span className="text-amber-700">
+                  No follow-on return load scheduled near destination (+₹{Math.round(estimated_empty_return_cost).toLocaleString('en-IN')} est. empty deadhead).
+                </span>
+              </div>
+              {round_trip_breakeven_freight != null && (
+                <div className="text-right shrink-0">
+                  <span className="text-[10px] uppercase tracking-wider text-amber-700 block">Round-Trip Breakeven</span>
+                  <span className="font-bold text-sm">₹{Math.round(round_trip_breakeven_freight).toLocaleString('en-IN')}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* 3.5 Freight Pricing & Margin Simulator */}
+      {simMetrics && (
+        <Card className="p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-content-muted uppercase tracking-wider flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-brand-600" /> Freight Pricing &amp; What-If Simulator
+            </h3>
+            {(dieselDelta !== 0 || mileageDelta !== 0 || detentionDays !== 0) && (
+              <button
+                type="button"
+                className="text-xs text-brand-600 hover:underline font-medium"
+                onClick={() => {
+                  setDieselDelta(0);
+                  setMileageDelta(0);
+                  setDetentionDays(0);
+                }}
+              >
+                Reset
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="p-2.5 rounded-lg border border-border bg-surface-secondary space-y-1">
+              <div className="flex justify-between font-medium">
+                <span>Diesel Δ (₹/L)</span>
+                <span>{dieselDelta >= 0 ? `+₹${dieselDelta}` : `-₹${Math.abs(dieselDelta)}`} (₹{simMetrics.effPrice.toFixed(0)})</span>
+              </div>
+              <input
+                type="range" min="-10" max="15" step="1"
+                value={dieselDelta}
+                onChange={(e) => setDieselDelta(Number(e.target.value))}
+                className="w-full accent-brand-600"
+              />
+            </div>
+            <div className="p-2.5 rounded-lg border border-border bg-surface-secondary space-y-1">
+              <div className="flex justify-between font-medium">
+                <span>Mileage Δ (km/L)</span>
+                <span>{mileageDelta >= 0 ? `+${mileageDelta}` : mileageDelta} ({simMetrics.effKmpl.toFixed(1)} km/L)</span>
+              </div>
+              <input
+                type="range" min="-1.5" max="2" step="0.5"
+                value={mileageDelta}
+                onChange={(e) => setMileageDelta(Number(e.target.value))}
+                className="w-full accent-brand-600"
+              />
+            </div>
+            <div className="p-2.5 rounded-lg border border-border bg-surface-secondary space-y-1">
+              <div className="flex justify-between font-medium">
+                <span>Detention Days</span>
+                <span>+{detentionDays} day(s)</span>
+              </div>
+              <input
+                type="range" min="0" max="3" step="1"
+                value={detentionDays}
+                onChange={(e) => setDetentionDays(Number(e.target.value))}
+                className="w-full accent-brand-600"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div className="p-2.5 rounded-lg border border-border bg-background">
+              <span className="text-content-muted block">Simulated Cost</span>
+              <span className="font-bold text-content">₹{Math.round(simMetrics.simCost).toLocaleString('en-IN')}</span>
+              {simMetrics.simMargin != null && (
+                <span className={cn("block text-[10px] font-semibold", simMetrics.simMargin >= 15 ? "text-emerald-600" : simMetrics.simMargin >= 5 ? "text-amber-600" : "text-rose-600")}>
+                  {simMetrics.simMargin.toFixed(1)}% margin
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => onApplyQuote && onApplyQuote(simMetrics.breakeven)}
+              className="p-2.5 rounded-lg border border-border bg-background hover:border-brand-400 text-left transition-colors"
+            >
+              <span className="text-content-muted block">Break-Even (0%)</span>
+              <span className="font-bold text-content">₹{Math.round(simMetrics.breakeven).toLocaleString('en-IN')}</span>
+              {onApplyQuote && <span className="block text-[10px] text-brand-600">Apply quote →</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => onApplyQuote && onApplyQuote(simMetrics.target10)}
+              className="p-2.5 rounded-lg border border-border bg-background hover:border-brand-400 text-left transition-colors"
+            >
+              <span className="text-content-muted block">Target Quote (10%)</span>
+              <span className="font-bold text-content">₹{Math.round(simMetrics.target10).toLocaleString('en-IN')}</span>
+              {onApplyQuote && <span className="block text-[10px] text-brand-600">Apply quote →</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => onApplyQuote && onApplyQuote(simMetrics.take15)}
+              className="p-2.5 rounded-lg border border-emerald-200 bg-emerald-50/40 hover:border-emerald-400 text-left transition-colors"
+            >
+              <span className="text-emerald-700 block">Strong Quote (15%)</span>
+              <span className="font-bold text-emerald-900">₹{Math.round(simMetrics.take15).toLocaleString('en-IN')}</span>
+              {onApplyQuote && <span className="block text-[10px] text-emerald-700">Apply quote →</span>}
+            </button>
+          </div>
+        </Card>
+      )}
+
+      {/* 3.6 Historical Corridor Benchmark */}
+      {benchmark && benchmark.sample_trips > 0 && (
+        <Card className="p-5 space-y-3 border-teal-500/20 bg-teal-50/20">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-semibold text-content">
+              <History className="w-4 h-4 text-teal-600" />
+              Lane Benchmark ({benchmark.sample_trips} past trips within {benchmark.radius_km} km)
+            </div>
+            <div className="flex items-center gap-3 text-content-secondary">
+              {benchmark.avg_margin_pct != null && <span>Avg Margin: <strong>{benchmark.avg_margin_pct}%</strong></span>}
+              {benchmark.avg_duration_hours != null && <span>Avg Transit: <strong>{benchmark.avg_duration_hours}h</strong></span>}
+              <span>Detention Risk: <strong>{benchmark.detention_rate_pct}%</strong></span>
+            </div>
+          </div>
+          {benchmark.top_vehicles?.length > 0 && (
+            <div className="flex flex-wrap gap-2 text-[11px]">
+              {benchmark.top_vehicles.map((v) => (
+                <span key={v.vehicle_id} className="px-2 py-1 rounded bg-white border border-border">
+                  Best Truck: <strong className="font-mono">{v.registration_number}</strong>
+                  {v.avg_margin_pct != null ? ` (${v.avg_margin_pct}% margin)` : ''}
+                </span>
+              ))}
             </div>
           )}
         </Card>

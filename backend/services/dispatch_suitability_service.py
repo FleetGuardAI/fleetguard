@@ -93,6 +93,7 @@ class DispatchSuitabilityService:
         required_driver_qualification: Optional[str] = None,
         cargo_temperature_required: Optional[bool] = None,
         exclude_trip_id: Optional[int] = None,
+        enable_compliance_hard_block: bool = True,
     ) -> DispatchSuitabilityResult:
         hard_failures: List[str] = []
         warnings: List[str] = []
@@ -196,6 +197,36 @@ class DispatchSuitabilityService:
                 msg = f"Vehicle maintenance is {vehicle.maintenance_status.lower().replace('_', ' ')}."
                 v_reasons.append(msg)
                 warnings.append(msg)
+
+            # Check Vehicle Statutory Compliance Document Expiries (Insurance, PUC, Fitness, Permit)
+            trip_end_date = planned_end.date() if planned_end else ref_date
+            soon_cutoff = ref_date + timedelta(days=7)
+            doc_checks = [
+                ("Insurance", getattr(vehicle, "insurance_expiry", None)),
+                ("PUC", getattr(vehicle, "puc_expiry", None)),
+                ("Fitness", getattr(vehicle, "fitness_expiry", None)),
+                ("Permit", getattr(vehicle, "permit_expiry", None)),
+            ]
+            for doc_label, exp_val in doc_checks:
+                if not exp_val:
+                    continue
+                exp_date = exp_val.date() if isinstance(exp_val, datetime) else exp_val
+                if exp_date < ref_date:
+                    msg = f"Vehicle {doc_label} expired on {exp_date.isoformat()}."
+                    v_reasons.append(msg)
+                    if enable_compliance_hard_block:
+                        v_status = SuitabilityStatus.UNSUITABLE
+                        hard_failures.append(msg)
+                    else:
+                        if v_status != SuitabilityStatus.UNSUITABLE:
+                            v_status = SuitabilityStatus.MARGINAL
+                        warnings.append(msg)
+                elif exp_date <= trip_end_date or exp_date <= soon_cutoff:
+                    if v_status != SuitabilityStatus.UNSUITABLE:
+                        v_status = SuitabilityStatus.MARGINAL
+                    msg = f"Vehicle {doc_label} expires soon ({exp_date.isoformat()})."
+                    v_reasons.append(msg)
+                    warnings.append(msg)
 
             if not v_reasons:
                 v_reasons.append("Vehicle is available and suitable for the trip.")

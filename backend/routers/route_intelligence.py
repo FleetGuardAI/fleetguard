@@ -537,6 +537,17 @@ async def acknowledge_deviation_event(
     event.acknowledged_at = datetime.now(timezone.utc)
     await db.commit()
 
+    try:
+        from routers.ws_driver import owner_ws_manager
+        await owner_ws_manager.broadcast_to_company(current_user.company_id, {
+            "type": "route_deviation_updated",
+            "trip_id": trip_id,
+            "event_id": event.event_id,
+            "status": event.status.value,
+        })
+    except Exception:
+        pass
+
     return {
         "message": "Incident acknowledged",
         "event_id": event.event_id,
@@ -577,6 +588,18 @@ async def resolve_deviation_event(
         event.acknowledged_by_user_id = current_user.id
 
     await db.commit()
+
+    try:
+        from routers.ws_driver import owner_ws_manager
+        await owner_ws_manager.broadcast_to_company(current_user.company_id, {
+            "type": "route_deviation_updated",
+            "trip_id": trip_id,
+            "event_id": event.event_id,
+            "status": event.status.value,
+        })
+    except Exception:
+        pass
+
     return {
         "message": "Incident resolved",
         "event_id": event.event_id,

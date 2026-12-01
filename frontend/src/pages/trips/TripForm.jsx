@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Truck, User, Calendar, MapPin, DollarSign, Activity, AlertCircle, Loader2, ShieldAlert, Route } from 'lucide-react';
+import { Truck, User, Calendar, MapPin, DollarSign, Activity, AlertCircle, Loader2, ShieldAlert, Route, Sparkles, Plus, X } from 'lucide-react';
 import { getVehicles } from '@/api/vehicleApi';
 import { getDrivers } from '@/api/driverApi';
-import { createTrip, evaluateTripIntelligence } from '@/api/tripApi';
+import { createTrip, evaluateTripIntelligence, recommendTripAssets, getCorridorBenchmark } from '@/api/tripApi';
 import { locationApi } from '@/api/locationApi';
 import { Button } from '@/components/ui/Button';
 import { Input, Select } from '@/components/ui/Input';
@@ -32,6 +32,12 @@ export default function TripForm() {
   const [routeOptions, setRouteOptions] = useState([]);
   const [selectedRouteId, setSelectedRouteId] = useState(null);
   const [avoidModalOpen, setAvoidModalOpen] = useState(false);
+  const [assetRecommendations, setAssetRecommendations] = useState(null);
+  const [recommendingAssets, setRecommendingAssets] = useState(false);
+  const [benchmark, setBenchmark] = useState(null);
+  const [waypoints, setWaypoints] = useState([]);
+  const [newStopLoc, setNewStopLoc] = useState(null);
+  const [newStopType, setNewStopType] = useState('STOP');
   
   const [formData, setFormData] = useState({
     vehicle_id: '',
@@ -191,6 +197,21 @@ export default function TripForm() {
     return () => clearTimeout(timer);
   }, [origin, destination, routeData, formData]);
 
+  useEffect(() => {
+    if (origin?.lat && destination?.lat) {
+      getCorridorBenchmark({
+        origin_lat: origin.lat,
+        origin_lng: origin.lng,
+        destination_lat: destination.lat,
+        destination_lng: destination.lng,
+      })
+        .then(setBenchmark)
+        .catch(() => setBenchmark(null));
+    } else {
+      setBenchmark(null);
+    }
+  }, [origin?.lat, origin?.lng, destination?.lat, destination?.lng]);
+
   const executeDispatch = async () => {
     setLoading(true);
     try {
@@ -211,6 +232,7 @@ export default function TripForm() {
         route_toll_estimate: routeData?.toll_estimate,
         route_provider: routeData?.source,
         route_polyline: routeData?.polyline,
+        waypoints: waypoints.length > 0 ? waypoints : null,
         revenue: formData.revenue ? Number(formData.revenue) : null,
         cargo_weight: formData.cargo_weight ? Number(formData.cargo_weight) : null,
         cargo_category: formData.cargo_category || 'GENERAL',
@@ -261,6 +283,31 @@ export default function TripForm() {
     await executeDispatch();
   };
 
+  const handleRecommendAssets = async () => {
+    setRecommendingAssets(true);
+    try {
+      const res = await recommendTripAssets({
+        origin_lat: origin?.lat ?? null,
+        origin_lng: origin?.lng ?? null,
+        destination_lat: destination?.lat ?? null,
+        destination_lng: destination?.lng ?? null,
+        route_distance_km: routeData?.distance_km ?? null,
+        planned_start_time: formData.planned_start_time || null,
+        planned_end_time: formData.planned_end_time || null,
+        cargo_weight: formData.cargo_weight ? Number(formData.cargo_weight) : null,
+        cargo_category: formData.cargo_category || 'GENERAL',
+        required_vehicle_class: formData.required_vehicle_class || null,
+        required_driver_qualification: formData.required_driver_qualification || null,
+        cargo_temperature_required: Boolean(formData.cargo_temperature_required),
+      });
+      setAssetRecommendations(res);
+    } catch (e) {
+      error('Recommendation Failed', e.message || 'Could not compute asset recommendations.');
+    } finally {
+      setRecommendingAssets(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-6 max-w-7xl mx-auto w-full mb-10">
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
@@ -303,12 +350,80 @@ export default function TripForm() {
                   />
                 </div>
 
+                {/* Multi-Stop Waypoints Editor */}
+                <div className="pt-2 border-t border-border/60 space-y-2">
+                  <label className="block text-xs font-medium text-content-secondary">
+                    Intermediate Stops / Waypoints (Optional)
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="flex-1">
+                      <LocationAutocomplete
+                        value={newStopLoc}
+                        onChange={setNewStopLoc}
+                        placeholder="Add en-route stop, fuel pump, or weighbridge..."
+                      />
+                    </div>
+                    <select
+                      value={newStopType}
+                      onChange={(e) => setNewStopType(e.target.value)}
+                      className="px-2 py-2 rounded-lg border border-border bg-white text-xs text-content"
+                    >
+                      <option value="STOP">Stop</option>
+                      <option value="PICKUP">Pickup</option>
+                      <option value="DROPOFF">Dropoff</option>
+                      <option value="FUEL">Fuel</option>
+                      <option value="WEIGHBRIDGE">Weighbridge</option>
+                    </select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      icon={<Plus className="w-3.5 h-3.5" />}
+                      disabled={!newStopLoc}
+                      onClick={() => {
+                        if (!newStopLoc) return;
+                        setWaypoints((prev) => [
+                          ...prev,
+                          {
+                            name: newStopLoc.address || newStopLoc.description || newStopLoc.main_text || 'Waypoint',
+                            lat: newStopLoc.lat ?? null,
+                            lng: newStopLoc.lng ?? null,
+                            stop_type: newStopType,
+                          },
+                        ]);
+                        setNewStopLoc(null);
+                      }}
+                    >
+                      Add
+                    </Button>
+                  </div>
+                  {waypoints.length > 0 && (
+                    <div className="space-y-1.5">
+                      {waypoints.map((wp, idx) => (
+                        <div key={idx} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-surface-secondary border border-border text-xs">
+                          <span className="truncate text-content">
+                            <strong>#{idx + 1} [{wp.stop_type}]</strong> {wp.name}
+                          </span>
+                          <button
+                            type="button"
+                            className="text-content-muted hover:text-red-600"
+                            onClick={() => setWaypoints((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 {origin?.lat && destination?.lat && (
                   <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} className="space-y-3">
                     <RouteMap 
                       origin={origin} 
                       destination={destination} 
                       routePolyline={routeData?.polylineArray}
+                      waypoints={waypoints}
                       alternativePolylines={routeOptions.map((o) => ({
                         id: o.id,
                         coords: o.polylineArray,
@@ -368,10 +483,91 @@ export default function TripForm() {
 
             {/* 2. Assignment Section */}
             <Card className="p-6">
-              <h2 className="text-lg font-semibold text-content mb-4 flex items-center gap-2">
-                <Truck className="w-5 h-5 text-brand-500" />
-                2. Assignment
-              </h2>
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <h2 className="text-lg font-semibold text-content flex items-center gap-2">
+                  <Truck className="w-5 h-5 text-brand-500" />
+                  2. Assignment
+                </h2>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  icon={<Sparkles className="w-3.5 h-3.5 text-brand-600" />}
+                  onClick={handleRecommendAssets}
+                  loading={recommendingAssets}
+                >
+                  Auto-Recommend
+                </Button>
+              </div>
+              {assetRecommendations && (
+                <div className="mb-4 p-3 rounded-lg bg-brand-50/40 border border-brand-200 space-y-3 text-xs">
+                  <div>
+                    <p className="font-semibold text-brand-900 mb-1.5">Top Ranked Trucks (Click to assign)</p>
+                    <div className="space-y-1.5">
+                      {(assetRecommendations.vehicles || []).slice(0, 3).map((rv) => (
+                        <button
+                          key={rv.vehicle_id}
+                          type="button"
+                          onClick={() => setFormData({ ...formData, vehicle_id: String(rv.vehicle_id) })}
+                          className={cn(
+                            "w-full text-left p-2 rounded border transition-colors flex items-center justify-between",
+                            String(formData.vehicle_id) === String(rv.vehicle_id)
+                              ? "border-brand-600 bg-white ring-1 ring-brand-500"
+                              : "border-border bg-white/80 hover:bg-white"
+                          )}
+                        >
+                          <div>
+                            <span className="font-mono font-semibold text-content">{rv.registration_number}</span>
+                            <span className="text-content-muted ml-2">
+                              {rv.estimated_mileage_kmpl} km/L
+                              {rv.deadhead_km != null ? ` • ${rv.deadhead_km} km away` : ''}
+                            </span>
+                          </div>
+                          <span className={cn(
+                            "px-1.5 py-0.5 rounded font-semibold",
+                            rv.suitability_status === 'SUITABLE' ? "bg-emerald-100 text-emerald-700" :
+                            rv.suitability_status === 'MARGINAL' ? "bg-amber-100 text-amber-700" : "bg-rose-100 text-rose-700"
+                          )}>
+                            {rv.score} pts
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-brand-900 mb-1.5">Top Ranked Drivers (Click to assign)</p>
+                    <div className="space-y-1.5">
+                      {(assetRecommendations.drivers || []).slice(0, 3).map((rd) => (
+                        <button
+                          key={rd.driver_id}
+                          type="button"
+                          onClick={() => setFormData({ ...formData, driver_id: String(rd.driver_id) })}
+                          className={cn(
+                            "w-full text-left p-2 rounded border transition-colors flex items-center justify-between",
+                            String(formData.driver_id) === String(rd.driver_id)
+                              ? "border-brand-600 bg-white ring-1 ring-brand-500"
+                              : "border-border bg-white/80 hover:bg-white"
+                          )}
+                        >
+                          <div>
+                            <span className="font-semibold text-content">{rd.name}</span>
+                            {rd.driver_score != null && (
+                              <span className="text-content-muted ml-2">Score {rd.driver_score}</span>
+                            )}
+                          </div>
+                          <span className={cn(
+                            "px-1.5 py-0.5 rounded font-semibold",
+                            rd.suitability_status === 'SUITABLE' ? "bg-emerald-100 text-emerald-700" :
+                            rd.suitability_status === 'MARGINAL' ? "bg-amber-100 text-amber-700" : "bg-rose-100 text-rose-700"
+                          )}>
+                            {rd.score} pts
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
               <div className="space-y-4">
                 <div>
                   <label className="block text-sm font-medium text-content mb-1">Assign Truck</label>
@@ -571,6 +767,8 @@ export default function TripForm() {
               intelligence={intelligence} 
               isLoading={evaluating} 
               error={evalError}
+              benchmark={benchmark}
+              onApplyQuote={(amt) => setFormData((prev) => ({ ...prev, revenue: String(Math.round(amt)) }))}
             />
             
             <div className="mt-6 flex justify-end gap-4">

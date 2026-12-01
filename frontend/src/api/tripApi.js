@@ -182,3 +182,55 @@ export const retryTripTelemetry = async (tripId) => {
   const trip = await api.post(`/v1/trips/${tripId}/retry-telemetry`, {});
   return normalizeTrip(trip);
 };
+
+export const getTripVerification = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/verification`);
+};
+
+export const createTrackingLink = async (tripId) => {
+  return await api.post(`/v1/trips/${tripId}/tracking-link`, {});
+};
+
+export const revokeTrackingLink = async (tripId) => {
+  return await api.delete(`/v1/trips/${tripId}/tracking-link`);
+};
+
+export const getPublicTracking = async (token) => {
+  return await api.get(`/v1/public/track/${encodeURIComponent(token)}`);
+};
+
+export const recommendTripAssets = async (payload) => {
+  return await api.post('/v1/trips/intelligence/recommend-assets', payload);
+};
+
+export const getCompanyIntelligenceSettings = async () => {
+  return await api.get('/v1/trips/intelligence/settings');
+};
+
+export const updateCompanyIntelligenceSettings = async (payload) => {
+  return await api.put('/v1/trips/intelligence/settings', payload);
+};
+
+export const updateTripDetails = async (tripId, payload) => {
+  const trip = await api.patch(`/v1/trips/${tripId}`, payload);
+  return normalizeTrip(trip);
+};
+
+export const getTripBreadcrumbs = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/telemetry-breadcrumbs`);
+};
+
+export const getTripSettlement = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/settlement`);
+};
+
+export const getCorridorBenchmark = async ({ origin_lat, origin_lng, destination_lat, destination_lng, radius_km = 25 }) => {
+  const q = new URLSearchParams({
+    origin_lat: String(origin_lat),
+    origin_lng: String(origin_lng),
+    destination_lat: String(destination_lat),
+    destination_lng: String(destination_lng),
+    radius_km: String(radius_km),
+  });
+  return await api.get(`/v1/trips/intelligence/corridor-benchmark?${q.toString()}`);
+};

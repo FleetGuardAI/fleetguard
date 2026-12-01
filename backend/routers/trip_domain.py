@@ -16,14 +16,38 @@ from services.trip_service import TripService
 from services.trip_intelligence_service import TripIntelligenceService
 from schemas.trip_domain import TripResponse, TripCreate, TripUpdated
 from schemas.trip_intelligence import TripIntelligenceResponse
-from schemas.pre_trip_intelligence import PreTripIntelligenceResponse, PreTripEvaluateRequest
+from schemas.pre_trip_intelligence import (
+    PreTripIntelligenceResponse,
+    PreTripEvaluateRequest,
+    AssetRecommendRequest,
+    AssetRecommendationResponse,
+    CompanyIntelligenceSettingsSchema,
+)
 from schemas.live_trip_intelligence import LiveTripIntelligenceResponse
 from services.auth_service import get_current_user, requires_role
 from models.user import User, UserRole
 from sqlalchemy.ext.asyncio import AsyncSession
+import secrets
 import uuid
 
 router = APIRouter(prefix="/v1", tags=["Trip Domain"])
+
+
+async def _broadcast_trip_event(company_id: int, event_name: str, trip) -> None:
+    """Safely push real-time trip updates over company fleet WebSocket."""
+    try:
+        from routers.ws_driver import owner_ws_manager
+        await owner_ws_manager.broadcast_to_company(company_id, {
+            "type": event_name,
+            "trip_id": trip.id,
+            "trip_business_id": trip.trip_id,
+            "status": trip.status.value if hasattr(trip.status, "value") else str(trip.status),
+            "vehicle_id": trip.vehicle_id,
+            "driver_id": trip.driver_id,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        })
+    except Exception:
+        pass
 
 
 async def _enrich_trip_responses(
@@ -227,6 +251,7 @@ async def create_trip(
         route_toll_estimate=payload.route_toll_estimate,
         route_provider=payload.route_provider,
         route_polyline=payload.route_polyline,
+        waypoints=[w.model_dump() for w in payload.waypoints] if payload.waypoints else None,
         
         planned_distance=payload.planned_distance,
         planned_start_time=payload.planned_start_time,
@@ -422,6 +447,7 @@ async def create_trip(
     await db.commit()
     await db.refresh(trip)
 
+    await _broadcast_trip_event(current_user.company_id, "trip_created", trip)
     return TripResponse.model_validate(trip)
 
 
@@ -635,8 +661,12 @@ async def update_trip(
         )
         db.add(event)
 
+    if payload.waypoints is not None:
+        trip.waypoints = [w.model_dump() for w in payload.waypoints]
+
     await db.commit()
     await db.refresh(trip)
+    await _broadcast_trip_event(current_user.company_id, "trip_status_changed", trip)
     return TripResponse.model_validate(trip)
 
 
@@ -680,6 +710,7 @@ async def cancel_trip(
     db.add(event)
     await db.commit()
     await db.refresh(trip)
+    await _broadcast_trip_event(current_user.company_id, "trip_status_changed", trip)
     return TripResponse.model_validate(trip)
 
 
@@ -809,3 +840,765 @@ async def retry_trip_telemetry(
     await db.refresh(trip)
     
     return TripResponse.model_validate(trip)
+
+
+# ===========================================================================
+# Best Truck & Driver Recommender (Pre-Dispatch)
+# ===========================================================================
+
+@router.post("/trips/intelligence/recommend-assets", response_model=AssetRecommendationResponse)
+async def recommend_dispatch_assets(
+    payload: AssetRecommendRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AssetRecommendationResponse:
+    """Rank eligible vehicles and drivers for a candidate trip."""
+    from services.dispatch_recommender_service import DispatchRecommenderService
+    svc = DispatchRecommenderService(db)
+    return await svc.recommend_assets(payload, current_user.company_id)
+
+
+# ===========================================================================
+# Per-Tenant Intelligence Configuration
+# ===========================================================================
+
+@router.get("/trips/intelligence/settings", response_model=CompanyIntelligenceSettingsSchema)
+async def get_company_intelligence_settings(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> CompanyIntelligenceSettingsSchema:
+    """Get company-level Trip Intelligence thresholds & assumptions."""
+    from services.trip_intelligence_config import load_company_intelligence_config
+    cfg = await load_company_intelligence_config(db, current_user.company_id)
+    return CompanyIntelligenceSettingsSchema(
+        take_margin_pct=cfg.take_margin_pct,
+        review_margin_pct=cfg.review_margin_pct,
+        target_margin_pct=cfg.target_margin_pct,
+        default_fuel_efficiency_kmpl=cfg.default_fuel_efficiency_kmpl,
+        default_fuel_price_per_liter=cfg.default_fuel_price_per_liter,
+        default_toll_rate_per_km=cfg.default_toll_rate_per_km,
+        default_operating_cost_per_km=cfg.default_operating_cost_per_km,
+        default_driver_cost_per_day=cfg.default_driver_cost_per_day,
+        default_avg_speed_kmph=cfg.default_avg_speed_kmph,
+        fuel_variance_warning_pct=cfg.fuel_variance_warning_pct,
+        fuel_variance_critical_pct=cfg.fuel_variance_critical_pct,
+        duration_variance_warning_pct=cfg.duration_variance_warning_pct,
+        duration_variance_critical_pct=cfg.duration_variance_critical_pct,
+        distance_variance_warning_pct=cfg.distance_variance_warning_pct,
+        cost_variance_warning_pct=cfg.cost_variance_warning_pct,
+        profit_erosion_warning_pct=cfg.profit_erosion_warning_pct,
+        profit_erosion_critical_pct=cfg.profit_erosion_critical_pct,
+        enable_empty_return_analysis=cfg.enable_empty_return_analysis,
+        enable_compliance_hard_block=cfg.enable_compliance_hard_block,
+    )
+
+
+@router.put("/trips/intelligence/settings", response_model=CompanyIntelligenceSettingsSchema)
+async def update_company_intelligence_settings(
+    payload: CompanyIntelligenceSettingsSchema,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+) -> CompanyIntelligenceSettingsSchema:
+    """Update company-level Trip Intelligence thresholds & cost assumptions."""
+    from sqlalchemy import select
+    from models.company_intelligence_config import CompanyIntelligenceConfig
+
+    stmt = select(CompanyIntelligenceConfig).where(
+        CompanyIntelligenceConfig.company_id == current_user.company_id
+    )
+    row = (await db.execute(stmt)).scalars().first()
+    data = payload.model_dump()
+    if row is None:
+        row = CompanyIntelligenceConfig(company_id=current_user.company_id, **data)
+        db.add(row)
+    else:
+        for k, v in data.items():
+            setattr(row, k, v)
+    await db.commit()
+    await db.refresh(row)
+    return CompanyIntelligenceSettingsSchema.model_validate(row)
+
+
+# ===========================================================================
+# Corridor Benchmark Leaderboard (25km Lane Clustering)
+# ===========================================================================
+
+@router.get("/trips/intelligence/corridor-benchmark")
+async def get_corridor_benchmark(
+    origin_lat: float = Query(..., ge=-90, le=90),
+    origin_lng: float = Query(..., ge=-180, le=180),
+    destination_lat: float = Query(..., ge=-90, le=90),
+    destination_lng: float = Query(..., ge=-180, le=180),
+    radius_km: float = Query(25.0, ge=1.0, le=150.0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Aggregate completed trip performance, avg margin, detention frequency, and top truck/driver pairs along a corridor."""
+    from sqlalchemy import select, desc
+    from models.trip_domain import Trip
+    from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
+    from models.vehicle_domain import Vehicle
+    from models.driver_domain import Driver
+    from services.deviation_service import haversine_distance
+
+    stmt = (
+        select(Trip)
+        .where(
+            Trip.company_id == current_user.company_id,
+            Trip.status == TripStatus.COMPLETED,
+            Trip.origin_lat.isnot(None),
+            Trip.destination_lat.isnot(None),
+        )
+        .order_by(desc(Trip.id))
+        .limit(300)
+    )
+    candidates = list((await db.execute(stmt)).scalars().all())
+
+    lane_trips = []
+    for t in candidates:
+        o_dist = haversine_distance(origin_lat, origin_lng, t.origin_lat, t.origin_lng) / 1000.0
+        d_dist = haversine_distance(destination_lat, destination_lng, t.destination_lat, t.destination_lng) / 1000.0
+        if o_dist <= radius_km and d_dist <= radius_km:
+            lane_trips.append(t)
+
+    if not lane_trips:
+        return {
+            "sample_trips": 0,
+            "radius_km": radius_km,
+            "avg_distance_km": None,
+            "avg_duration_hours": None,
+            "avg_revenue": None,
+            "avg_cost": None,
+            "avg_profit": None,
+            "avg_margin_pct": None,
+            "detention_rate_pct": 0.0,
+            "top_vehicles": [],
+            "top_drivers": [],
+        }
+
+    lane_ids = [t.id for t in lane_trips]
+    exp_rows = (
+        await db.execute(
+            select(Expense).where(
+                Expense.trip_id.in_(lane_ids),
+                Expense.status != ExpenseStatus.REJECTED,
+            )
+        )
+    ).scalars().all()
+
+    exp_by_trip: dict[int, float] = {}
+    detention_trips: set[int] = set()
+    for e in exp_rows:
+        amt = float(e.approved_amount if (e.status == ExpenseStatus.APPROVED and e.approved_amount is not None) else e.amount or 0.0)
+        exp_by_trip[e.trip_id] = exp_by_trip.get(e.trip_id, 0.0) + amt
+        if e.category == ExpenseCategory.DETENTION:
+            detention_trips.add(e.trip_id)
+
+    dists, durs, revs, costs, profits, margins = [], [], [], [], [], []
+    veh_stats: dict[int, dict] = {}
+    drv_stats: dict[int, dict] = {}
+
+    for t in lane_trips:
+        dist = t.actual_distance or t.route_distance_km or t.planned_distance
+        if dist and dist > 0:
+            dists.append(float(dist))
+        if t.actual_start_time and t.actual_end_time:
+            s_t = t.actual_start_time.replace(tzinfo=timezone.utc) if t.actual_start_time.tzinfo is None else t.actual_start_time
+            e_t = t.actual_end_time.replace(tzinfo=timezone.utc) if t.actual_end_time.tzinfo is None else t.actual_end_time
+            hrs = max(0.0, (e_t - s_t).total_seconds() / 3600.0)
+            if hrs > 0:
+                durs.append(hrs)
+        rev = float(t.revenue) if t.revenue is not None else None
+        cost = exp_by_trip.get(t.id)
+        if cost is None and t.planned_cost is not None:
+            cost = float(t.planned_cost)
+        if rev is not None:
+            revs.append(rev)
+        if cost is not None:
+            costs.append(cost)
+        margin_val = None
+        if rev is not None and cost is not None and rev > 0:
+            prof = rev - cost
+            margin_val = (prof / rev) * 100.0
+            profits.append(prof)
+            margins.append(margin_val)
+
+        if t.vehicle_id:
+            vs = veh_stats.setdefault(t.vehicle_id, {"trips": 0, "margins": [], "cpks": []})
+            vs["trips"] += 1
+            if margin_val is not None:
+                vs["margins"].append(margin_val)
+            if cost is not None and dist and dist > 0:
+                vs["cpks"].append(cost / dist)
+
+        if t.driver_id:
+            ds = drv_stats.setdefault(t.driver_id, {"trips": 0, "margins": []})
+            ds["trips"] += 1
+            if margin_val is not None:
+                ds["margins"].append(margin_val)
+
+    veh_map = {}
+    if veh_stats:
+        v_rows = (await db.execute(select(Vehicle).where(Vehicle.id.in_(list(veh_stats.keys()))))).scalars().all()
+        veh_map = {v.id: v.registration_number for v in v_rows}
+
+    drv_map = {}
+    if drv_stats:
+        d_rows = (await db.execute(select(Driver).where(Driver.id.in_(list(drv_stats.keys()))))).scalars().all()
+        drv_map = {d.id: d.name for d in d_rows}
+
+    top_vehicles = [
+        {
+            "vehicle_id": vid,
+            "registration_number": veh_map.get(vid, f"Truck #{vid}"),
+            "trips": st["trips"],
+            "avg_margin_pct": round(sum(st["margins"]) / len(st["margins"]), 1) if st["margins"] else None,
+            "avg_cost_per_km": round(sum(st["cpks"]) / len(st["cpks"]), 1) if st["cpks"] else None,
+        }
+        for vid, st in veh_stats.items()
+    ]
+    top_vehicles.sort(key=lambda x: (x["avg_margin_pct"] if x["avg_margin_pct"] is not None else -999, -(x["avg_cost_per_km"] or 999)), reverse=True)
+
+    top_drivers = [
+        {
+            "driver_id": did,
+            "name": drv_map.get(did, f"Driver #{did}"),
+            "trips": st["trips"],
+            "avg_margin_pct": round(sum(st["margins"]) / len(st["margins"]), 1) if st["margins"] else None,
+        }
+        for did, st in drv_stats.items()
+    ]
+    top_drivers.sort(key=lambda x: (x["avg_margin_pct"] if x["avg_margin_pct"] is not None else -999, x["trips"]), reverse=True)
+
+    return {
+        "sample_trips": len(lane_trips),
+        "radius_km": radius_km,
+        "avg_distance_km": round(sum(dists) / len(dists), 1) if dists else None,
+        "avg_duration_hours": round(sum(durs) / len(durs), 1) if durs else None,
+        "avg_revenue": round(sum(revs) / len(revs), 2) if revs else None,
+        "avg_cost": round(sum(costs) / len(costs), 2) if costs else None,
+        "avg_profit": round(sum(profits) / len(profits), 2) if profits else None,
+        "avg_margin_pct": round(sum(margins) / len(margins), 1) if margins else None,
+        "detention_rate_pct": round((len(detention_trips) / len(lane_trips)) * 100.0, 1),
+        "top_vehicles": top_vehicles[:3],
+        "top_drivers": top_drivers[:3],
+    }
+
+
+# ===========================================================================
+# Chronological GPS Breadcrumb Replay & Stop Pins
+# ===========================================================================
+
+@router.get("/trips/{trip_id}/telemetry-breadcrumbs")
+async def get_trip_telemetry_breadcrumbs(
+    trip_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return chronological GPS breadcrumbs and detected stationary stops during the trip window."""
+    from sqlalchemy import select, asc
+    from models.trip_domain import Trip
+    from models.location_tracking import DriverLocation, VehicleLocation
+
+    trip = await db.get(Trip, trip_id)
+    if not trip or trip.company_id != current_user.company_id:
+        raise HTTPException(404, f"Trip {trip_id} not found")
+
+    start_ts = trip.actual_start_time or trip.planned_start_time
+    if not start_ts:
+        return {"trip_id": trip.id, "total_points": 0, "points": [], "stops": []}
+    if start_ts.tzinfo is None:
+        start_ts = start_ts.replace(tzinfo=timezone.utc)
+
+    end_ts = trip.actual_end_time or datetime.now(timezone.utc)
+    if end_ts.tzinfo is None:
+        end_ts = end_ts.replace(tzinfo=timezone.utc)
+
+    raw_rows = []
+    if trip.vehicle_id:
+        stmt_v = (
+            select(VehicleLocation)
+            .where(
+                VehicleLocation.company_id == current_user.company_id,
+                VehicleLocation.vehicle_id == trip.vehicle_id,
+                VehicleLocation.timestamp >= start_ts,
+                VehicleLocation.timestamp <= end_ts,
+            )
+            .order_by(asc(VehicleLocation.timestamp))
+            .limit(2000)
+        )
+        raw_rows = list((await db.execute(stmt_v)).scalars().all())
+
+    if not raw_rows and trip.driver_id:
+        stmt_d = (
+            select(DriverLocation)
+            .where(
+                DriverLocation.company_id == current_user.company_id,
+                DriverLocation.driver_id == trip.driver_id,
+                DriverLocation.timestamp >= start_ts,
+                DriverLocation.timestamp <= end_ts,
+            )
+            .order_by(asc(DriverLocation.timestamp))
+            .limit(2000)
+        )
+        raw_rows = list((await db.execute(stmt_d)).scalars().all())
+
+    # Detect stationary dwell windows (>= 10 min at <= 2 km/h)
+    stops = []
+    dwell_start = None
+    dwell_prev = None
+    for row in raw_rows:
+        spd = float(row.speed or 0.0)
+        ts = row.timestamp.replace(tzinfo=timezone.utc) if row.timestamp.tzinfo is None else row.timestamp
+        if spd <= 2.0:
+            if dwell_start is None:
+                dwell_start = (row, ts)
+            dwell_prev = (row, ts)
+        else:
+            if dwell_start and dwell_prev:
+                dur_min = (dwell_prev[1] - dwell_start[1]).total_seconds() / 60.0
+                if dur_min >= 10.0:
+                    stops.append({
+                        "lat": dwell_start[0].latitude,
+                        "lng": dwell_start[0].longitude,
+                        "started_at": dwell_start[1].isoformat(),
+                        "ended_at": dwell_prev[1].isoformat(),
+                        "duration_minutes": round(dur_min, 1),
+                    })
+            dwell_start = None
+            dwell_prev = None
+
+    if dwell_start and dwell_prev:
+        dur_min = (dwell_prev[1] - dwell_start[1]).total_seconds() / 60.0
+        if dur_min >= 10.0:
+            stops.append({
+                "lat": dwell_start[0].latitude,
+                "lng": dwell_start[0].longitude,
+                "started_at": dwell_start[1].isoformat(),
+                "ended_at": dwell_prev[1].isoformat(),
+                "duration_minutes": round(dur_min, 1),
+            })
+
+    # Downsample to <= 250 points for smooth map polyline rendering
+    total = len(raw_rows)
+    step = max(1, (total + 249) // 250)
+    sampled = raw_rows[::step]
+    if total > 1 and sampled[-1] is not raw_rows[-1]:
+        sampled.append(raw_rows[-1])
+
+    points = [
+        {
+            "lat": p.latitude,
+            "lng": p.longitude,
+            "speed": p.speed,
+            "timestamp": p.timestamp.isoformat() if p.timestamp else None,
+        }
+        for p in sampled
+    ]
+    return {
+        "trip_id": trip.id,
+        "total_points": total,
+        "points": points,
+        "stops": stops,
+    }
+
+
+# ===========================================================================
+# Trip Driver Advance, Wallet & Payment Settlement Summary
+# ===========================================================================
+
+@router.get("/trips/{trip_id}/settlement")
+async def get_trip_settlement_summary(
+    trip_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return trip-linked driver advances, wallet payouts, expense approvals, and customer invoice balance."""
+    from sqlalchemy import select, or_, desc
+    from models.trip_domain import Trip
+    from models.expense_domain import Expense, ExpenseStatus
+    from models.payment_domain import (
+        DriverAdvance,
+        PaymentLifecycleStatus,
+        PaymentTransaction,
+        PaymentTransactionType,
+    )
+    from models.driver_wallet import TransactionStatus, WalletTransaction
+    from models.proof_of_delivery import ProofOfDelivery
+
+    trip = await db.get(Trip, trip_id)
+    if not trip or trip.company_id != current_user.company_id:
+        raise HTTPException(404, f"Trip {trip_id} not found")
+
+    expenses = list(
+        (await db.execute(select(Expense).where(Expense.trip_id == trip.id, Expense.company_id == current_user.company_id)))
+        .scalars()
+        .all()
+    )
+    approved_expenses_total = round(
+        sum(float(e.approved_amount if e.approved_amount is not None else e.amount or 0.0) for e in expenses if e.status == ExpenseStatus.APPROVED),
+        2,
+    )
+    pending_expenses_total = round(
+        sum(float(e.amount or 0.0) for e in expenses if e.status in (ExpenseStatus.PENDING, ExpenseStatus.SUBMITTED)),
+        2,
+    )
+    rejected_expenses_total = round(
+        sum(float(e.amount or 0.0) for e in expenses if e.status == ExpenseStatus.REJECTED),
+        2,
+    )
+
+    advances = list(
+        (
+            await db.execute(
+                select(DriverAdvance)
+                .where(DriverAdvance.company_id == current_user.company_id, DriverAdvance.trip_id == trip.id)
+                .order_by(desc(DriverAdvance.created_at))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    advance_disbursed_total = round(sum(float(a.disbursed_amount or a.amount or 0.0) for a in advances), 2)
+
+    wallet_rows = []
+    if trip.driver_id:
+        wallet_rows = list(
+            (
+                await db.execute(
+                    select(WalletTransaction)
+                    .where(
+                        WalletTransaction.company_id == current_user.company_id,
+                        WalletTransaction.driver_id == trip.driver_id,
+                        or_(
+                            WalletTransaction.reference_id == trip.trip_id,
+                            WalletTransaction.reference_id == str(trip.id),
+                        ),
+                    )
+                    .order_by(desc(WalletTransaction.created_at))
+                )
+            )
+            .scalars()
+            .all()
+        )
+    wallet_advance_total = round(
+        sum(
+            float(w.amount or 0.0)
+            for w in wallet_rows
+            if w.status in (TransactionStatus.APPROVED, TransactionStatus.COMPLETED)
+            and w.transaction_type.value == "ADVANCE"
+        ),
+        2,
+    )
+    total_driver_advances = round(advance_disbursed_total + wallet_advance_total, 2)
+
+    payments = list(
+        (
+            await db.execute(
+                select(PaymentTransaction)
+                .where(PaymentTransaction.company_id == current_user.company_id, PaymentTransaction.trip_id == trip.id)
+                .order_by(desc(PaymentTransaction.transaction_date))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    completed_pay_statuses = {
+        PaymentLifecycleStatus.COMPLETED,
+    }
+    driver_settled_total = round(
+        sum(
+            float(p.net_amount or 0.0)
+            for p in payments
+            if p.transaction_type in (PaymentTransactionType.DRIVER_SETTLEMENT, PaymentTransactionType.EXPENSE_REIMBURSEMENT)
+            and p.status in completed_pay_statuses
+        ),
+        2,
+    )
+    customer_received_total = round(
+        sum(
+            float(p.net_amount or 0.0)
+            for p in payments
+            if p.transaction_type == PaymentTransactionType.CUSTOMER_RECEIPT
+            and p.status in completed_pay_statuses
+        ),
+        2,
+    )
+
+    net_driver_payable = round(approved_expenses_total - total_driver_advances - driver_settled_total, 2)
+    rev = float(trip.revenue) if trip.revenue is not None else None
+    customer_receivable_balance = round(max(0.0, rev - customer_received_total), 2) if rev is not None else None
+
+    pod_submitted = (
+        await db.execute(select(ProofOfDelivery.id).where(ProofOfDelivery.trip_id == trip.id))
+    ).scalar_one_or_none() is not None
+
+    return {
+        "trip_id": trip.id,
+        "trip_business_id": trip.trip_id,
+        "pod_submitted": pod_submitted,
+        "approved_expenses_total": approved_expenses_total,
+        "pending_expenses_total": pending_expenses_total,
+        "rejected_expenses_total": rejected_expenses_total,
+        "advance_disbursed_total": total_driver_advances,
+        "driver_settled_total": driver_settled_total,
+        "net_driver_payable": net_driver_payable,
+        "revenue": rev,
+        "customer_received_total": customer_received_total,
+        "customer_receivable_balance": customer_receivable_balance,
+        "advances": [
+            {
+                "id": a.id,
+                "business_id": a.business_id,
+                "amount": float(a.amount or 0.0),
+                "disbursed_amount": float(a.disbursed_amount or 0.0),
+                "purpose": a.purpose.value if hasattr(a.purpose, "value") else str(a.purpose),
+                "status": a.status.value if hasattr(a.status, "value") else str(a.status),
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+            }
+            for a in advances
+        ],
+        "wallet_transactions": [
+            {
+                "id": w.id,
+                "transaction_type": w.transaction_type.value if hasattr(w.transaction_type, "value") else str(w.transaction_type),
+                "amount": float(w.amount or 0.0),
+                "status": w.status.value if hasattr(w.status, "value") else str(w.status),
+                "description": w.description,
+                "created_at": w.created_at.isoformat() if w.created_at else None,
+            }
+            for w in wallet_rows
+        ],
+        "payment_transactions": [
+            {
+                "id": p.id,
+                "business_id": p.business_id,
+                "transaction_type": p.transaction_type.value if hasattr(p.transaction_type, "value") else str(p.transaction_type),
+                "recipient_name": p.recipient_name,
+                "net_amount": float(p.net_amount or 0.0),
+                "status": p.status.value if hasattr(p.status, "value") else str(p.status),
+                "transaction_date": p.transaction_date.isoformat() if p.transaction_date else None,
+            }
+            for p in payments
+        ],
+    }
+
+
+# ===========================================================================
+# Verification Bundle (POD, Start Selfie, Inspections)
+# ===========================================================================
+
+@router.get("/trips/{trip_id}/verification")
+async def get_trip_verification_bundle(
+    trip_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Retrieve Proof of Delivery, start selfie, and vehicle inspections for a trip."""
+    from sqlalchemy import select, desc
+    from models.trip_domain import Trip
+    from models.proof_of_delivery import ProofOfDelivery
+    from models.trip_start_selfie import TripStartSelfie
+    from models.vehicle_inspection import VehicleInspection
+
+    trip = await db.get(Trip, trip_id)
+    if not trip or trip.company_id != current_user.company_id:
+        raise HTTPException(404, f"Trip {trip_id} not found")
+
+    pod_row = (
+        await db.execute(
+            select(ProofOfDelivery).where(
+                ProofOfDelivery.trip_id == trip.id,
+                ProofOfDelivery.company_id == current_user.company_id,
+            )
+        )
+    ).scalars().first()
+
+    selfie_row = (
+        await db.execute(
+            select(TripStartSelfie)
+            .where(
+                TripStartSelfie.trip_id == trip.id,
+                TripStartSelfie.company_id == current_user.company_id,
+            )
+            .order_by(desc(TripStartSelfie.captured_at))
+            .limit(1)
+        )
+    ).scalars().first()
+
+    inspections = []
+    if trip.vehicle_id:
+        ref_start = (trip.actual_start_time or trip.planned_start_time or trip.created_at or datetime.now(timezone.utc)) - timedelta(hours=24)
+        insp_stmt = (
+            select(VehicleInspection)
+            .where(
+                VehicleInspection.vehicle_id == trip.vehicle_id,
+                VehicleInspection.company_id == current_user.company_id,
+                VehicleInspection.created_at >= ref_start,
+            )
+            .order_by(desc(VehicleInspection.created_at))
+            .limit(5)
+        )
+        inspections = [
+            {
+                "id": ins.id,
+                "inspection_type": ins.inspection_type.value if hasattr(ins.inspection_type, "value") else str(ins.inspection_type),
+                "overall_status": ins.overall_status.value if hasattr(ins.overall_status, "value") else str(ins.overall_status),
+                "items": ins.items or [],
+                "notes": ins.notes,
+                "created_at": ins.created_at.isoformat() if ins.created_at else None,
+            }
+            for ins in (await db.execute(insp_stmt)).scalars().all()
+        ]
+
+    pod_data = None
+    if pod_row:
+        pod_data = {
+            "id": pod_row.id,
+            "signature_url": pod_row.signature_url,
+            "photos": pod_row.photos or [],
+            "invoice_url": pod_row.invoice_url,
+            "remarks": pod_row.remarks,
+            "receiver_name": pod_row.receiver_name,
+            "created_at": pod_row.created_at.isoformat() if getattr(pod_row, "created_at", None) else None,
+        }
+
+    selfie_url = selfie_row.selfie_url if selfie_row else trip.start_selfie_url
+    selfie_data = (
+        {
+            "selfie_url": selfie_url,
+            "verification_status": selfie_row.verification_status if selfie_row else "RECORDED",
+            "captured_at": selfie_row.captured_at.isoformat() if selfie_row and selfie_row.captured_at else None,
+        }
+        if selfie_url
+        else None
+    )
+
+    missing_items = []
+    if not pod_data:
+        missing_items.append("Proof of Delivery (POD)")
+    elif not pod_data.get("signature_url") and not pod_data.get("invoice_url"):
+        missing_items.append("Customer Signature or Delivery Invoice")
+
+    return {
+        "trip_id": trip.id,
+        "trip_business_id": trip.trip_id,
+        "pod": pod_data,
+        "start_selfie": selfie_data,
+        "inspections": inspections,
+        "settlement_readiness": {
+            "ready": len(missing_items) == 0,
+            "missing_items": missing_items,
+        },
+    }
+
+
+# ===========================================================================
+# Shareable Live Consignee Tracking Link
+# ===========================================================================
+
+@router.post("/trips/{trip_id}/tracking-link")
+async def create_or_get_tracking_link(
+    trip_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Generate or retrieve a scoped read-only public tracking link for consignee visibility."""
+    from models.trip_domain import Trip
+    trip = await db.get(Trip, trip_id)
+    if not trip or trip.company_id != current_user.company_id:
+        raise HTTPException(404, f"Trip {trip_id} not found")
+
+    now = datetime.now(timezone.utc)
+    exp = trip.tracking_share_expires_at
+    if exp and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+
+    if not trip.tracking_share_token or (exp and exp < now):
+        trip.tracking_share_token = secrets.token_urlsafe(24)
+        trip.tracking_share_expires_at = now + timedelta(days=7)
+        await db.commit()
+        await db.refresh(trip)
+
+    return {
+        "token": trip.tracking_share_token,
+        "expires_at": trip.tracking_share_expires_at.isoformat() if trip.tracking_share_expires_at else None,
+        "share_path": f"/track/{trip.tracking_share_token}",
+    }
+
+
+@router.delete("/trips/{trip_id}/tracking-link")
+async def revoke_tracking_link(
+    trip_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Revoke the public tracking link for a trip."""
+    from models.trip_domain import Trip
+    trip = await db.get(Trip, trip_id)
+    if not trip or trip.company_id != current_user.company_id:
+        raise HTTPException(404, f"Trip {trip_id} not found")
+
+    trip.tracking_share_token = None
+    trip.tracking_share_expires_at = None
+    await db.commit()
+    return {"revoked": True}
+
+
+@router.get("/public/track/{token}")
+async def public_track_trip(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Public unauthenticated read-only consignee tracking view strictly scoped by token."""
+    from sqlalchemy import select
+    from models.trip_domain import Trip
+    from models.proof_of_delivery import ProofOfDelivery
+
+    if not token or len(token) < 16:
+        raise HTTPException(404, "Invalid tracking token")
+
+    trip = (
+        await db.execute(select(Trip).where(Trip.tracking_share_token == token))
+    ).scalars().first()
+    if not trip:
+        raise HTTPException(404, "Tracking link not found or revoked")
+
+    now = datetime.now(timezone.utc)
+    exp = trip.tracking_share_expires_at
+    if exp:
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp < now:
+            raise HTTPException(410, "Tracking link has expired")
+
+    enriched = (await _enrich_trip_responses([trip], db, include_eta=True))[0]
+    pod_exists = (
+        await db.execute(
+            select(ProofOfDelivery.id).where(ProofOfDelivery.trip_id == trip.id)
+        )
+    ).scalar_one_or_none() is not None
+
+    # Strictly return only safe consignee shipment tracking metadata (zero financials/PII)
+    return {
+        "trip_id": trip.trip_id,
+        "status": trip.status.value,
+        "origin_location": trip.origin_location,
+        "origin_lat": trip.origin_lat,
+        "origin_lng": trip.origin_lng,
+        "destination_location": trip.destination_location,
+        "destination_lat": trip.destination_lat,
+        "destination_lng": trip.destination_lng,
+        "route_polyline": trip.route_polyline,
+        "distance_km": trip.actual_distance or trip.route_distance_km or trip.planned_distance,
+        "progress_pct": enriched.progress_pct,
+        "current_lat": enriched.current_lat,
+        "current_lng": enriched.current_lng,
+        "estimated_arrival_time": enriched.estimated_arrival_time.isoformat() if enriched.estimated_arrival_time else None,
+        "actual_start_time": trip.actual_start_time.isoformat() if trip.actual_start_time else None,
+        "actual_end_time": trip.actual_end_time.isoformat() if trip.actual_end_time else None,
+        "planned_end_time": trip.planned_end_time.isoformat() if trip.planned_end_time else None,
+        "receiver_city": trip.receiver_city,
+        "truck_plate": enriched.truck_plate,
+        "pod_submitted": pod_exists,
+    }

@@ -1,7 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Eye, Route, MapPin, Calendar, Clock, CheckCircle, Navigation } from 'lucide-react';
+import {
+  Plus, Eye, Route, MapPin, Calendar, Clock, CheckCircle, Navigation, Wifi,
+  Download, TrendingUp, AlertTriangle, Truck, IndianRupee, Filter
+} from 'lucide-react';
 import { getTrips } from '@/api/tripApi';
+import { useFleetWebSocket } from '@/hooks/useFleetWebSocket';
 import { Table } from '@/components/ui/Table';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -26,9 +30,16 @@ export default function TripList() {
   // Filters
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState('all'); // all, on-trip, completed, scheduled
+  const [vehicleFilter, setVehicleFilter] = useState('');
+  const [driverFilter, setDriverFilter] = useState('');
+  const [decisionFilter, setDecisionFilter] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
-  const loadTrips = async () => {
-    setLoading(true);
+  const lastWsSyncRef = useRef(0);
+
+  const loadTrips = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setErr(null);
     try {
       const data = await getTrips({
@@ -37,16 +48,112 @@ export default function TripList() {
       });
       setTrips(data);
     } catch (e) {
-      setErr(e);
-      error('Load Error', 'Failed to retrieve dispatch trips.');
+      if (!silent) {
+        setErr(e);
+        error('Load Error', 'Failed to retrieve dispatch trips.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  };
+  }, [search, activeTab]);
 
   useEffect(() => {
-    loadTrips();
-  }, [search, activeTab]);
+    loadTrips(false);
+  }, [loadTrips]);
+
+  const { connected: wsConnected } = useFleetWebSocket((msg) => {
+    if (['trip_created', 'trip_status_changed', 'route_deviation_updated'].includes(msg.type)) {
+      loadTrips(true);
+    } else if (msg.type === 'location_update') {
+      const nowMs = Date.now();
+      if (nowMs - lastWsSyncRef.current > 8000) {
+        lastWsSyncRef.current = nowMs;
+        loadTrips(true);
+      }
+    }
+  });
+
+  const vehicleOptions = useMemo(() => {
+    const map = new Map();
+    trips.forEach((t) => {
+      if (t.truck_id && !map.has(String(t.truck_id))) {
+        map.set(String(t.truck_id), t.truck_plate || `Vehicle #${t.truck_id}`);
+      }
+    });
+    return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
+  }, [trips]);
+
+  const driverOptions = useMemo(() => {
+    const map = new Map();
+    trips.forEach((t) => {
+      if (t.driver_id && !map.has(String(t.driver_id))) {
+        map.set(String(t.driver_id), t.driver_name || `Driver #${t.driver_id}`);
+      }
+    });
+    return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
+  }, [trips]);
+
+  const filteredTrips = useMemo(() => {
+    return trips.filter((t) => {
+      if (vehicleFilter && String(t.truck_id || '') !== vehicleFilter) return false;
+      if (driverFilter && String(t.driver_id || '') !== driverFilter) return false;
+      if (decisionFilter && (t.recommendation_decision || '') !== decisionFilter) return false;
+      const refDate = t.start_date || t.planned_start_time;
+      if (dateFrom && refDate) {
+        if (new Date(refDate) < new Date(dateFrom)) return false;
+      }
+      if (dateTo && refDate) {
+        const endOfTo = new Date(dateTo);
+        endOfTo.setHours(23, 59, 59, 999);
+        if (new Date(refDate) > endOfTo) return false;
+      }
+      return true;
+    });
+  }, [trips, vehicleFilter, driverFilter, decisionFilter, dateFrom, dateTo]);
+
+  const kpis = useMemo(() => {
+    const activeCount = filteredTrips.filter((t) => t.status === 'on-trip').length;
+    const riskCount = filteredTrips.filter((t) => ['REVIEW', 'AVOID'].includes(t.recommendation_decision)).length;
+    const totalRev = filteredTrips.reduce((s, t) => s + (Number(t.revenue) || 0), 0);
+    const margins = filteredTrips.filter((t) => t.expected_margin != null).map((t) => Number(t.expected_margin));
+    const avgMargin = margins.length > 0 ? margins.reduce((a, b) => a + b, 0) / margins.length : null;
+    return { total: filteredTrips.length, activeCount, riskCount, totalRev, avgMargin };
+  }, [filteredTrips]);
+
+  const handleExportCsv = () => {
+    const safeCell = (val) => {
+      const s = val == null ? '' : String(val);
+      const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'Trip ID', 'Route', 'Distance (km)', 'Vehicle', 'Driver',
+      'Dispatch Date', 'Revenue (INR)', 'Expected Cost (INR)', 'Expected Profit (INR)',
+      'Expected Margin (%)', 'Intel Decision', 'Status'
+    ];
+    const rows = filteredTrips.map((t) => [
+      t.trip_id,
+      t.route_name || `${t.start_point || ''} -> ${t.end_point || ''}`,
+      t.distance_km ?? '',
+      t.truck_plate || '',
+      t.driver_name || '',
+      t.start_date ? new Date(t.start_date).toISOString().slice(0, 10) : '',
+      t.revenue ?? '',
+      t.expected_cost ?? '',
+      t.expected_profit ?? '',
+      t.expected_margin != null ? Number(t.expected_margin).toFixed(1) : '',
+      t.recommendation_decision || '',
+      getStatusLabel(t.status),
+    ]);
+    const csv = [headers.map(safeCell).join(','), ...rows.map((r) => r.map(safeCell).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fleetguard_trips_pnl_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   // Pagination hook
   const {
@@ -57,9 +164,9 @@ export default function TripList() {
     endIndex,
     goToPage,
     changePageSize
-  } = usePagination({ totalItems: trips.length, initialPageSize: 10 });
+  } = usePagination({ totalItems: filteredTrips.length, initialPageSize: 10 });
 
-  const paginatedTrips = trips.slice(startIndex, endIndex);
+  const paginatedTrips = filteredTrips.slice(startIndex, endIndex);
 
   const getStatusVariant = (status) => {
     if (status === 'on-trip') return 'brand';
@@ -241,12 +348,25 @@ export default function TripList() {
           <p className="text-sm text-content-secondary mt-0.5">Plan, dispatch, and track cargo routes across the country.</p>
         </div>
         <div className="flex items-center gap-2">
+          {wsConnected && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium">
+              <Wifi className="h-3 w-3 animate-pulse" /> Live
+            </span>
+          )}
+          <Button
+            variant="outline"
+            icon={<Download className="h-4 w-4" />}
+            onClick={handleExportCsv}
+            disabled={filteredTrips.length === 0}
+          >
+            Export P&amp;L CSV
+          </Button>
           <Button
             variant="outline"
             icon={<Navigation className="h-4 w-4 text-brand-600" />}
             onClick={() => navigate('/dashboard?expand=true')}
           >
-            GPS Tracking & Playback
+            GPS Tracking &amp; Playback
           </Button>
           <Button
             variant="primary"
@@ -256,6 +376,44 @@ export default function TripList() {
             Dispatch Cargo
           </Button>
         </div>
+      </div>
+
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Card className="p-4 flex items-center justify-between">
+          <div>
+            <p className="text-xs text-content-secondary">Active / Filtered Trips</p>
+            <p className="text-xl font-bold text-content mt-0.5">
+              {kpis.activeCount} <span className="text-xs font-normal text-content-muted">/ {kpis.total}</span>
+            </p>
+          </div>
+          <Truck className="h-5 w-5 text-brand-600 opacity-80" />
+        </Card>
+        <Card className="p-4 flex items-center justify-between">
+          <div>
+            <p className="text-xs text-content-secondary">Booked Revenue</p>
+            <p className="text-xl font-bold text-content mt-0.5">₹{Math.round(kpis.totalRev).toLocaleString('en-IN')}</p>
+          </div>
+          <IndianRupee className="h-5 w-5 text-emerald-600 opacity-80" />
+        </Card>
+        <Card className="p-4 flex items-center justify-between">
+          <div>
+            <p className="text-xs text-content-secondary">Avg Expected Margin</p>
+            <p className="text-xl font-bold text-content mt-0.5">
+              {kpis.avgMargin != null ? `${kpis.avgMargin.toFixed(1)}%` : '—'}
+            </p>
+          </div>
+          <TrendingUp className="h-5 w-5 text-indigo-600 opacity-80" />
+        </Card>
+        <Card className="p-4 flex items-center justify-between">
+          <div>
+            <p className="text-xs text-content-secondary">At-Risk / Review</p>
+            <p className={cn("text-xl font-bold mt-0.5", kpis.riskCount > 0 ? "text-amber-600" : "text-content")}>
+              {kpis.riskCount}
+            </p>
+          </div>
+          <AlertTriangle className={cn("h-5 w-5 opacity-80", kpis.riskCount > 0 ? "text-amber-500" : "text-content-muted")} />
+        </Card>
       </div>
 
       {/* Tabs Menu */}
@@ -277,13 +435,76 @@ export default function TripList() {
       </div>
 
       {/* Filters Toolbar */}
-      <Card className="p-4 flex flex-col md:flex-row gap-4 items-center justify-between">
-        <SearchBox
-          value={search}
-          onChange={setSearch}
-          placeholder="Search route name, truck plate, driver..."
-          className="w-full md:max-w-xs"
-        />
+      <Card className="p-4 space-y-3">
+        <div className="flex flex-wrap gap-3 items-center justify-between">
+          <SearchBox
+            value={search}
+            onChange={setSearch}
+            placeholder="Search route name, truck plate, driver..."
+            className="w-full md:max-w-xs"
+          />
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Filter className="h-3.5 w-3.5 text-content-muted hidden sm:block" />
+            <select
+              aria-label="Filter by vehicle"
+              value={vehicleFilter}
+              onChange={(e) => setVehicleFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-border bg-white text-content text-xs"
+            >
+              <option value="">All Vehicles</option>
+              {vehicleOptions.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+            </select>
+            <select
+              aria-label="Filter by driver"
+              value={driverFilter}
+              onChange={(e) => setDriverFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-border bg-white text-content text-xs"
+            >
+              <option value="">All Drivers</option>
+              {driverOptions.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+            </select>
+            <select
+              aria-label="Filter by decision"
+              value={decisionFilter}
+              onChange={(e) => setDecisionFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-border bg-white text-content text-xs"
+            >
+              <option value="">All Decisions</option>
+              <option value="TAKE">TAKE</option>
+              <option value="REVIEW">REVIEW</option>
+              <option value="AVOID">AVOID</option>
+            </select>
+            <input
+              type="date"
+              aria-label="From date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="px-2 py-1 rounded-lg border border-border bg-white text-content text-xs"
+            />
+            <input
+              type="date"
+              aria-label="To date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="px-2 py-1 rounded-lg border border-border bg-white text-content text-xs"
+            />
+            {(vehicleFilter || driverFilter || decisionFilter || dateFrom || dateTo) && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setVehicleFilter('');
+                  setDriverFilter('');
+                  setDecisionFilter('');
+                  setDateFrom('');
+                  setDateTo('');
+                }}
+              >
+                Clear
+              </Button>
+            )}
+          </div>
+        </div>
       </Card>
 
       {/* Main Table */}
@@ -292,7 +513,7 @@ export default function TripList() {
           <div className="p-6">
             <SkeletonTable rows={5} cols={6} />
           </div>
-        ) : trips.length === 0 ? (
+        ) : filteredTrips.length === 0 ? (
           <EmptyState
             title="No Trips Recorded"
             description="There are no dispatches matching the filter selections."
@@ -312,7 +533,7 @@ export default function TripList() {
                 page={page}
                 totalPages={totalPages}
                 pageSize={pageSize}
-                totalItems={trips.length}
+                totalItems={filteredTrips.length}
                 onPageChange={goToPage}
                 onPageSizeChange={changePageSize}
               />

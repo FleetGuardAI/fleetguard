@@ -21,6 +21,8 @@ const createCustomIcon = (type) => {
   const isOrigin = type === 'origin';
   const isVehicle = type === 'vehicle';
   const isDeviation = type === 'deviation';
+  const isWaypoint = type === 'waypoint';
+  const isStop = type === 'stop';
 
   const bgRing = isOrigin
     ? 'bg-blue-500'
@@ -28,6 +30,10 @@ const createCustomIcon = (type) => {
     ? 'bg-emerald-500'
     : isDeviation
     ? 'bg-amber-500'
+    : isWaypoint
+    ? 'bg-indigo-500'
+    : isStop
+    ? 'bg-orange-500'
     : 'bg-red-500';
   const bgBadge = isOrigin
     ? 'bg-blue-600 border-blue-400'
@@ -35,6 +41,10 @@ const createCustomIcon = (type) => {
     ? 'bg-emerald-600 border-emerald-300'
     : isDeviation
     ? 'bg-amber-600 border-amber-300'
+    : isWaypoint
+    ? 'bg-indigo-600 border-indigo-300'
+    : isStop
+    ? 'bg-orange-600 border-orange-300'
     : 'bg-red-600 border-red-400';
 
   const iconHtml = renderToStaticMarkup(
@@ -65,6 +75,9 @@ export function RouteMap({
   alternativePolylines = [], // [{ id, coords, color, isSelected, label }]
   currentPosition = null, // { lat, lng, label }
   deviationMarkers = [], // [{ event_id, last_latitude, last_longitude, status, distance_from_route_meters }]
+  waypoints = [], // [{ name, lat, lng, stop_type, notes }]
+  breadcrumbsPolyline = [], // Array of [lat, lng] actual GPS trace
+  stopMarkers = [], // [{ lat, lng, duration_minutes, started_at, ended_at }]
   className 
 }) {
   const defaultCenter = useMemo(() => [20.5937, 78.9629], []); // India center
@@ -74,6 +87,15 @@ export function RouteMap({
     if (origin?.lat && origin?.lng) b.push([origin.lat, origin.lng]);
     if (destination?.lat && destination?.lng) b.push([destination.lat, destination.lng]);
     if (currentPosition?.lat && currentPosition?.lng) b.push([currentPosition.lat, currentPosition.lng]);
+    if (waypoints && waypoints.length > 0) {
+      waypoints.forEach((w) => {
+        if (w?.lat && w?.lng) b.push([w.lat, w.lng]);
+      });
+    }
+    if (breadcrumbsPolyline && breadcrumbsPolyline.length > 0) {
+      b.push(breadcrumbsPolyline[0]);
+      b.push(breadcrumbsPolyline[breadcrumbsPolyline.length - 1]);
+    }
     if (routePolyline && routePolyline.length > 0) {
       b.push(routePolyline[0]);
       b.push(routePolyline[Math.floor(routePolyline.length / 2)]);
@@ -85,7 +107,7 @@ export function RouteMap({
       });
     }
     return b.length > 1 ? b : null;
-  }, [origin, destination, routePolyline, currentPosition, deviationMarkers]);
+  }, [origin, destination, routePolyline, currentPosition, deviationMarkers, waypoints, breadcrumbsPolyline]);
 
   return (
     <div className={cn("w-full h-[300px] rounded-xl overflow-hidden border border-border shadow-inner relative z-0", className)}>
@@ -143,6 +165,43 @@ export function RouteMap({
             lineJoin="round"
           />
         )}
+
+        {breadcrumbsPolyline && breadcrumbsPolyline.length > 1 && (
+          <Polyline
+            positions={breadcrumbsPolyline}
+            color="#0D9488" // teal-600 actual GPS trace
+            weight={4}
+            opacity={0.9}
+            lineJoin="round"
+          />
+        )}
+
+        {(waypoints || []).map((wp, idx) => (
+          wp?.lat && wp?.lng ? (
+            <Marker key={`wp-${idx}`} position={[wp.lat, wp.lng]} icon={createCustomIcon('waypoint')}>
+              <Popup className="custom-leaflet-popup">
+                <p className="font-semibold text-sm m-0">Stop #{idx + 1}: {wp.stop_type || 'STOP'}</p>
+                <p className="text-xs text-content-muted m-0">{wp.name}</p>
+                {wp.notes && <p className="text-xs text-content-muted m-0 mt-0.5">{wp.notes}</p>}
+              </Popup>
+            </Marker>
+          ) : null
+        ))}
+
+        {(stopMarkers || []).map((st, idx) => (
+          st?.lat && st?.lng ? (
+            <Marker key={`stop-${idx}`} position={[st.lat, st.lng]} icon={createCustomIcon('stop')}>
+              <Popup className="custom-leaflet-popup">
+                <p className="font-semibold text-sm m-0">Dwell Stop ({st.duration_minutes} min)</p>
+                {st.started_at && (
+                  <p className="text-xs text-content-muted m-0">
+                    {new Date(st.started_at).toLocaleTimeString()} – {st.ended_at ? new Date(st.ended_at).toLocaleTimeString() : ''}
+                  </p>
+                )}
+              </Popup>
+            </Marker>
+          ) : null
+        ))}
 
         {currentPosition?.lat && currentPosition?.lng && (
           <Marker position={[currentPosition.lat, currentPosition.lng]} icon={createCustomIcon('vehicle')}>

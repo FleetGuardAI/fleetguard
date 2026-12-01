@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Settings as SettingsIcon, Save, Moon, Sun, DownloadCloud, UploadCloud, ShieldAlert, BellRing, Smartphone, X } from 'lucide-react';
+import { Settings as SettingsIcon, Save, Moon, Sun, DownloadCloud, UploadCloud, ShieldAlert, BellRing, Smartphone, X, Brain } from 'lucide-react';
 import { getSettings, saveSettings } from '@/api/settingsApi';
+import { getCompanyIntelligenceSettings, updateCompanyIntelligenceSettings } from '@/api/tripApi';
 import { generateOwnerQR } from '@/api/authApi';
 import { QRCodeSVG } from 'qrcode.react';
 import { Card, CardHeader, CardTitle } from '@/components/ui/Card';
@@ -60,22 +61,48 @@ export default function Settings() {
   const [speedLimit, setSpeedLimit] = useState('');
   const [smsAlerts, setSmsAlerts] = useState(false);
 
+  // Per-Tenant Trip Intelligence Settings
+  const [intelSettings, setIntelSettings] = useState(null);
+  const [savingIntel, setSavingIntel] = useState(false);
 
   const loadSettingsData = async () => {
     setLoading(true);
     try {
-      const data = await getSettings();
-      setCompanyName(data.companyName);
-      setPrimaryContact(data.primaryContact);
-      setTimezone(data.timezone);
-      setCurrency(data.currency);
-      setFuelTheftThreshold(data.fuelTheftThresholdLiters);
-      setSpeedLimit(data.speedLimitKmh);
-      setSmsAlerts(data.smsAlertsEnabled);
+      const [data, intelData] = await Promise.allSettled([
+        getSettings(),
+        getCompanyIntelligenceSettings(),
+      ]);
+      if (data.status === 'fulfilled' && data.value) {
+        setCompanyName(data.value.companyName);
+        setPrimaryContact(data.value.primaryContact);
+        setTimezone(data.value.timezone);
+        setCurrency(data.value.currency);
+        setFuelTheftThreshold(data.value.fuelTheftThresholdLiters);
+        setSpeedLimit(data.value.speedLimitKmh);
+        setSmsAlerts(data.value.smsAlertsEnabled);
+      }
+      if (intelData.status === 'fulfilled' && intelData.value) {
+        setIntelSettings(intelData.value);
+      }
     } catch (e) {
       error('Load Error', 'Failed to retrieve system settings.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveIntelSettings = async (e) => {
+    e.preventDefault();
+    if (!intelSettings) return;
+    setSavingIntel(true);
+    try {
+      const updated = await updateCompanyIntelligenceSettings(intelSettings);
+      setIntelSettings(updated);
+      success('Intelligence Rules Saved', 'Per-tenant Trip Intelligence thresholds updated.');
+    } catch (err) {
+      error('Save Failed', err?.message || 'Could not update intelligence settings.');
+    } finally {
+      setSavingIntel(false);
     }
   };
 
@@ -279,6 +306,89 @@ export default function Settings() {
               </div>
             </Card>
           </form>
+
+          {intelSettings && (
+            <form onSubmit={handleSaveIntelSettings} className="mt-6">
+              <Card className="space-y-5">
+                <CardHeader className="p-0 pb-2">
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Brain className="h-4 w-4 text-brand-600" />
+                    Trip Intelligence Rules & Margins
+                  </CardTitle>
+                </CardHeader>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <Input
+                    label="TAKE Margin (%)"
+                    type="number"
+                    step="0.5"
+                    value={intelSettings.take_margin_pct}
+                    onChange={(e) => setIntelSettings({ ...intelSettings, take_margin_pct: Number(e.target.value) })}
+                  />
+                  <Input
+                    label="Target Quote Margin (%)"
+                    type="number"
+                    step="0.5"
+                    value={intelSettings.target_margin_pct}
+                    onChange={(e) => setIntelSettings({ ...intelSettings, target_margin_pct: Number(e.target.value) })}
+                  />
+                  <Input
+                    label="Min REVIEW Margin (%)"
+                    type="number"
+                    step="0.5"
+                    value={intelSettings.review_margin_pct}
+                    onChange={(e) => setIntelSettings({ ...intelSettings, review_margin_pct: Number(e.target.value) })}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <Input
+                    label="Fallback Fuel Price (₹/L)"
+                    type="number"
+                    step="0.5"
+                    value={intelSettings.default_fuel_price_per_liter}
+                    onChange={(e) => setIntelSettings({ ...intelSettings, default_fuel_price_per_liter: Number(e.target.value) })}
+                  />
+                  <Input
+                    label="Driver Cost / Day (₹)"
+                    type="number"
+                    value={intelSettings.default_driver_cost_per_day}
+                    onChange={(e) => setIntelSettings({ ...intelSettings, default_driver_cost_per_day: Number(e.target.value) })}
+                  />
+                  <Input
+                    label="Wear & Tear / km (₹)"
+                    type="number"
+                    step="0.5"
+                    value={intelSettings.default_operating_cost_per_km}
+                    onChange={(e) => setIntelSettings({ ...intelSettings, default_operating_cost_per_km: Number(e.target.value) })}
+                  />
+                </div>
+                <div className="space-y-2.5 pt-2 border-t border-border text-sm">
+                  <label className="flex items-center gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(intelSettings.enable_empty_return_analysis)}
+                      onChange={(e) => setIntelSettings({ ...intelSettings, enable_empty_return_analysis: e.target.checked })}
+                      className="rounded border-border text-brand-600"
+                    />
+                    <span className="text-content">Enable backhaul & empty-return deadhead cost warnings</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(intelSettings.enable_compliance_hard_block)}
+                      onChange={(e) => setIntelSettings({ ...intelSettings, enable_compliance_hard_block: e.target.checked })}
+                      className="rounded border-border text-brand-600"
+                    />
+                    <span className="text-content">Hard-block dispatch (AVOID) when Insurance/PUC/Fitness/Permit is expired</span>
+                  </label>
+                </div>
+                <div className="flex justify-end pt-3 border-t border-border">
+                  <Button type="submit" variant="primary" icon={<Save className="h-4 w-4" />} loading={savingIntel}>
+                    Save Intelligence Rules
+                  </Button>
+                </div>
+              </Card>
+            </form>
+          )}
         </div>
 
         {/* Sidebar Theme & Backup Options */}

@@ -79,14 +79,24 @@ class TripIntelligenceService:
     def __init__(self, uow: AbstractUnitOfWork):
         self.uow = uow
 
+    def _get_db_session(self):
+        return getattr(self.uow, "session", None) or getattr(self.uow, "_session", None)
+
     async def compute_intelligence(self, trip: Trip) -> TripIntelligenceResponse:
         """
         Main entry point: gather data, compute all sections, return response.
         """
         # ── Gather data ──────────────────────────────────────────
+        session = self._get_db_session()
+        from services.trip_intelligence_config import load_company_intelligence_config
+        cfg = await load_company_intelligence_config(session, trip.company_id)
+
         expenses = await self._get_trip_expenses(trip)
         fuel_transactions = await self._get_trip_fuel_transactions(trip)
         route_deviations = await self._get_trip_route_deviations(trip)
+        fuel_telemetry = await self._get_trip_fuel_telemetry(trip)
+        tyre_wear = await self._get_installed_tyre_wear_estimate(trip)
+        has_backhaul = await self._check_post_trip_backhaul(trip) if cfg.enable_empty_return_analysis else True
         historical_vehicle_trips = await self._get_historical_trips_by_vehicle(trip)
         historical_driver_trips = await self._get_historical_trips_by_driver(trip)
         historical_route_trips = self._filter_same_route_trips(
@@ -99,6 +109,10 @@ class TripIntelligenceService:
             data_sources.append("expense_records")
         if fuel_transactions:
             data_sources.append("fuel_transactions")
+        if fuel_telemetry.get("log_count", 0) > 0:
+            data_sources.append("fuel_sensor_logs")
+        if tyre_wear.get("tyre_count", 0) > 0:
+            data_sources.append("tyre_lifecycle")
         if route_deviations:
             data_sources.append("route_deviations")
         if historical_vehicle_trips:
@@ -120,10 +134,11 @@ class TripIntelligenceService:
         cost_breakdown = self._compute_cost_breakdown(active_expenses, trip.revenue)
         planned_vs_actual = self._compute_planned_vs_actual(trip, active_expenses, fuel_transactions)
         insights = self._generate_insights(
-            trip, active_expenses, fuel_transactions, historical_vehicle_trips, hist_costs, route_deviations
+            trip, active_expenses, fuel_transactions, historical_vehicle_trips, hist_costs,
+            route_deviations, fuel_telemetry=fuel_telemetry, has_backhaul=has_backhaul, cfg=cfg,
         )
         profit_loss_contributors = self._compute_profit_loss_contributors(
-            trip, active_expenses, insights
+            trip, active_expenses, insights, tyre_wear=tyre_wear
         )
         efficiency_score = self._compute_efficiency_score(
             trip, active_expenses, fuel_transactions, financial_summary, route_deviations
@@ -270,9 +285,142 @@ class TripIntelligenceService:
         except Exception:
             return []
 
+    async def _get_trip_fuel_telemetry(self, trip: Trip) -> dict:
+        """Analyze FuelLog sensor readings for theft alerts and stationary engine idling."""
+        empty = {"log_count": 0, "theft_alerts": 0, "theft_liters": 0.0, "idle_hours": 0.0, "idle_liters": 0.0}
+        session = self._get_db_session()
+        if session is None or not trip.vehicle_id or not trip.actual_start_time:
+            return empty
+        try:
+            from datetime import timezone, timedelta
+            from sqlalchemy import select, asc
+            from models.fuel_log import FuelLog
+
+            end_ts = trip.actual_end_time or datetime.now(timezone.utc)
+            stmt = (
+                select(FuelLog)
+                .where(
+                    FuelLog.vehicle_id == trip.vehicle_id,
+                    FuelLog.timestamp >= trip.actual_start_time,
+                    FuelLog.timestamp <= end_ts,
+                )
+                .order_by(asc(FuelLog.timestamp))
+            )
+            logs = list((await session.execute(stmt)).scalars().all())
+            if not logs:
+                return empty
+
+            theft_alerts = 0
+            theft_liters = 0.0
+            idle_seconds = 0.0
+            for idx, log in enumerate(logs):
+                if getattr(log, "is_theft_alert", False):
+                    theft_alerts += 1
+                    drop = 0.0
+                    if idx > 0 and logs[idx - 1].filtered_level > log.filtered_level:
+                        drop = logs[idx - 1].filtered_level - log.filtered_level
+                    elif log.expected_level and log.expected_level > log.filtered_level:
+                        drop = log.expected_level - log.filtered_level
+                    theft_liters += max(0.0, drop)
+                if idx > 0 and log.speed <= 2.0 and logs[idx - 1].speed <= 2.0:
+                    dt = (log.timestamp - logs[idx - 1].timestamp).total_seconds()
+                    if 60 <= dt <= 7200:
+                        idle_seconds += dt
+
+            idle_hours = round(idle_seconds / 3600.0, 2)
+            idle_liters = round(idle_hours * 2.5, 1)  # ~2.5 L/hr commercial diesel idle burn
+            return {
+                "log_count": len(logs),
+                "theft_alerts": theft_alerts,
+                "theft_liters": round(theft_liters, 1),
+                "idle_hours": idle_hours,
+                "idle_liters": idle_liters,
+            }
+        except Exception as e:
+            logger.debug(f"Could not analyze fuel sensor telemetry for trip {trip.id}: {e}")
+            return empty
+
+    async def _get_installed_tyre_wear_estimate(self, trip: Trip) -> dict:
+        """Estimate amortized tyre wear cost across tyres currently installed on the vehicle."""
+        empty = {"tyre_count": 0, "wear_cost": 0.0, "cost_per_km": 0.0}
+        session = self._get_db_session()
+        eff_dist = trip.actual_distance or trip.planned_distance or trip.route_distance_km
+        if session is None or not trip.vehicle_id or not eff_dist or eff_dist <= 0:
+            return empty
+        try:
+            from sqlalchemy import select
+            from models.tyre_domain import Tyre, TyreStatus
+
+            stmt = select(Tyre).where(
+                Tyre.company_id == trip.company_id,
+                Tyre.current_vehicle_id == trip.vehicle_id,
+                Tyre.current_status == TyreStatus.INSTALLED,
+            )
+            tyres = list((await session.execute(stmt)).scalars().all())
+            if not tyres:
+                return empty
+
+            cost_per_km = 0.0
+            for t in tyres:
+                if t.purchase_cost and t.purchase_cost > 0:
+                    cost_per_km += float(t.purchase_cost) / 80000.0
+            if cost_per_km <= 0:
+                return {"tyre_count": len(tyres), "wear_cost": 0.0, "cost_per_km": 0.0}
+
+            wear_cost = round(cost_per_km * eff_dist, 2)
+            return {
+                "tyre_count": len(tyres),
+                "wear_cost": wear_cost,
+                "cost_per_km": round(cost_per_km, 2),
+            }
+        except Exception as e:
+            logger.debug(f"Could not compute tyre wear estimate for trip {trip.id}: {e}")
+            return empty
+
+    async def _check_post_trip_backhaul(self, trip: Trip) -> bool:
+        """Check if vehicle started a follow-on trip near destination within 48h of completion."""
+        session = self._get_db_session()
+        if (
+            session is None
+            or trip.status != TripStatus.COMPLETED
+            or not trip.vehicle_id
+            or not trip.actual_end_time
+            or trip.destination_lat is None
+            or trip.destination_lng is None
+        ):
+            return True
+        try:
+            from datetime import timedelta, timezone
+            from sqlalchemy import select
+            from services.deviation_service import haversine_distance
+
+            end_t = trip.actual_end_time
+            if end_t.tzinfo is None:
+                end_t = end_t.replace(tzinfo=timezone.utc)
+            stmt = select(Trip).where(
+                Trip.vehicle_id == trip.vehicle_id,
+                Trip.id != trip.id,
+                Trip.status.in_([TripStatus.CREATED, TripStatus.IN_PROGRESS, TripStatus.COMPLETED]),
+                Trip.origin_lat.isnot(None),
+                Trip.origin_lng.isnot(None),
+            )
+            candidates = (await session.execute(stmt)).scalars().all()
+            for c in candidates:
+                c_start = c.actual_start_time or c.planned_start_time
+                if not c_start:
+                    continue
+                if c_start.tzinfo is None:
+                    c_start = c_start.replace(tzinfo=timezone.utc)
+                if end_t - timedelta(hours=2) <= c_start <= end_t + timedelta(hours=48):
+                    if haversine_distance(trip.destination_lat, trip.destination_lng, c.origin_lat, c.origin_lng) <= 50000.0:
+                        return True
+            return False
+        except Exception:
+            return True
+
     async def _get_trip_route_deviations(self, trip: Trip) -> list:
         """Load non-dismissed corridor deviation events for the trip when DB session is available."""
-        session = getattr(self.uow, "session", getattr(self.uow, "_session", None))
+        session = self._get_db_session()
         if session is None:
             return []
         try:
@@ -522,20 +670,53 @@ class TripIntelligenceService:
         historical_trips: List[Trip],
         hist_costs: Optional[dict[int, float]] = None,
         route_deviations: Optional[list] = None,
+        fuel_telemetry: Optional[dict] = None,
+        has_backhaul: Optional[bool] = None,
+        cfg=None,
     ) -> List[Insight]:
+        from services.trip_intelligence_config import intelligence_config
+        active_cfg = cfg or intelligence_config
+        fuel_warn = active_cfg.fuel_variance_warning_pct
+        fuel_crit = active_cfg.fuel_variance_critical_pct
+        dur_warn = active_cfg.duration_variance_warning_pct
+        dur_crit = active_cfg.duration_variance_critical_pct
+        dist_warn = active_cfg.distance_variance_warning_pct
+        cost_warn = active_cfg.cost_variance_warning_pct
+
         insights = []
         planned_fuel = self._get_planned_fuel(trip)
         planned_duration = self._get_planned_duration(trip)
         planned_distance = self._get_planned_distance(trip)
         planned_cost = self._get_planned_cost(trip)
 
-        # ── Fuel anomaly ──
+        # ── Fuel anomaly + root cause attribution ──
         actual_fuel = trip.actual_fuel_liters
+        ft = fuel_telemetry or {}
         if planned_fuel and actual_fuel:
             variance_pct = ((actual_fuel - planned_fuel) / planned_fuel) * 100
-            if variance_pct > FUEL_VARIANCE_WARNING_PCT:
-                severity = (InsightSeverity.CRITICAL if variance_pct > FUEL_VARIANCE_CRITICAL_PCT
+            if variance_pct > fuel_warn:
+                severity = (InsightSeverity.CRITICAL if variance_pct > fuel_crit
                             else InsightSeverity.WARNING)
+                ev_list = [
+                    EvidenceRef(evidence_type="fuel_transactions",
+                                label="Fuel transaction records",
+                                detail=f"{len(fuel_transactions)} transactions during trip"),
+                    EvidenceRef(evidence_type="trip_record",
+                                label="Planned fuel baseline",
+                                detail=f"{planned_fuel:.0f}L planned"),
+                ]
+                if ft.get("idle_liters", 0) > 0:
+                    ev_list.append(EvidenceRef(
+                        evidence_type="fuel_sensor_logs",
+                        label="Estimated idle burn",
+                        detail=f"~{ft['idle_liters']}L across {ft.get('idle_hours', 0)}h stationary",
+                    ))
+                if ft.get("theft_liters", 0) > 0:
+                    ev_list.append(EvidenceRef(
+                        evidence_type="fuel_sensor_logs",
+                        label="Sensor theft drop",
+                        detail=f"~{ft['theft_liters']}L across {ft.get('theft_alerts', 0)} alert(s)",
+                    ))
                 insights.append(Insight(
                     insight_type=InsightType.FUEL_ANOMALY,
                     severity=severity,
@@ -549,23 +730,74 @@ class TripIntelligenceService:
                         actual_fuel - planned_fuel, expenses, fuel_transactions
                     ),
                     is_estimate=True,
-                    evidence=[
-                        EvidenceRef(evidence_type="fuel_transactions",
-                                    label="Fuel transaction records",
-                                    detail=f"{len(fuel_transactions)} transactions during trip"),
-                        EvidenceRef(evidence_type="trip_record",
-                                    label="Planned fuel baseline",
-                                    detail=f"{planned_fuel:.0f}L planned"),
-                    ],
+                    evidence=ev_list,
                 ))
+
+        # ── Fuel Theft / Receipt Discrepancy Root Cause ──
+        receipt_shortfall = sum(
+            abs(float(t.variance_liters))
+            for t in fuel_transactions
+            if getattr(t, "variance_liters", None) is not None and t.variance_liters < -5.0
+        )
+        theft_liters = float(ft.get("theft_liters", 0.0) or 0.0)
+        theft_alerts = int(ft.get("theft_alerts", 0) or 0)
+        if theft_alerts > 0 or receipt_shortfall > 0:
+            total_unexplained_l = round(theft_liters + receipt_shortfall, 1)
+            impact = self._estimate_fuel_cost_impact(
+                max(total_unexplained_l, 10.0), expenses, fuel_transactions
+            )
+            details = []
+            if theft_alerts > 0:
+                details.append(f"{theft_alerts} static tank drop alert(s) (~{theft_liters:.1f}L)")
+            if receipt_shortfall > 0:
+                details.append(f"{receipt_shortfall:.1f}L pump receipt vs sensor shortfall")
+            insights.append(Insight(
+                insight_type=InsightType.FUEL_THEFT,
+                severity=InsightSeverity.CRITICAL,
+                title="Fuel theft or receipt discrepancy detected",
+                description=f"Suspected fuel loss from {' and '.join(details)}.",
+                impact_amount=impact,
+                is_estimate=True,
+                evidence=[
+                    EvidenceRef(
+                        evidence_type="fuel_sensor_logs",
+                        label="Fuel loss signals",
+                        detail="; ".join(details),
+                    )
+                ],
+            ))
+
+        # ── Excessive Idling Root Cause ──
+        idle_hours = float(ft.get("idle_hours", 0.0) or 0.0)
+        idle_liters = float(ft.get("idle_liters", 0.0) or 0.0)
+        if idle_hours >= 1.5 and idle_liters > 0:
+            idle_impact = self._estimate_fuel_cost_impact(idle_liters, expenses, fuel_transactions)
+            insights.append(Insight(
+                insight_type=InsightType.EXCESSIVE_IDLING,
+                severity=InsightSeverity.WARNING,
+                title="Excessive engine idling burned extra fuel",
+                description=(
+                    f"Vehicle idled stationary for ~{idle_hours:.1f} hours during the trip, "
+                    f"consuming an estimated {idle_liters:.1f}L of diesel."
+                ),
+                impact_amount=idle_impact,
+                is_estimate=True,
+                evidence=[
+                    EvidenceRef(
+                        evidence_type="fuel_sensor_logs",
+                        label="Zero-speed telemetry intervals",
+                        detail=f"{idle_hours:.1f}h stationary (~{idle_liters:.1f}L burn)",
+                    )
+                ],
+            ))
 
         # ── Duration / delay anomaly ──
         actual_duration = self._calc_duration_hours(trip.actual_start_time, trip.actual_end_time)
         if planned_duration and actual_duration:
             duration_variance_pct = ((actual_duration - planned_duration) / planned_duration) * 100
-            if duration_variance_pct > DURATION_VARIANCE_WARNING_PCT:
+            if duration_variance_pct > dur_warn:
                 excess_hours = actual_duration - planned_duration
-                severity = (InsightSeverity.CRITICAL if duration_variance_pct > DURATION_VARIANCE_CRITICAL_PCT
+                severity = (InsightSeverity.CRITICAL if duration_variance_pct > dur_crit
                             else InsightSeverity.WARNING)
                 insights.append(Insight(
                     insight_type=InsightType.DURATION_ANOMALY,
@@ -588,7 +820,7 @@ class TripIntelligenceService:
         if planned_distance and trip.actual_distance:
             dist_variance = trip.actual_distance - planned_distance
             dist_variance_pct = (dist_variance / planned_distance) * 100
-            if dist_variance_pct > DISTANCE_VARIANCE_WARNING_PCT:
+            if dist_variance_pct > dist_warn:
                 dist_flagged = True
                 insights.append(Insight(
                     insight_type=InsightType.DISTANCE_ANOMALY,
@@ -720,7 +952,7 @@ class TripIntelligenceService:
             total_cost = sum(e.amount for e in expenses)
             cost_overrun = total_cost - planned_cost
             cost_overrun_pct = (cost_overrun / planned_cost) * 100
-            if cost_overrun_pct > COST_VARIANCE_WARNING_PCT:
+            if cost_overrun_pct > cost_warn:
                 insights.append(Insight(
                     insight_type=InsightType.COST_OVERRUN,
                     severity=InsightSeverity.WARNING,
@@ -741,6 +973,30 @@ class TripIntelligenceService:
                     ],
                 ))
 
+        # ── Empty Return / Unpaired Backhaul ──
+        eff_dist = trip.actual_distance or planned_distance
+        if has_backhaul is False and eff_dist and eff_dist >= 150.0:
+            est_reposition_fuel = (eff_dist / max(active_cfg.default_fuel_efficiency_kmpl, 1.0)) * active_cfg.default_fuel_price_per_liter
+            est_empty_cost = round(est_reposition_fuel * 0.9, 2)
+            insights.append(Insight(
+                insight_type=InsightType.EMPTY_RETURN,
+                severity=InsightSeverity.INFO,
+                title="No return load paired at destination",
+                description=(
+                    f"No follow-on load was scheduled within 48 hours near {trip.destination_location or 'destination'}. "
+                    f"An empty deadhead return adds ~₹{est_empty_cost:,.0f} in repositioning fuel."
+                ),
+                impact_amount=None,
+                is_estimate=True,
+                evidence=[
+                    EvidenceRef(
+                        evidence_type="trip_history",
+                        label="Post-trip vehicle schedule",
+                        detail="0 follow-on trips found within 50km over 48h",
+                    )
+                ],
+            ))
+
         return insights
 
     # ══════════════════════════════════════════════════════════════
@@ -748,7 +1004,8 @@ class TripIntelligenceService:
     # ══════════════════════════════════════════════════════════════
 
     def _compute_profit_loss_contributors(
-        self, trip: Trip, expenses: Sequence[Expense], insights: List[Insight]
+        self, trip: Trip, expenses: Sequence[Expense], insights: List[Insight],
+        tyre_wear: Optional[dict] = None,
     ) -> List[ProfitLossContributor]:
         """Rank the biggest contributors to profit loss using insights."""
         contributors = []
@@ -763,6 +1020,21 @@ class TripIntelligenceService:
                     severity=insight.severity,
                     evidence_refs=[e.label for e in insight.evidence],
                 ))
+
+        tw = tyre_wear or {}
+        if tw.get("wear_cost", 0) > 0:
+            contributors.append(ProfitLossContributor(
+                rank=0,
+                title="Estimated Tyre Wear Depreciation",
+                description=(
+                    f"Amortized tread wear across {tw['tyre_count']} installed tyre(s) "
+                    f"at ~₹{tw['cost_per_km']:.2f}/km."
+                ),
+                impact_amount=tw["wear_cost"],
+                is_estimate=True,
+                severity=InsightSeverity.INFO,
+                evidence_refs=["tyre_lifecycle"],
+            ))
 
         # Sort by impact descending, assign ranks
         contributors.sort(key=lambda c: c.impact_amount or 0, reverse=True)
@@ -1147,6 +1419,18 @@ class TripIntelligenceService:
                 "Investigate fuel consumption",
                 "Review fuel transactions, sensor data, and driver behaviour for this trip. "
                 "Compare with the vehicle's baseline consumption on similar routes."
+            ),
+            InsightType.FUEL_THEFT: (
+                "Audit fuel tank drops & pump receipts",
+                "Inspect static tank drop alerts and compare pump receipt liters against tank sensor increments."
+            ),
+            InsightType.EXCESSIVE_IDLING: (
+                "Coach driver on idle shutdown",
+                "Review stationary engine-on periods at loading docks or rest stops to cut avoidable diesel waste."
+            ),
+            InsightType.EMPTY_RETURN: (
+                "Source a return load before destination arrival",
+                "Pair this corridor with a backhaul opportunity so empty repositioning costs don't erode route profitability."
             ),
             InsightType.DURATION_ANOMALY: (
                 "Review trip delays",
