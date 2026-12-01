@@ -63,27 +63,6 @@ export async function createTransaction(data) {
  * @returns {Promise<object>}
  */
 export async function uploadTransactionProof(transactionId, payload) {
-  if (payload instanceof FormData) {
-    const rawApiUrl = (import.meta.env.VITE_API_URL || '/api').trim();
-    const trimmedBase = rawApiUrl.replace(/\/+$/, '');
-    const API_BASE = (trimmedBase && !trimmedBase.endsWith('/api')) ? `${trimmedBase}/api` : (trimmedBase || '/api');
-    const token = localStorage.getItem('fleetguard_token') || sessionStorage.getItem('fleetguard_token');
-    const tokenType = localStorage.getItem('fleetguard_token_type') || sessionStorage.getItem('fleetguard_token_type') || 'bearer';
-
-    const res = await fetch(`${API_BASE}/v1/payments/transactions/${transactionId}/proof`, {
-      method: 'POST',
-      headers: {
-        ...(token ? { Authorization: `${tokenType} ${token}` } : {})
-      },
-      body: payload
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Failed to upload proof document');
-    }
-    return await res.json();
-  }
-
   return await api.post(`/v1/payments/transactions/${transactionId}/proof`, payload);
 }
 
@@ -226,22 +205,34 @@ export async function createVendor(data) {
 
 /**
  * Update vendor profile or bank information.
+ * Supports both PUT and PATCH operations.
  * @param {number|string} id
  * @param {object} data
  * @returns {Promise<object>}
  */
 export async function updateVendor(id, data) {
-  return await api.put(`/v1/payments/vendors/${id}`, data);
+  return await api.patch(`/v1/payments/vendors/${id}`, data);
 }
 
 /**
  * Verify or reject vendor KYC documents.
  * @param {number|string} id
- * @param {object} data - { status: 'VERIFIED' | 'REJECTED', rejection_reason, notes }
+ * @param {object} data - { status: 'VERIFIED' | 'REJECTED' | 'SUSPENDED', rejection_reason, notes }
  * @returns {Promise<object>}
  */
 export async function verifyVendorKyc(id, data) {
   return await api.post(`/v1/payments/vendors/${id}/verify`, data);
+}
+
+/**
+ * Suspend vendor and deactivate profile.
+ * @param {number|string} id
+ * @param {string} [reason]
+ * @returns {Promise<object>}
+ */
+export async function suspendVendor(id, reason = '') {
+  const qs = reason ? `?reason=${encodeURIComponent(reason)}` : '';
+  return await api.post(`/v1/payments/vendors/${id}/suspend${qs}`);
 }
 
 // ─── 6. RECONCILIATION ───────────────────────────────────────────────────────

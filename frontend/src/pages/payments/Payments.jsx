@@ -25,6 +25,7 @@ import {
   createVendor,
   updateVendor,
   verifyVendorKyc,
+  suspendVendor,
   getReconciliationRecords,
   importReconciliationRecords
 } from '@/api/paymentApi';
@@ -71,6 +72,20 @@ const normalizeList = (res) => {
   if (Array.isArray(res?.items)) return res.items;
   if (Array.isArray(res?.data)) return res.data;
   return [];
+};
+
+const getHttpErrorTitle = (err, fallback = 'Request Failed') => {
+  if (!err) return fallback;
+  if (err.isNetworkError || err.status === 0) return 'Network Connection Error';
+  switch (err.status) {
+    case 400: return 'Bad Request (400)';
+    case 401: return 'Session Expired (401)';
+    case 403: return 'Permission Denied (403)';
+    case 404: return 'Endpoint / Record Not Found (404)';
+    case 409: return 'Duplicate / Conflict (409)';
+    case 422: return 'Validation Error (422)';
+    default: return err.status >= 500 ? `Server Error (${err.status})` : fallback;
+  }
 };
 
 class TabErrorBoundary extends React.Component {
@@ -148,9 +163,11 @@ export default function Payments() {
   const [advances, setAdvances] = useState([]);
   const [reconciliation, setReconciliation] = useState([]);
 
-  // Loading states
+  // Loading & error states
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const loadRequestSeqRef = useRef(0);
 
   // Search & Filters
   const [search, setSearch] = useState('');
@@ -234,30 +251,88 @@ export default function Payments() {
     return Math.max(0, g - d + a);
   }, [grossAmount, deductions, adjustments]);
 
-  // Load all financial records
+  // Load all financial records without masking failures as empty datasets
   const loadData = async () => {
+    const seq = ++loadRequestSeqRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
-      const [analyticsData, txData, venData, apprData, advData, recData] = await Promise.all([
-        getPaymentAnalytics().catch(() => null),
-        getTransactions({ search: search || undefined, page: 1, limit: 100 }).catch(() => ({ items: [] })),
-        getVendors({ page: 1, limit: 100 }).catch(() => ({ items: [] })),
-        getPayoutRequests({ page: 1, limit: 100 }).catch(() => ({ items: [] })),
-        getDriverAdvances({ page: 1, limit: 100 }).catch(() => ({ items: [] })),
-        getReconciliationRecords().catch(() => [])
+      const results = await Promise.allSettled([
+        getPaymentAnalytics(),
+        getTransactions({ search: search || undefined, page: 1, limit: 100 }),
+        getVendors({ page: 1, limit: 100 }),
+        getPayoutRequests({ page: 1, limit: 100 }),
+        getDriverAdvances({ page: 1, limit: 100 }),
+        getReconciliationRecords()
       ]);
 
-      if (analyticsData) setAnalytics(analyticsData);
-      setTransactions(normalizeList(txData));
-      setVendors(normalizeList(venData));
-      setApprovals(normalizeList(apprData));
-      setAdvances(normalizeList(advData));
-      setReconciliation(normalizeList(recData));
+      if (seq !== loadRequestSeqRef.current) return;
+
+      const [analyticsRes, txRes, venRes, apprRes, advRes, recRes] = results;
+      const errors = [];
+
+      if (analyticsRes.status === 'fulfilled') {
+        if (analyticsRes.value) setAnalytics(analyticsRes.value);
+      } else {
+        errors.push(`Analytics: ${analyticsRes.reason?.message || 'failed'}`);
+      }
+
+      if (txRes.status === 'fulfilled') {
+        setTransactions(normalizeList(txRes.value));
+      } else {
+        errors.push(`Transactions: ${txRes.reason?.message || 'failed'}`);
+      }
+
+      if (venRes.status === 'fulfilled') {
+        setVendors(normalizeList(venRes.value));
+      } else {
+        errors.push(`Vendors: ${venRes.reason?.message || 'failed'}`);
+      }
+
+      if (apprRes.status === 'fulfilled') {
+        setApprovals(normalizeList(apprRes.value));
+      } else {
+        errors.push(`Approvals: ${apprRes.reason?.message || 'failed'}`);
+      }
+
+      if (advRes.status === 'fulfilled') {
+        setAdvances(normalizeList(advRes.value));
+      } else {
+        errors.push(`Advances: ${advRes.reason?.message || 'failed'}`);
+      }
+
+      if (recRes.status === 'fulfilled') {
+        setReconciliation(normalizeList(recRes.value));
+      } else {
+        errors.push(`Reconciliation: ${recRes.reason?.message || 'failed'}`);
+      }
+
+      if (errors.length > 0) {
+        const firstRejected = results.find(r => r.status === 'rejected')?.reason;
+        const summaryMsg = errors[0];
+        setLoadError({
+          title: getHttpErrorTitle(firstRejected, 'Financial Data Sync Failed'),
+          message: errors.length === results.length
+            ? (firstRejected?.message || 'Unable to load payment modules from backend.')
+            : summaryMsg
+        });
+        error(
+          getHttpErrorTitle(firstRejected, 'Data Load Error'),
+          firstRejected?.message || summaryMsg
+        );
+      }
     } catch (e) {
-      error('Data Load Error', 'Failed to retrieve authoritative financial records.');
+      if (seq !== loadRequestSeqRef.current) return;
+      setLoadError({
+        title: getHttpErrorTitle(e, 'Data Load Error'),
+        message: e.message || 'Failed to retrieve authoritative financial records.'
+      });
+      error(getHttpErrorTitle(e, 'Data Load Error'), e.message || 'Failed to retrieve authoritative financial records.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (seq === loadRequestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   };
 
@@ -285,6 +360,7 @@ export default function Payments() {
   // Handlers: New Payout
   const handleCreatePayout = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     if (!recipientName.trim()) {
       error('Validation Error', 'Recipient name is required.');
       return;
@@ -320,9 +396,11 @@ export default function Payments() {
         const targetId = newTx.id || newTx.business_id;
         const formData = new FormData();
         formData.append('file', proofFile);
-        await uploadTransactionProof(targetId, formData).catch((err) => {
-          console.warn('PoP upload warning:', err);
-        });
+        try {
+          await uploadTransactionProof(targetId, formData);
+        } catch (err) {
+          error('Proof Upload Failed', err.message || 'Transaction saved, but Proof of Payment could not be uploaded.');
+        }
       }
 
       success('Payment Disbursed', `Transaction #${newTx?.business_id || newTx?.id} recorded with double-entry ledger.`);
@@ -330,7 +408,7 @@ export default function Payments() {
       resetPayoutForm();
       loadData();
     } catch (e) {
-      error('Execution Failed', e.message || 'Failed to disburse payout.');
+      error(getHttpErrorTitle(e, 'Execution Failed'), e.message || 'Failed to disburse payout.');
     } finally {
       setSubmitting(false);
     }
@@ -351,6 +429,7 @@ export default function Payments() {
   // Handlers: Add Vendor
   const handleCreateVendor = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     if (!vendorDisplayName.trim()) {
       error('Validation Error', 'Vendor Display Name is required.');
       return;
@@ -364,22 +443,22 @@ export default function Payments() {
         category: vendorCategory,
         contact_person: vendorContact.trim() || undefined,
         mobile_number: vendorPhone.trim() || undefined,
-        gstin: vendorGstin.trim() || undefined,
-        pan: vendorPan.trim() || undefined,
+        gstin: vendorGstin.trim().toUpperCase() || undefined,
+        pan: vendorPan.trim().toUpperCase() || undefined,
         bank_account_holder: vendorBankHolder.trim() || undefined,
         bank_account_number: vendorBankAcc.trim() || undefined,
         bank_name: vendorBankName.trim() || undefined,
-        bank_ifsc: vendorBankIfsc.trim() || undefined,
-        upi_id: vendorUpi.trim() || undefined
+        bank_ifsc: vendorBankIfsc.trim().toUpperCase() || undefined,
+        upi_id: vendorUpi.trim().toLowerCase() || undefined
       };
 
-      await createVendor(payload);
-      success('Vendor Registered', `Vendor "${vendorDisplayName}" added to directory.`);
+      const res = await createVendor(payload);
+      success('Vendor Registered', `Vendor "${vendorDisplayName}" registered successfully (ID: ${res?.business_id || res?.id || 'OK'}).`);
       setAddVendorModalOpen(false);
       resetVendorForm();
       loadData();
     } catch (e) {
-      error('Vendor Onboarding Failed', e.message || 'Could not register vendor.');
+      error(getHttpErrorTitle(e, 'Vendor Onboarding Failed'), e.message || 'Could not register vendor.');
     } finally {
       setSubmitting(false);
     }
@@ -395,15 +474,17 @@ export default function Payments() {
     setVendorPhone(v.mobile_number || '');
     setVendorGstin(v.gstin || '');
     setVendorPan(v.pan || '');
+    setVendorBankHolder(v.bank_account_holder || '');
     setVendorBankName(v.bank_name || '');
     setVendorBankIfsc(v.bank_ifsc || '');
-    setVendorBankAcc(v.bank_account_number || '');
+    setVendorBankAcc('');
     setVendorUpi(v.upi_id || '');
     setEditVendorModalOpen(true);
   };
 
   const handleUpdateVendorSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     if (!selectedVendor?.id) return;
     if (!vendorDisplayName.trim()) {
       error('Validation Error', 'Vendor Display Name is required.');
@@ -418,12 +499,13 @@ export default function Payments() {
         category: vendorCategory,
         contact_person: vendorContact.trim() || undefined,
         mobile_number: vendorPhone.trim() || undefined,
-        gstin: vendorGstin.trim() || undefined,
-        pan: vendorPan.trim() || undefined,
+        gstin: vendorGstin.trim().toUpperCase() || undefined,
+        pan: vendorPan.trim().toUpperCase() || undefined,
+        bank_account_holder: vendorBankHolder.trim() || undefined,
         bank_account_number: vendorBankAcc.trim() || undefined,
         bank_name: vendorBankName.trim() || undefined,
-        bank_ifsc: vendorBankIfsc.trim() || undefined,
-        upi_id: vendorUpi.trim() || undefined
+        bank_ifsc: vendorBankIfsc.trim().toUpperCase() || undefined,
+        upi_id: vendorUpi.trim().toLowerCase() || undefined
       };
 
       await updateVendor(selectedVendor.id, payload);
@@ -432,7 +514,7 @@ export default function Payments() {
       resetVendorForm();
       loadData();
     } catch (e) {
-      error('Update Failed', e.message || 'Could not update vendor details.');
+      error(getHttpErrorTitle(e, 'Update Failed'), e.message || 'Could not update vendor details.');
     } finally {
       setSubmitting(false);
     }
@@ -455,18 +537,37 @@ export default function Payments() {
 
   // Handlers: KYC Verification / Suspension
   const handleVerifyKyc = async (vendorId, status) => {
+    if (submitting) return;
+    setSubmitting(true);
     try {
       await verifyVendorKyc(vendorId, { status, notes: `KYC updated to ${status} via dashboard` });
       success('KYC Updated', `Vendor KYC status changed to ${status}.`);
       loadData();
     } catch (e) {
-      error('KYC Action Failed', e.message || 'Could not update KYC status.');
+      error(getHttpErrorTitle(e, 'KYC Action Failed'), e.message || 'Could not update KYC status.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSuspendVendor = async (vendorId) => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      await suspendVendor(vendorId, 'Suspended by fleet manager');
+      success('Vendor Suspended', 'Vendor has been marked as suspended and deactivated.');
+      loadData();
+    } catch (e) {
+      error(getHttpErrorTitle(e, 'Suspension Failed'), e.message || 'Could not suspend vendor.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   // Handlers: Issue Advance
   const handleIssueAdvance = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     if (!advanceDriverId) {
       error('Validation Error', 'Please specify a Driver ID.');
       return;
@@ -492,7 +593,7 @@ export default function Payments() {
       setAdvanceRemarks('');
       loadData();
     } catch (e) {
-      error('Advance Failed', e.message || 'Could not disburse driver advance.');
+      error(getHttpErrorTitle(e, 'Advance Failed'), e.message || 'Could not disburse driver advance.');
     } finally {
       setSubmitting(false);
     }
@@ -501,6 +602,7 @@ export default function Payments() {
   // Handlers: Settle Advance
   const handleSettleAdvanceSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     if (!selectedAdvance || !settleAmount || parseFloat(settleAmount) <= 0) {
       error('Validation Error', 'Please provide a valid settlement amount.');
       return;
@@ -519,7 +621,7 @@ export default function Payments() {
       setSettleRemarks('');
       loadData();
     } catch (e) {
-      error('Settlement Failed', e.message || 'Could not settle driver advance.');
+      error(getHttpErrorTitle(e, 'Settlement Failed'), e.message || 'Could not settle driver advance.');
     } finally {
       setSubmitting(false);
     }
@@ -528,6 +630,7 @@ export default function Payments() {
   // Handlers: Review Payout Approval Request
   const handleReviewApprovalSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     if (!selectedApproval) return;
 
     if (approvalDecision === 'REJECT' && !approvalRemarks.trim()) {
@@ -563,7 +666,7 @@ export default function Payments() {
       setApprovalReference('');
       loadData();
     } catch (e) {
-      error('Decision Failed', e.message || 'Could not process approval decision.');
+      error(getHttpErrorTitle(e, 'Decision Failed'), e.message || 'Could not process approval decision.');
     } finally {
       setSubmitting(false);
     }
@@ -583,6 +686,7 @@ export default function Payments() {
 
   const handleImportReconciliation = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     if (!csvContent.trim()) {
       error('Validation Error', 'Please upload or paste CSV statement lines.');
       return;
@@ -615,7 +719,7 @@ export default function Payments() {
       if (csvFileInputRef.current) csvFileInputRef.current.value = '';
       loadData();
     } catch (e) {
-      error('Import Failed', e.message || 'Failed to import reconciliation statement.');
+      error(getHttpErrorTitle(e, 'Import Failed'), e.message || 'Failed to import reconciliation statement.');
     } finally {
       setSubmitting(false);
     }
@@ -816,6 +920,8 @@ export default function Payments() {
         const ks = safeText(v.kyc_status).toUpperCase();
         if (ks === 'VERIFIED') return <Badge variant="success">VERIFIED</Badge>;
         if (ks === 'REJECTED') return <Badge variant="danger">REJECTED</Badge>;
+        if (ks === 'SUSPENDED') return <Badge variant="danger">SUSPENDED</Badge>;
+        if (ks === 'DRAFT') return <Badge variant="default">DRAFT</Badge>;
         return <Badge variant="warning">PENDING</Badge>;
       }
     },
@@ -865,7 +971,7 @@ export default function Payments() {
               variant="ghost"
               size="sm"
               className="text-rose-600 hover:bg-rose-50 text-xs"
-              onClick={() => handleVerifyKyc(v.id, 'REJECTED')}
+              onClick={() => handleSuspendVendor(v.id)}
             >
               Suspend
             </Button>
@@ -1185,6 +1291,29 @@ export default function Payments() {
           </Button>
         </div>
       </div>
+
+      {/* ─── Error Banner (surfaces API failures instead of hiding them) ─── */}
+      {loadError && (
+        <div className="p-4 rounded-xl border border-rose-300 bg-rose-50 text-rose-900 flex items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-rose-600 mt-0.5 flex-shrink-0" />
+            <div>
+              <div className="font-bold text-sm">{loadError.title}</div>
+              <div className="text-xs text-rose-800 mt-0.5">{loadError.message}</div>
+            </div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setRefreshing(true);
+              loadData();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* ─── Executive KPI Cards (6 Cards) ─── */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
@@ -1897,6 +2026,11 @@ export default function Payments() {
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
             <span className="text-xs font-bold text-content-secondary uppercase block">Banking Coordinates (Encrypted & Masked)</span>
+            <Input
+              value={vendorBankHolder}
+              onChange={(e) => setVendorBankHolder(e.target.value)}
+              placeholder="Bank Account Holder Name"
+            />
             <div className="grid grid-cols-2 gap-3">
               <Input
                 value={vendorBankName}
@@ -1906,7 +2040,7 @@ export default function Payments() {
               <Input
                 value={vendorBankIfsc}
                 onChange={(e) => setVendorBankIfsc(e.target.value)}
-                placeholder="IFSC Code"
+                placeholder="IFSC Code (e.g. HDFC0001234)"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -2005,6 +2139,11 @@ export default function Payments() {
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
             <span className="text-xs font-bold text-content-secondary uppercase block">Banking Coordinates</span>
+            <Input
+              value={vendorBankHolder}
+              onChange={(e) => setVendorBankHolder(e.target.value)}
+              placeholder="Account Holder Name"
+            />
             <div className="grid grid-cols-2 gap-3">
               <Input
                 value={vendorBankName}
@@ -2021,7 +2160,7 @@ export default function Payments() {
               <Input
                 value={vendorBankAcc}
                 onChange={(e) => setVendorBankAcc(e.target.value)}
-                placeholder="Account Number"
+                placeholder={selectedVendor?.bank_account_masked ? `Leave blank to keep ${selectedVendor.bank_account_masked}` : 'Account Number'}
               />
               <Input
                 value={vendorUpi}
@@ -2093,6 +2232,10 @@ export default function Payments() {
             <div className="p-4 bg-white border border-slate-200 rounded-lg space-y-2 text-xs">
               <span className="font-bold text-content-secondary uppercase block">Banking Coordinates</span>
               <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <span className="text-content-secondary block">Account Holder:</span>
+                  <span className="font-semibold">{safeText(selectedVendor.bank_account_holder, 'N/A')}</span>
+                </div>
                 <div>
                   <span className="text-content-secondary block">Bank:</span>
                   <span className="font-semibold">{safeText(selectedVendor.bank_name, 'N/A')}</span>

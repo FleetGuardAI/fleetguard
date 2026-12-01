@@ -36,7 +36,7 @@ from schemas.payment_domain import (
     PaymentProofDocumentResponse, ReconciliationRecordResponse, ReconciliationImportRequest,
     PaymentAnalyticsResponse
 )
-from repositories.payment_repository import PaymentRepository
+from repositories.payment_repository import PaymentRepository, _enum_val
 from services.auth_service import get_current_user, requires_role
 from services.file_upload_service import storage_service, read_bounded_file
 
@@ -44,7 +44,11 @@ logger = logging.getLogger("fleetguard.payment_domain")
 
 router = APIRouter(prefix="/v1/payments", tags=["Payments & Financial Management"])
 
-FINANCIAL_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN}
+FINANCIAL_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ACCOUNTANT, UserRole.ADMIN}
+
+
+def _user_label(user: User, fallback: str = "Manager") -> str:
+    return getattr(user, "full_name", None) or getattr(user, "name", None) or getattr(user, "email", fallback)
 
 
 # ─── 1. ANALYTICS & EXECUTIVE KPIS ───────────────────────────────────────────
@@ -112,61 +116,10 @@ async def get_transaction(
     """Fetch single transaction by ID with joined proofs and relations."""
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
-    items, _ = await repo.list_transactions(company_id=cid, page=1, limit=1, search=None)
-    # Target specific transaction
-    stmt_tx = select(PaymentTransaction).where(PaymentTransaction.id == transaction_id)
-    if cid is not None:
-        stmt_tx = stmt_tx.where(PaymentTransaction.company_id == cid)
-    tx = (await db.execute(stmt_tx)).scalar_one_or_none()
-    if not tx:
+    data = await repo.get_transaction_dict(transaction_id=transaction_id, company_id=cid)
+    if not data:
         raise HTTPException(status_code=404, detail="Transaction not found")
-
-    items, _ = await repo.list_transactions(company_id=cid, page=1, limit=1)
-    # Find matching from helper
-    match_stmt = await repo.list_transactions(company_id=cid, page=1, limit=100)
-    for it in match_stmt[0]:
-        if it["id"] == transaction_id:
-            return PaymentTransactionResponse(**it)
-
-    # Fallback to basic schema
-    return PaymentTransactionResponse(
-        id=tx.id,
-        business_id=tx.business_id,
-        company_id=tx.company_id,
-        transaction_type=str(tx.transaction_type),
-        recipient_type=str(tx.recipient_type),
-        recipient_name=tx.recipient_name,
-        recipient_id=tx.recipient_id,
-        driver_id=tx.driver_id,
-        vendor_id=tx.vendor_id,
-        vehicle_id=tx.vehicle_id,
-        trip_id=tx.trip_id,
-        expense_id=tx.expense_id,
-        advance_id=tx.advance_id,
-        payout_request_id=tx.payout_request_id,
-        gross_amount=float(tx.gross_amount),
-        deductions=float(tx.deductions or 0.0),
-        adjustments=float(tx.adjustments or 0.0),
-        net_amount=float(tx.net_amount),
-        currency=tx.currency,
-        payment_method=str(tx.payment_method),
-        payment_reference=tx.payment_reference,
-        method_details=tx.method_details or {},
-        status=str(tx.status),
-        reconciliation_status=str(tx.reconciliation_status),
-        proof_status=str(tx.proof_status),
-        transaction_date=tx.transaction_date,
-        initiated_by=tx.initiated_by,
-        approved_by=tx.approved_by,
-        approved_at=tx.approved_at,
-        executed_at=tx.executed_at,
-        failure_reason=tx.failure_reason,
-        remarks=tx.remarks,
-        proof_count=0,
-        proofs=[],
-        created_at=tx.created_at,
-        updated_at=tx.updated_at
-    )
+    return PaymentTransactionResponse(**data)
 
 
 @router.post("/transactions", response_model=PaymentTransactionResponse, status_code=status.HTTP_201_CREATED)
@@ -181,7 +134,7 @@ async def create_transaction(
         raise HTTPException(status_code=400, detail="User must belong to a company to execute transactions.")
 
     repo = PaymentRepository(db)
-    user_label = getattr(current_user, "name", None) or getattr(current_user, "email", "Manager")
+    user_label = _user_label(current_user, "Manager")
     tx = await repo.create_transaction(company_id=cid, data=payload, initiated_by=user_label)
 
     return PaymentTransactionResponse(
@@ -265,12 +218,12 @@ async def upload_transaction_proof(
     if not file_link:
         raise HTTPException(status_code=400, detail="Must provide either a file upload or proof_url.")
 
-    user_label = getattr(current_user, "name", None) or getattr(current_user, "email", "User")
+    user_label = _user_label(current_user, "User")
     proof = PaymentProofDocument(
         company_id=tx.company_id,
         transaction_id=tx.id,
         payout_request_id=tx.payout_request_id,
-        payment_method=str(tx.payment_method),
+        payment_method=_enum_val(tx.payment_method),
         document_name=filename,
         file_url=file_link,
         storage_reference=file_link,
@@ -330,7 +283,7 @@ async def create_payout_request(
     if not cid:
         raise HTTPException(status_code=400, detail="User must belong to a company.")
     repo = PaymentRepository(db)
-    user_label = getattr(current_user, "name", None) or getattr(current_user, "email", "Staff")
+    user_label = _user_label(current_user, "Staff")
     req = await repo.create_payout_request(company_id=cid, data=payload, requested_by=user_label)
     return PayoutRequestResponse.model_validate(req)
 
@@ -345,7 +298,7 @@ async def review_payout_request(
     """Approve or reject a payout request with segregation of duties."""
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
-    reviewer_label = getattr(current_user, "name", None) or getattr(current_user, "email", "Manager")
+    reviewer_label = _user_label(current_user, "Manager")
 
     req = await repo.review_payout_request(
         request_id=payout_id,
@@ -374,7 +327,7 @@ async def approve_payout_request(
     """Shortcut endpoint to approve a payout request."""
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
-    reviewer_label = getattr(current_user, "name", None) or getattr(current_user, "email", "Manager")
+    reviewer_label = _user_label(current_user, "Manager")
 
     req = await repo.review_payout_request(
         request_id=payout_id,
@@ -399,7 +352,7 @@ async def reject_payout_request(
     """Shortcut endpoint to reject a payout request."""
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
-    reviewer_label = getattr(current_user, "name", None) or getattr(current_user, "email", "Manager")
+    reviewer_label = _user_label(current_user, "Manager")
 
     req = await repo.review_payout_request(
         request_id=payout_id,
@@ -453,8 +406,13 @@ async def issue_driver_advance(
     if not cid:
         raise HTTPException(status_code=400, detail="User must belong to a company.")
     repo = PaymentRepository(db)
-    user_label = getattr(current_user, "name", None) or getattr(current_user, "email", "Manager")
-    adv = await repo.create_driver_advance(company_id=cid, data=payload, issued_by=user_label)
+    user_label = _user_label(current_user, "Manager")
+    try:
+        adv = await repo.create_driver_advance(company_id=cid, data=payload, issued_by=user_label)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     # Return formatted advance
     items, _ = await repo.list_driver_advances(company_id=cid, page=1, limit=100, driver_id=adv.driver_id)
@@ -468,13 +426,13 @@ async def issue_driver_advance(
         company_id=adv.company_id,
         driver_id=adv.driver_id,
         amount=float(adv.amount),
-        purpose=str(adv.purpose),
+        purpose=_enum_val(adv.purpose),
         disbursed_amount=float(adv.disbursed_amount),
         settled_amount=float(adv.settled_amount),
         remaining_balance=float(adv.remaining_balance),
-        payment_method=str(adv.payment_method),
+        payment_method=_enum_val(adv.payment_method),
         payment_reference=adv.payment_reference,
-        status=str(adv.status),
+        status=_enum_val(adv.status),
         issued_by=adv.issued_by,
         created_at=adv.created_at,
         updated_at=adv.updated_at
@@ -491,16 +449,19 @@ async def settle_driver_advance(
     """Settle an advance against approved expenses or cash recovery."""
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
-    user_label = getattr(current_user, "name", None) or getattr(current_user, "email", "Manager")
+    user_label = _user_label(current_user, "Manager")
 
-    adv = await repo.settle_driver_advance(
-        advance_id=advance_id,
-        settle_amount=payload.settle_amount,
-        settled_by=user_label,
-        expense_id=payload.expense_id,
-        remarks=payload.remarks,
-        company_id=cid
-    )
+    try:
+        adv = await repo.settle_driver_advance(
+            advance_id=advance_id,
+            settle_amount=payload.settle_amount,
+            settled_by=user_label,
+            expense_id=payload.expense_id,
+            remarks=payload.remarks,
+            company_id=cid
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not adv:
         raise HTTPException(status_code=404, detail="Advance not found.")
 
@@ -515,13 +476,13 @@ async def settle_driver_advance(
         company_id=adv.company_id,
         driver_id=adv.driver_id,
         amount=float(adv.amount),
-        purpose=str(adv.purpose),
+        purpose=_enum_val(adv.purpose),
         disbursed_amount=float(adv.disbursed_amount),
         settled_amount=float(adv.settled_amount),
         remaining_balance=float(adv.remaining_balance),
-        payment_method=str(adv.payment_method),
+        payment_method=_enum_val(adv.payment_method),
         payment_reference=adv.payment_reference,
-        status=str(adv.status),
+        status=_enum_val(adv.status),
         issued_by=adv.issued_by,
         created_at=adv.created_at,
         updated_at=adv.updated_at
@@ -568,11 +529,10 @@ async def get_vendor(
     """Fetch vendor details with masked bank account."""
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
-    items, _ = await repo.list_vendors(company_id=cid, page=1, limit=100)
-    for it in items:
-        if it["id"] == vendor_id:
-            return VendorResponse(**it)
-    raise HTTPException(status_code=404, detail="Vendor not found.")
+    data = await repo.get_vendor_dict(vendor_id=vendor_id, company_id=cid)
+    if not data:
+        raise HTTPException(status_code=404, detail="Vendor not found.")
+    return VendorResponse(**data)
 
 
 @router.post("/vendors", response_model=VendorResponse, status_code=status.HTTP_201_CREATED)
@@ -581,12 +541,24 @@ async def create_vendor(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
 ) -> VendorResponse:
-    """Register a new vendor in the fleet directory."""
+    """Register a new vendor in the fleet directory with duplicate prevention."""
     cid = current_user.company_id
     if not cid:
         raise HTTPException(status_code=400, detail="User must belong to a company.")
     repo = PaymentRepository(db)
+
+    # Prevent accidental duplicate registration in same company
+    dup = await repo.find_duplicate_vendor(company_id=cid, data=payload)
+    if dup:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Vendor with identical {dup['field']} already exists: '{dup['value']}'"
+        )
+
     v = await repo.create_vendor(company_id=cid, data=payload)
+    data = await repo.get_vendor_dict(v.id, company_id=cid)
+    if data:
+        return VendorResponse(**data)
 
     return VendorResponse(
         id=v.id,
@@ -594,7 +566,7 @@ async def create_vendor(
         company_id=v.company_id,
         legal_name=v.legal_name,
         display_name=v.display_name,
-        category=str(v.category),
+        category=_enum_val(v.category),
         contact_person=v.contact_person,
         mobile_number=v.mobile_number,
         email=v.email,
@@ -609,7 +581,7 @@ async def create_vendor(
         bank_name=v.bank_name,
         bank_ifsc=v.bank_ifsc,
         upi_id=v.upi_id,
-        kyc_status=str(v.kyc_status),
+        kyc_status=_enum_val(v.kyc_status),
         kyc_verified_at=v.kyc_verified_at,
         kyc_verified_by=v.kyc_verified_by,
         notes=v.notes,
@@ -622,6 +594,7 @@ async def create_vendor(
 
 
 @router.put("/vendors/{vendor_id}", response_model=VendorResponse)
+@router.patch("/vendors/{vendor_id}", response_model=VendorResponse)
 async def update_vendor(
     vendor_id: int,
     payload: VendorUpdateRequest,
@@ -631,14 +604,24 @@ async def update_vendor(
     """Update vendor master data and banking coordinates."""
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    existing = await repo.get_vendor_by_id(vendor_id=vendor_id, company_id=cid)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Vendor not found.")
+
+    dup = await repo.find_duplicate_vendor(company_id=existing.company_id, data=payload, exclude_vendor_id=vendor_id)
+    if dup:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Another vendor with identical {dup['field']} already exists: '{dup['value']}'"
+        )
+
     v = await repo.update_vendor(vendor_id=vendor_id, data=payload, company_id=cid)
     if not v:
         raise HTTPException(status_code=404, detail="Vendor not found.")
 
-    items, _ = await repo.list_vendors(company_id=cid, page=1, limit=100)
-    for it in items:
-        if it["id"] == vendor_id:
-            return VendorResponse(**it)
+    data = await repo.get_vendor_dict(vendor_id, company_id=cid)
+    if data:
+        return VendorResponse(**data)
 
     return VendorResponse(
         id=v.id,
@@ -646,7 +629,7 @@ async def update_vendor(
         company_id=v.company_id,
         legal_name=v.legal_name,
         display_name=v.display_name,
-        category=str(v.category),
+        category=_enum_val(v.category),
         contact_person=v.contact_person,
         mobile_number=v.mobile_number,
         email=v.email,
@@ -661,7 +644,7 @@ async def update_vendor(
         bank_name=v.bank_name,
         bank_ifsc=v.bank_ifsc,
         upi_id=v.upi_id,
-        kyc_status=str(v.kyc_status),
+        kyc_status=_enum_val(v.kyc_status),
         kyc_verified_at=v.kyc_verified_at,
         kyc_verified_by=v.kyc_verified_by,
         notes=v.notes,
@@ -683,7 +666,7 @@ async def verify_vendor_kyc(
     """Approve or reject vendor KYC verification."""
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
-    reviewer_label = getattr(current_user, "name", None) or getattr(current_user, "email", "Manager")
+    reviewer_label = _user_label(current_user, "Manager")
 
     v = await repo.verify_vendor_kyc(
         vendor_id=vendor_id,
@@ -696,10 +679,9 @@ async def verify_vendor_kyc(
     if not v:
         raise HTTPException(status_code=404, detail="Vendor not found.")
 
-    items, _ = await repo.list_vendors(company_id=cid, page=1, limit=100)
-    for it in items:
-        if it["id"] == vendor_id:
-            return VendorResponse(**it)
+    data = await repo.get_vendor_dict(vendor_id, company_id=cid)
+    if data:
+        return VendorResponse(**data)
 
     return VendorResponse(
         id=v.id,
@@ -707,7 +689,7 @@ async def verify_vendor_kyc(
         company_id=v.company_id,
         legal_name=v.legal_name,
         display_name=v.display_name,
-        category=str(v.category),
+        category=_enum_val(v.category),
         contact_person=v.contact_person,
         mobile_number=v.mobile_number,
         email=v.email,
@@ -722,7 +704,60 @@ async def verify_vendor_kyc(
         bank_name=v.bank_name,
         bank_ifsc=v.bank_ifsc,
         upi_id=v.upi_id,
-        kyc_status=str(v.kyc_status),
+        kyc_status=_enum_val(v.kyc_status),
+        kyc_verified_at=v.kyc_verified_at,
+        kyc_verified_by=v.kyc_verified_by,
+        notes=v.notes,
+        is_active=v.is_active,
+        total_paid=0.0,
+        pending_payouts=0.0,
+        created_at=v.created_at,
+        updated_at=v.updated_at
+    )
+
+
+@router.post("/vendors/{vendor_id}/suspend", response_model=VendorResponse)
+async def suspend_vendor(
+    vendor_id: int,
+    reason: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+) -> VendorResponse:
+    """Suspend vendor and deactivate active profile."""
+    repo = PaymentRepository(db)
+    cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    reviewer_label = _user_label(current_user, "Manager")
+
+    v = await repo.suspend_vendor(vendor_id=vendor_id, company_id=cid, reason=reason, suspended_by=reviewer_label)
+    if not v:
+        raise HTTPException(status_code=404, detail="Vendor not found.")
+
+    data = await repo.get_vendor_dict(vendor_id, company_id=cid)
+    if data:
+        return VendorResponse(**data)
+
+    return VendorResponse(
+        id=v.id,
+        business_id=v.business_id,
+        company_id=v.company_id,
+        legal_name=v.legal_name,
+        display_name=v.display_name,
+        category=_enum_val(v.category),
+        contact_person=v.contact_person,
+        mobile_number=v.mobile_number,
+        email=v.email,
+        business_address=v.business_address,
+        city=v.city,
+        state=v.state,
+        pincode=v.pincode,
+        gstin=v.gstin,
+        pan=v.pan,
+        bank_account_holder=v.bank_account_holder,
+        bank_account_masked=v.mask_bank_account(),
+        bank_name=v.bank_name,
+        bank_ifsc=v.bank_ifsc,
+        upi_id=v.upi_id,
+        kyc_status=_enum_val(v.kyc_status),
         kyc_verified_at=v.kyc_verified_at,
         kyc_verified_by=v.kyc_verified_by,
         notes=v.notes,
@@ -762,7 +797,7 @@ async def import_reconciliation_statement(
         raise HTTPException(status_code=400, detail="User must belong to a company.")
     repo = PaymentRepository(db)
     batch_id = payload.batch_id or f"batch_{uuid.uuid4().hex[:8]}"
-    user_label = getattr(current_user, "name", None) or getattr(current_user, "email", "Manager")
+    user_label = _user_label(current_user, "Manager")
 
     count = await repo.import_reconciliation_records(
         company_id=cid,

@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
+from utils.encryption import EncryptedString
 
 if TYPE_CHECKING:
     from models.company import Company
@@ -212,7 +213,7 @@ class Vendor(Base):
     pan: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
 
     bank_account_holder: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
-    bank_account_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    bank_account_number: Mapped[Optional[str]] = mapped_column(EncryptedString(255), nullable=True)
     bank_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     bank_ifsc: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     upi_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
@@ -237,9 +238,10 @@ class Vendor(Base):
 
     def mask_bank_account(self) -> str:
         """Return masked account for safe ordinary presentation."""
-        if not self.bank_account_number or len(self.bank_account_number) < 4:
+        acc = self.bank_account_number
+        if not acc or str(acc).startswith("enc:v1:") or len(str(acc)) < 4:
             return "••••"
-        return f"••••{self.bank_account_number[-4:]}"
+        return f"••••{str(acc)[-4:]}"
 
 
 class PaymentTransaction(Base):

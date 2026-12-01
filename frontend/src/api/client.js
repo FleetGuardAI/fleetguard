@@ -12,26 +12,46 @@ const API_BASE = (trimmedBase && !trimmedBase.endsWith('/api'))
   : (trimmedBase || '/api');
 
 
-function getApiErrorMessage(error) {
+export class ApiError extends Error {
+  constructor(message, { status = 0, statusText = '', data = null, detail = null, isNetworkError = false } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.statusText = statusText;
+    this.data = data;
+    this.detail = detail;
+    this.isNetworkError = isNetworkError;
+  }
+}
+
+function getApiErrorMessage(error, status = 0) {
+  let detailMsg = '';
   if (error?.detail) {
     if (typeof error.detail === 'string') {
-      return error.detail;
-    }
-    if (Array.isArray(error.detail)) {
-      return error.detail
+      detailMsg = error.detail;
+    } else if (Array.isArray(error.detail)) {
+      detailMsg = error.detail
         .map(item => {
           if (typeof item === 'string') return item;
-          if (item.loc) return `${item.loc.join('.')}: ${item.msg}`;
+          if (item.loc) return `${item.loc.filter(Boolean).join('.')}: ${item.msg}`;
           return item.msg || item.message || JSON.stringify(item);
         })
-        .join(', ');
+        .join('; ');
+    } else {
+      detailMsg = JSON.stringify(error.detail);
     }
-    return JSON.stringify(error.detail);
+  } else if (error?.message) {
+    detailMsg = error.message;
   }
-  if (error?.message) {
-    return error.message;
-  }
-  return 'An unexpected error occurred.';
+
+  if (status === 400) return detailMsg || 'Bad request. Please verify the submitted data.';
+  if (status === 401) return detailMsg || 'Your session has expired. Please log in again.';
+  if (status === 403) return detailMsg || 'Permission denied. You are not authorized for this action.';
+  if (status === 404) return detailMsg || 'Requested resource or endpoint was not found.';
+  if (status === 409) return detailMsg || 'Conflict detected. A duplicate record already exists.';
+  if (status === 422) return detailMsg || 'Validation failed. Please check field formats.';
+  if (status >= 500) return detailMsg ? `Server error (${status}): ${detailMsg}` : `Server error (${status}). Please try again shortly.`;
+  return detailMsg || 'An unexpected error occurred.';
 }
 
 export function resolveAbortSignal(candidate) {
@@ -64,10 +84,14 @@ async function request(endpoint, options = {}) {
   const tokenType = localToken
     ? localStorage.getItem('fleetguard_token_type') || 'bearer'
     : sessionStorage.getItem('fleetguard_token_type') || 'bearer';
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...options.headers,
   };
+  if (isFormData && headers['Content-Type']) {
+    delete headers['Content-Type'];
+  }
   if (token) {
     headers['Authorization'] = `${tokenType} ${token}`;
   }
@@ -97,28 +121,52 @@ async function request(endpoint, options = {}) {
       if (!window.location.pathname.startsWith('/login') && window.location.pathname !== '/') {
         window.location.href = '/login?expired=true';
       }
-      throw new Error('Your session has expired. Please log in again.');
+      throw new ApiError('Your session has expired. Please log in again.', {
+        status: 401,
+        statusText: response.statusText,
+      });
     }
     if (!response.ok) {
-      const error = await response.json().catch(() => ({ detail: response.statusText }));
-      throw new Error(getApiErrorMessage(error));
+      const errorData = await response.json().catch(() => ({ detail: response.statusText }));
+      const message = getApiErrorMessage(errorData, response.status);
+      throw new ApiError(message, {
+        status: response.status,
+        statusText: response.statusText,
+        data: errorData,
+        detail: errorData.detail,
+      });
     }
     if (response.status === 204) return null;
     
     const data = await response.json();
     return data;
   } catch (err) {
-    if (err.name !== 'AbortError') {
-      console.warn(`[the vahan API] ${endpoint} failed:`, err.message);
+    if (err.name === 'AbortError') {
+      throw err;
     }
-    throw err;
+    if (err instanceof ApiError) {
+      console.warn(`[the vahan API] ${endpoint} failed (${err.status}):`, err.message);
+      throw err;
+    }
+    const networkErr = new ApiError(
+      'Network error: Unable to reach the server. Please check your internet connection.',
+      { status: 0, isNetworkError: true, data: { originalMessage: err.message } }
+    );
+    console.warn(`[the vahan API] ${endpoint} network failure:`, err.message);
+    throw networkErr;
   }
 }
 
 const api = {
   // Generic methods
   get: (url, options = {}) => request(url, { ...options, method: 'GET' }),
-  post: (url, body, options = {}) => request(url, { ...options, method: 'POST', body: JSON.stringify(body) }),
+  post: (url, body, options = {}) =>
+    request(url, {
+      ...options,
+      method: 'POST',
+      body: typeof FormData !== 'undefined' && body instanceof FormData ? body : JSON.stringify(body),
+    }),
+  put: (url, body, options = {}) => request(url, { ...options, method: 'PUT', body: JSON.stringify(body) }),
   patch: (url, body, options = {}) => request(url, { ...options, method: 'PATCH', body: JSON.stringify(body) }),
   delete: (url, options = {}) => request(url, { ...options, method: 'DELETE' }),
 

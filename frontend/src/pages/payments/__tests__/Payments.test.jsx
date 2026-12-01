@@ -22,6 +22,7 @@ vi.mock('@/api/paymentApi', () => ({
   createVendor: vi.fn(),
   updateVendor: vi.fn(),
   verifyVendorKyc: vi.fn(),
+  suspendVendor: vi.fn(),
   getReconciliationRecords: vi.fn(),
   importReconciliationRecords: vi.fn(),
 }));
@@ -308,5 +309,69 @@ describe('Payments Component & Full Interactive Suite', () => {
 
     // Should complete cleanly without error
     expect(screen.getByText('Payment Method Breakdown')).toBeInTheDocument();
+  });
+
+  it('registers a fleet vendor with bank account holder and surfaces backend errors', async () => {
+    paymentApi.createVendor.mockResolvedValue({
+      id: 99,
+      business_id: 'ven_99abc',
+      display_name: 'Shri Balaji Tyres',
+      bank_account_masked: '••••7890'
+    });
+
+    renderWithMemoryRouter(<Payments />);
+
+    fireEvent.click(screen.getByRole('button', { name: /vendor directory/i }));
+    await waitFor(() => {
+      expect(screen.getByText('HPCL Station')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /add vendor/i }));
+    expect(screen.getByText('Register Fleet Vendor')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Shri Balaji Tyres/i), { target: { value: 'Shri Balaji Tyres' } });
+    fireEvent.change(screen.getByPlaceholderText(/As per GSTIN \/ PAN/i), { target: { value: 'Shri Balaji Tyres Pvt Ltd' } });
+    fireEvent.change(screen.getByPlaceholderText(/Manager name/i), { target: { value: 'Suresh Gupta' } });
+    fireEvent.change(screen.getByPlaceholderText(/\+91\.\.\./i), { target: { value: '+919876501234' } });
+    fireEvent.change(screen.getByPlaceholderText(/22AAAAA0000A1Z5/i), { target: { value: '07AAAAA0000A1Z5' } });
+    fireEvent.change(screen.getByPlaceholderText(/ABCDE1234F/i), { target: { value: 'ABCDE1234F' } });
+    fireEvent.change(screen.getByPlaceholderText(/Bank Account Holder Name/i), { target: { value: 'Shri Balaji Tyres Pvt Ltd' } });
+    fireEvent.change(screen.getByPlaceholderText(/Bank Name/i), { target: { value: 'SBI' } });
+    fireEvent.change(screen.getByPlaceholderText(/IFSC Code/i), { target: { value: 'SBIN0001234' } });
+    fireEvent.change(screen.getByPlaceholderText(/Account Number/i), { target: { value: '1234567890' } });
+    fireEvent.change(screen.getByPlaceholderText(/UPI ID \/ VPA/i), { target: { value: 'balaji@sbi' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /save vendor/i }));
+
+    await waitFor(() => {
+      expect(paymentApi.createVendor).toHaveBeenCalledWith(expect.objectContaining({
+        display_name: 'Shri Balaji Tyres',
+        legal_name: 'Shri Balaji Tyres Pvt Ltd',
+        contact_person: 'Suresh Gupta',
+        mobile_number: '+919876501234',
+        gstin: '07AAAAA0000A1Z5',
+        pan: 'ABCDE1234F',
+        bank_account_holder: 'Shri Balaji Tyres Pvt Ltd',
+        bank_name: 'SBI',
+        bank_ifsc: 'SBIN0001234',
+        bank_account_number: '1234567890',
+        upi_id: 'balaji@sbi'
+      }));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText('Register Fleet Vendor')).not.toBeInTheDocument();
+    });
+  });
+
+  it('displays error banner when financial data endpoints fail instead of hiding errors', async () => {
+    const err404 = Object.assign(new Error('Endpoint not found'), { status: 404 });
+    paymentApi.getVendors.mockRejectedValue(err404);
+
+    renderWithMemoryRouter(<Payments />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/Endpoint \/ Record Not Found \(404\)/i).length).toBeGreaterThan(0);
+    });
   });
 });

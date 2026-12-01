@@ -5,7 +5,8 @@ Pydantic schemas for Vendors, Transactions, Approvals, Advances, Proofs & Reconc
 
 from datetime import datetime
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, ConfigDict, Field
+import re
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # ─── VENDOR SCHEMAS ───────────────────────────────────────────────────────────
@@ -30,6 +31,66 @@ class VendorCreateRequest(BaseModel):
     upi_id: Optional[str] = None
     notes: Optional[str] = None
 
+    @field_validator("mobile_number")
+    @classmethod
+    def validate_mobile(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = re.sub(r"[\s\-]", "", v.strip())
+        if not re.match(r"^(\+91)?[6-9]\d{9}$", cleaned):
+            raise ValueError("Invalid mobile number. Must be a valid 10-digit Indian phone number.")
+        return cleaned
+
+    @field_validator("gstin")
+    @classmethod
+    def validate_gstin(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = v.strip().upper()
+        if not re.match(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$", cleaned):
+            raise ValueError("Invalid GSTIN format (expected 15 characters, e.g. 07AAAAA0000A1Z5).")
+        return cleaned
+
+    @field_validator("pan")
+    @classmethod
+    def validate_pan(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = v.strip().upper()
+        if not re.match(r"^[A-Z]{5}[0-9]{4}[A-Z]{1}$", cleaned):
+            raise ValueError("Invalid PAN format (expected 10 characters, e.g. ABCDE1234F).")
+        return cleaned
+
+    @field_validator("bank_ifsc")
+    @classmethod
+    def validate_ifsc(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = v.strip().upper()
+        if not re.match(r"^[A-Z]{4}0[A-Z0-9]{6}$", cleaned):
+            raise ValueError("Invalid IFSC code (expected 11 characters with 5th character '0', e.g. SBIN0001234).")
+        return cleaned
+
+    @field_validator("bank_account_number")
+    @classmethod
+    def validate_bank_account(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = re.sub(r"[\s\-]", "", v.strip())
+        if not re.match(r"^\d{9,18}$", cleaned):
+            raise ValueError("Invalid bank account number (must be 9 to 18 numeric digits).")
+        return cleaned
+
+    @field_validator("upi_id")
+    @classmethod
+    def validate_upi(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = v.strip().lower()
+        if not re.match(r"^[\w.\-]+@[\w.\-]+$", cleaned):
+            raise ValueError("Invalid UPI ID format (e.g. merchant@okaxis).")
+        return cleaned
+
 
 class VendorUpdateRequest(BaseModel):
     legal_name: Optional[str] = None
@@ -51,6 +112,66 @@ class VendorUpdateRequest(BaseModel):
     upi_id: Optional[str] = None
     notes: Optional[str] = None
     is_active: Optional[bool] = None
+
+    @field_validator("mobile_number")
+    @classmethod
+    def validate_mobile(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = re.sub(r"[\s\-]", "", v.strip())
+        if not re.match(r"^(\+91)?[6-9]\d{9}$", cleaned):
+            raise ValueError("Invalid mobile number. Must be a valid 10-digit Indian phone number.")
+        return cleaned
+
+    @field_validator("gstin")
+    @classmethod
+    def validate_gstin(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = v.strip().upper()
+        if not re.match(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$", cleaned):
+            raise ValueError("Invalid GSTIN format (expected 15 characters, e.g. 07AAAAA0000A1Z5).")
+        return cleaned
+
+    @field_validator("pan")
+    @classmethod
+    def validate_pan(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = v.strip().upper()
+        if not re.match(r"^[A-Z]{5}[0-9]{4}[A-Z]{1}$", cleaned):
+            raise ValueError("Invalid PAN format (expected 10 characters, e.g. ABCDE1234F).")
+        return cleaned
+
+    @field_validator("bank_ifsc")
+    @classmethod
+    def validate_ifsc(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = v.strip().upper()
+        if not re.match(r"^[A-Z]{4}0[A-Z0-9]{6}$", cleaned):
+            raise ValueError("Invalid IFSC code (expected 11 characters with 5th character '0', e.g. SBIN0001234).")
+        return cleaned
+
+    @field_validator("bank_account_number")
+    @classmethod
+    def validate_bank_account(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = re.sub(r"[\s\-]", "", v.strip())
+        if not re.match(r"^\d{9,18}$", cleaned):
+            raise ValueError("Invalid bank account number (must be 9 to 18 numeric digits).")
+        return cleaned
+
+    @field_validator("upi_id")
+    @classmethod
+    def validate_upi(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = v.strip().lower()
+        if not re.match(r"^[\w.\-]+@[\w.\-]+$", cleaned):
+            raise ValueError("Invalid UPI ID format (e.g. merchant@okaxis).")
+        return cleaned
 
 
 class VendorKycVerifyRequest(BaseModel):
@@ -132,8 +253,8 @@ class PaymentTransactionCreateRequest(BaseModel):
     expense_id: Optional[int] = None
     advance_id: Optional[int] = None
     payout_request_id: Optional[int] = None
-    gross_amount: float
-    deductions: float = 0.0
+    gross_amount: float = Field(..., gt=0, description="Must be strictly positive")
+    deductions: float = Field(0.0, ge=0)
     adjustments: float = 0.0
     net_amount: Optional[float] = None
     payment_method: str = "UPI"
@@ -160,8 +281,8 @@ class PaymentTransactionResponse(BaseModel):
     advance_id: Optional[int] = None
     payout_request_id: Optional[int] = None
 
-    gross_amount: float
-    deductions: float = 0.0
+    gross_amount: float = Field(..., gt=0, description="Must be strictly positive")
+    deductions: float = Field(0.0, ge=0)
     adjustments: float = 0.0
     net_amount: float
     currency: str = "INR"
@@ -210,7 +331,7 @@ class PayoutRequestCreateRequest(BaseModel):
     expense_id: Optional[int] = None
     trip_id: Optional[int] = None
     vehicle_id: Optional[int] = None
-    amount: float
+    amount: float = Field(..., gt=0, description="Must be strictly positive")
     proposed_payment_method: str = "UPI"
     priority: str = "NORMAL"
     reviewer_remarks: Optional[str] = None
@@ -261,7 +382,7 @@ class DriverAdvanceCreateRequest(BaseModel):
     driver_id: int
     vehicle_id: Optional[int] = None
     trip_id: Optional[int] = None
-    amount: float
+    amount: float = Field(..., gt=0, description="Must be strictly positive")
     purpose: str = "TRIP_EXPENSES"
     payment_method: str = "CASH"
     payment_reference: Optional[str] = None
@@ -270,7 +391,7 @@ class DriverAdvanceCreateRequest(BaseModel):
 
 
 class DriverAdvanceSettleRequest(BaseModel):
-    settle_amount: float
+    settle_amount: float = Field(..., gt=0, description="Must be strictly positive")
     expense_id: Optional[int] = None
     trip_id: Optional[int] = None
     remarks: Optional[str] = None

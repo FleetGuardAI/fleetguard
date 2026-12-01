@@ -29,6 +29,13 @@ from schemas.payment_domain import (
 )
 
 
+def _enum_val(val: Any) -> str:
+    """Safely extract primitive value from Python str-Enum (avoids 'EnumClass.VALUE')."""
+    if val is None:
+        return ""
+    return str(val.value) if hasattr(val, "value") else str(val)
+
+
 class PaymentRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -84,10 +91,18 @@ class PaymentRepository:
         active_adv_count = int(adv_res.cnt or 0) if adv_res else 0
         active_adv_amount = float(adv_res.amt or 0.0) if adv_res else 0.0
 
-        # 5. Vendors (Verified vs Total)
+        # 5. Vendors (Verified & Active vs Total)
         q_ven = select(
             func.count(Vendor.id).label("total"),
-            func.coalesce(func.sum(case((Vendor.kyc_status == VendorKycStatus.VERIFIED, 1), else_=0)), 0).label("verified")
+            func.coalesce(
+                func.sum(
+                    case(
+                        (and_(Vendor.kyc_status == VendorKycStatus.VERIFIED, Vendor.is_active == True), 1),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("verified"),
         )
         if company_id is not None:
             q_ven = q_ven.where(Vendor.company_id == company_id)
@@ -124,7 +139,7 @@ class PaymentRepository:
         if company_id is not None:
             q_method = q_method.where(PaymentTransaction.company_id == company_id)
         q_method = q_method.group_by(PaymentTransaction.payment_method)
-        method_dist = {str(r[0]): float(r[1]) for r in (await self.db.execute(q_method)).all()}
+        method_dist = {_enum_val(r[0]): float(r[1]) for r in (await self.db.execute(q_method)).all()}
 
         # 9. Category Distribution
         q_cat = select(
@@ -134,7 +149,7 @@ class PaymentRepository:
         if company_id is not None:
             q_cat = q_cat.where(PaymentTransaction.company_id == company_id)
         q_cat = q_cat.group_by(PaymentTransaction.transaction_type)
-        cat_dist = {str(r[0]): float(r[1]) for r in (await self.db.execute(q_cat)).all()}
+        cat_dist = {_enum_val(r[0]): float(r[1]) for r in (await self.db.execute(q_cat)).all()}
 
         # 10. Recent Daily Trends (Past 7 days)
         seven_days_ago = now - timedelta(days=7)
@@ -261,7 +276,7 @@ class PaymentRepository:
                         "mime_type": p.mime_type,
                         "file_size_bytes": p.file_size_bytes,
                         "uploaded_by": p.uploaded_by,
-                        "verification_status": str(p.verification_status),
+                        "verification_status": _enum_val(p.verification_status),
                         "verified_by": p.verified_by,
                         "verified_at": p.verified_at,
                         "verification_remarks": p.verification_remarks,
@@ -272,8 +287,8 @@ class PaymentRepository:
                 "id": tx.id,
                 "business_id": tx.business_id,
                 "company_id": tx.company_id,
-                "transaction_type": str(tx.transaction_type),
-                "recipient_type": str(tx.recipient_type),
+                "transaction_type": _enum_val(tx.transaction_type),
+                "recipient_type": _enum_val(tx.recipient_type),
                 "recipient_name": tx.recipient_name,
                 "recipient_id": tx.recipient_id,
                 "driver_id": tx.driver_id,
@@ -288,12 +303,12 @@ class PaymentRepository:
                 "adjustments": float(tx.adjustments or 0.0),
                 "net_amount": float(tx.net_amount),
                 "currency": tx.currency,
-                "payment_method": str(tx.payment_method),
+                "payment_method": _enum_val(tx.payment_method),
                 "payment_reference": tx.payment_reference,
                 "method_details": tx.method_details or {},
-                "status": str(tx.status),
-                "reconciliation_status": str(tx.reconciliation_status),
-                "proof_status": str(tx.proof_status),
+                "status": _enum_val(tx.status),
+                "reconciliation_status": _enum_val(tx.reconciliation_status),
+                "proof_status": _enum_val(tx.proof_status),
                 "transaction_date": tx.transaction_date,
                 "initiated_by": tx.initiated_by,
                 "approved_by": tx.approved_by,
@@ -322,6 +337,92 @@ class PaymentRepository:
         if company_id is not None:
             stmt = stmt.where(PaymentTransaction.company_id == company_id)
         return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def get_transaction_dict(self, transaction_id: int, company_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        stmt = (
+            select(
+                PaymentTransaction,
+                Driver.name.label("driver_name"),
+                Vendor.display_name.label("vendor_name"),
+                Vehicle.registration_number.label("vehicle_plate"),
+                Trip.trip_id.label("trip_code"),
+            )
+            .outerjoin(Driver, PaymentTransaction.driver_id == Driver.id)
+            .outerjoin(Vendor, PaymentTransaction.vendor_id == Vendor.id)
+            .outerjoin(Vehicle, PaymentTransaction.vehicle_id == Vehicle.id)
+            .outerjoin(Trip, PaymentTransaction.trip_id == Trip.id)
+            .options(selectinload(PaymentTransaction.proofs))
+            .where(PaymentTransaction.id == transaction_id)
+        )
+        if company_id is not None:
+            stmt = stmt.where(PaymentTransaction.company_id == company_id)
+        row = (await self.db.execute(stmt)).first()
+        if not row:
+            return None
+        tx, d_name, v_name, veh_plate, t_code = row
+        proof_list = [
+            {
+                "id": p.id,
+                "company_id": p.company_id,
+                "transaction_id": p.transaction_id,
+                "payout_request_id": p.payout_request_id,
+                "payment_method": _enum_val(p.payment_method),
+                "document_name": p.document_name,
+                "file_url": p.file_url,
+                "storage_reference": p.storage_reference,
+                "mime_type": p.mime_type,
+                "file_size_bytes": p.file_size_bytes,
+                "uploaded_by": p.uploaded_by,
+                "verification_status": _enum_val(p.verification_status),
+                "verified_by": p.verified_by,
+                "verified_at": p.verified_at,
+                "verification_remarks": p.verification_remarks,
+                "created_at": p.created_at,
+            }
+            for p in (tx.proofs or [])
+        ]
+        return {
+            "id": tx.id,
+            "business_id": tx.business_id,
+            "company_id": tx.company_id,
+            "transaction_type": _enum_val(tx.transaction_type),
+            "recipient_type": _enum_val(tx.recipient_type),
+            "recipient_name": tx.recipient_name,
+            "recipient_id": tx.recipient_id,
+            "driver_id": tx.driver_id,
+            "vendor_id": tx.vendor_id,
+            "vehicle_id": tx.vehicle_id,
+            "trip_id": tx.trip_id,
+            "expense_id": tx.expense_id,
+            "advance_id": tx.advance_id,
+            "payout_request_id": tx.payout_request_id,
+            "gross_amount": float(tx.gross_amount),
+            "deductions": float(tx.deductions or 0.0),
+            "adjustments": float(tx.adjustments or 0.0),
+            "net_amount": float(tx.net_amount),
+            "currency": tx.currency,
+            "payment_method": _enum_val(tx.payment_method),
+            "payment_reference": tx.payment_reference,
+            "method_details": tx.method_details or {},
+            "status": _enum_val(tx.status),
+            "reconciliation_status": _enum_val(tx.reconciliation_status),
+            "proof_status": _enum_val(tx.proof_status),
+            "transaction_date": tx.transaction_date,
+            "initiated_by": tx.initiated_by,
+            "approved_by": tx.approved_by,
+            "approved_at": tx.approved_at,
+            "executed_at": tx.executed_at,
+            "failure_reason": tx.failure_reason,
+            "remarks": tx.remarks,
+            "driver_name": d_name,
+            "vendor_name": v_name,
+            "vehicle_plate": veh_plate,
+            "trip_code": t_code,
+            "proof_count": len(proof_list),
+            "proofs": proof_list,
+            "created_at": tx.created_at,
+            "updated_at": tx.updated_at,
+        }
 
     async def create_transaction(
         self,
@@ -383,7 +484,7 @@ class PaymentRepository:
             proof = PaymentProofDocument(
                 company_id=company_id,
                 transaction_id=tx.id,
-                payment_method=str(tx.payment_method),
+                payment_method=_enum_val(tx.payment_method),
                 document_name=data.proof_document_name or f"proof_{tx.business_id}.pdf",
                 file_url=data.proof_document_url,
                 storage_reference=data.proof_document_url,
@@ -398,7 +499,7 @@ class PaymentRepository:
         if data.expense_id:
             exp_stmt = (
                 update(Expense)
-                .where(Expense.id == data.expense_id)
+                .where(Expense.id == data.expense_id, Expense.company_id == company_id)
                 .values(
                     payment_status="PAID",
                     paid_at=datetime.now(timezone.utc),
@@ -410,7 +511,7 @@ class PaymentRepository:
 
         # Post balanced double-entry ledger entry
         debit_code = "EXP_OPS" if tx.transaction_type != PaymentTransactionType.DRIVER_ADVANCE else "ADV_DRIVER"
-        credit_code = f"BANK_{tx.payment_method}"
+        credit_code = f"BANK_{_enum_val(tx.payment_method)}"
         ledger_debit = FinancialLedgerEntry(
             company_id=company_id,
             transaction_id=tx.id,
@@ -617,13 +718,13 @@ class PaymentRepository:
                 "vehicle_plate": v_plate,
                 "trip_id": adv.trip_id,
                 "amount": float(adv.amount),
-                "purpose": str(adv.purpose),
+                "purpose": _enum_val(adv.purpose),
                 "disbursed_amount": float(adv.disbursed_amount),
                 "settled_amount": float(adv.settled_amount),
                 "remaining_balance": float(adv.remaining_balance),
-                "payment_method": str(adv.payment_method),
+                "payment_method": _enum_val(adv.payment_method),
                 "payment_reference": adv.payment_reference,
-                "status": str(adv.status),
+                "status": _enum_val(adv.status),
                 "expected_settlement_date": adv.expected_settlement_date,
                 "issued_by": adv.issued_by,
                 "approved_by": adv.approved_by,
@@ -641,6 +742,10 @@ class PaymentRepository:
         data: DriverAdvanceCreateRequest,
         issued_by: str
     ) -> DriverAdvance:
+        d = await self.db.get(Driver, data.driver_id)
+        if not d or (d.company_id is not None and d.company_id != company_id):
+            raise LookupError("Driver not found in this fleet company.")
+
         now = datetime.now(timezone.utc)
         adv = DriverAdvance(
             company_id=company_id,
@@ -663,11 +768,7 @@ class PaymentRepository:
         self.db.add(adv)
         await self.db.flush()
 
-        # Fetch driver name for transaction
-        driver_name = "Driver"
-        d = await self.db.get(Driver, data.driver_id)
-        if d and d.name:
-            driver_name = d.name
+        driver_name = d.name or f"Driver #{data.driver_id}"
 
         # Create linked payment transaction
         tx_data = PaymentTransactionCreateRequest(
@@ -706,6 +807,10 @@ class PaymentRepository:
         adv = (await self.db.execute(stmt)).scalar_one_or_none()
         if not adv:
             return None
+        if float(adv.remaining_balance) <= 0:
+            raise ValueError("This driver advance has already been fully settled.")
+        if float(settle_amount) <= 0:
+            raise ValueError("Settlement amount must be strictly greater than zero.")
 
         settle_val = min(float(settle_amount), float(adv.remaining_balance))
         new_settled = float(adv.settled_amount) + settle_val
@@ -818,7 +923,7 @@ class PaymentRepository:
                 "company_id": v.company_id,
                 "legal_name": v.legal_name,
                 "display_name": v.display_name,
-                "category": str(v.category),
+                "category": _enum_val(v.category),
                 "contact_person": v.contact_person,
                 "mobile_number": v.mobile_number,
                 "email": v.email,
@@ -833,7 +938,7 @@ class PaymentRepository:
                 "bank_name": v.bank_name,
                 "bank_ifsc": v.bank_ifsc,
                 "upi_id": v.upi_id,
-                "kyc_status": str(v.kyc_status),
+                "kyc_status": _enum_val(v.kyc_status),
                 "kyc_verified_at": v.kyc_verified_at,
                 "kyc_verified_by": v.kyc_verified_by,
                 "kyc_rejection_reason": v.kyc_rejection_reason,
@@ -852,6 +957,87 @@ class PaymentRepository:
         if company_id is not None:
             stmt = stmt.where(Vendor.company_id == company_id)
         return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def get_vendor_dict(self, vendor_id: int, company_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        v = await self.get_vendor_by_id(vendor_id, company_id)
+        if not v:
+            return None
+        # Aggregate total paid to this vendor
+        q_paid = select(func.coalesce(func.sum(PaymentTransaction.net_amount), 0.0)).where(
+            PaymentTransaction.vendor_id == v.id,
+            PaymentTransaction.status == PaymentLifecycleStatus.COMPLETED
+        )
+        total_paid = float((await self.db.execute(q_paid)).scalar() or 0.0)
+
+        # Aggregate pending payouts
+        q_pending = select(func.coalesce(func.sum(PayoutRequest.amount), 0.0)).where(
+            PayoutRequest.vendor_id == v.id,
+            PayoutRequest.status == "PENDING"
+        )
+        pending_payouts = float((await self.db.execute(q_pending)).scalar() or 0.0)
+
+        return {
+            "id": v.id,
+            "business_id": v.business_id,
+            "company_id": v.company_id,
+            "legal_name": v.legal_name,
+            "display_name": v.display_name,
+            "category": _enum_val(v.category),
+            "contact_person": v.contact_person,
+            "mobile_number": v.mobile_number,
+            "email": v.email,
+            "business_address": v.business_address,
+            "city": v.city,
+            "state": v.state,
+            "pincode": v.pincode,
+            "gstin": v.gstin,
+            "pan": v.pan,
+            "bank_account_holder": v.bank_account_holder,
+            "bank_account_masked": v.mask_bank_account(),
+            "bank_name": v.bank_name,
+            "bank_ifsc": v.bank_ifsc,
+            "upi_id": v.upi_id,
+            "kyc_status": _enum_val(v.kyc_status),
+            "kyc_verified_at": v.kyc_verified_at,
+            "kyc_verified_by": v.kyc_verified_by,
+            "kyc_rejection_reason": v.kyc_rejection_reason,
+            "kyc_documents": v.kyc_documents or {},
+            "notes": v.notes,
+            "is_active": v.is_active,
+            "total_paid": round(total_paid, 2),
+            "pending_payouts": round(pending_payouts, 2),
+            "created_at": v.created_at,
+            "updated_at": v.updated_at,
+        }
+
+    async def find_duplicate_vendor(
+        self,
+        company_id: int,
+        data: Any,
+        exclude_vendor_id: Optional[int] = None,
+    ) -> Optional[Dict[str, str]]:
+        """Prevent accidental duplicate vendor registration within the same company."""
+        stmt = select(Vendor).where(Vendor.company_id == company_id)
+        if exclude_vendor_id is not None:
+            stmt = stmt.where(Vendor.id != exclude_vendor_id)
+        company_vendors = (await self.db.execute(stmt)).scalars().all()
+
+        target_gstin = data.gstin.strip().upper() if getattr(data, "gstin", None) else None
+        target_pan = data.pan.strip().upper() if getattr(data, "pan", None) else None
+        target_acc = data.bank_account_number.strip() if getattr(data, "bank_account_number", None) else None
+        target_name = data.display_name.strip().lower() if getattr(data, "display_name", None) else None
+
+        for existing in company_vendors:
+            if target_gstin and existing.gstin and existing.gstin.strip().upper() == target_gstin:
+                return {"field": "GSTIN", "value": existing.gstin}
+            if target_pan and existing.pan and existing.pan.strip().upper() == target_pan:
+                return {"field": "PAN", "value": existing.pan}
+            if target_acc and existing.bank_account_number and str(existing.bank_account_number).strip() == target_acc:
+                return {"field": "Bank Account Number", "value": existing.mask_bank_account()}
+            if target_name and existing.display_name and existing.display_name.strip().lower() == target_name:
+                return {"field": "Display Name", "value": existing.display_name}
+
+        return None
 
     async def create_vendor(self, company_id: int, data: VendorCreateRequest) -> Vendor:
         v = Vendor(
@@ -878,6 +1064,28 @@ class PaymentRepository:
             is_active=True
         )
         self.db.add(v)
+        await self.db.commit()
+        await self.db.refresh(v)
+        return v
+
+    async def suspend_vendor(
+        self,
+        vendor_id: int,
+        company_id: Optional[int] = None,
+        reason: Optional[str] = None,
+        suspended_by: Optional[str] = None
+    ) -> Optional[Vendor]:
+        v = await self.get_vendor_by_id(vendor_id, company_id)
+        if not v:
+            return None
+        v.kyc_status = VendorKycStatus.SUSPENDED
+        v.is_active = False
+        reasons = [f"Suspended by {suspended_by or 'Manager'} on {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}."]
+        if reason:
+            reasons.append(f"Reason: {reason}")
+        if v.notes:
+            reasons.append(v.notes)
+        v.notes = "\n".join(reasons)
         await self.db.commit()
         await self.db.refresh(v)
         return v
@@ -923,8 +1131,11 @@ class PaymentRepository:
             v.kyc_verified_at = datetime.now(timezone.utc)
             v.kyc_verified_by = reviewer
             v.kyc_rejection_reason = None
+            v.is_active = True
         elif clean_status == "REJECTED":
             v.kyc_rejection_reason = rejection_reason or "KYC documents rejected."
+        elif clean_status == "SUSPENDED":
+            v.is_active = False
 
         if notes:
             v.notes = f"{v.notes or ''}\n{notes}".strip()

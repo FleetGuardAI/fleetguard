@@ -6,10 +6,7 @@ Create Date: 2026-12-01 01:30:00.000000
 
 """
 from typing import Sequence, Union
-
 from alembic import op
-import sqlalchemy as sa
-from sqlalchemy.dialects import postgresql
 
 
 # revision identifiers, used by Alembic.
@@ -20,7 +17,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # 1. Vendors
+    # 1. Vendors table & indexes
     op.execute("""
         CREATE TABLE IF NOT EXISTS vendors (
             id SERIAL PRIMARY KEY,
@@ -39,7 +36,7 @@ def upgrade() -> None:
             gstin VARCHAR(32),
             pan VARCHAR(32),
             bank_account_holder VARCHAR(200),
-            bank_account_number VARCHAR(100),
+            bank_account_number VARCHAR(255),
             bank_name VARCHAR(100),
             bank_ifsc VARCHAR(32),
             upi_id VARCHAR(100),
@@ -52,16 +49,16 @@ def upgrade() -> None:
             is_active BOOLEAN NOT NULL DEFAULT TRUE,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS ix_vendors_business_id ON vendors(business_id);
-        CREATE INDEX IF NOT EXISTS ix_vendors_company_id ON vendors(company_id);
-        CREATE INDEX IF NOT EXISTS ix_vendors_category ON vendors(category);
-        CREATE INDEX IF NOT EXISTS ix_vendors_mobile_number ON vendors(mobile_number);
-        CREATE INDEX IF NOT EXISTS ix_vendors_gstin ON vendors(gstin);
-        CREATE INDEX IF NOT EXISTS ix_vendors_kyc_status ON vendors(kyc_status);
+        )
     """)
+    op.execute("CREATE INDEX IF NOT EXISTS ix_vendors_business_id ON vendors(business_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_vendors_company_id ON vendors(company_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_vendors_category ON vendors(category)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_vendors_mobile_number ON vendors(mobile_number)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_vendors_gstin ON vendors(gstin)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_vendors_kyc_status ON vendors(kyc_status)")
 
-    # 2. Payout Requests
+    # 2. Payout Requests table & indexes
     op.execute("""
         CREATE TABLE IF NOT EXISTS payout_requests (
             id SERIAL PRIMARY KEY,
@@ -89,13 +86,13 @@ def upgrade() -> None:
             created_transaction_id INTEGER,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS ix_payout_requests_business_id ON payout_requests(business_id);
-        CREATE INDEX IF NOT EXISTS ix_payout_requests_company_id ON payout_requests(company_id);
-        CREATE INDEX IF NOT EXISTS ix_payout_requests_status ON payout_requests(status);
+        )
     """)
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payout_requests_business_id ON payout_requests(business_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payout_requests_company_id ON payout_requests(company_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payout_requests_status ON payout_requests(status)")
 
-    # 3. Driver Advances
+    # 3. Driver Advances table & indexes
     op.execute("""
         CREATE TABLE IF NOT EXISTS driver_advances (
             id SERIAL PRIMARY KEY,
@@ -120,14 +117,14 @@ def upgrade() -> None:
             remarks TEXT,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS ix_driver_advances_business_id ON driver_advances(business_id);
-        CREATE INDEX IF NOT EXISTS ix_driver_advances_company_id ON driver_advances(company_id);
-        CREATE INDEX IF NOT EXISTS ix_driver_advances_driver_id ON driver_advances(driver_id);
-        CREATE INDEX IF NOT EXISTS ix_driver_advances_status ON driver_advances(status);
+        )
     """)
+    op.execute("CREATE INDEX IF NOT EXISTS ix_driver_advances_business_id ON driver_advances(business_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_driver_advances_company_id ON driver_advances(company_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_driver_advances_driver_id ON driver_advances(driver_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_driver_advances_status ON driver_advances(status)")
 
-    # 4. Payment Transactions
+    # 4. Payment Transactions table & indexes
     op.execute("""
         CREATE TABLE IF NOT EXISTS payment_transactions (
             id SERIAL PRIMARY KEY,
@@ -164,18 +161,18 @@ def upgrade() -> None:
             remarks TEXT,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS ix_payment_transactions_business_id ON payment_transactions(business_id);
-        CREATE INDEX IF NOT EXISTS ix_payment_transactions_company_id ON payment_transactions(company_id);
-        CREATE INDEX IF NOT EXISTS ix_payment_transactions_transaction_type ON payment_transactions(transaction_type);
-        CREATE INDEX IF NOT EXISTS ix_payment_transactions_recipient_type ON payment_transactions(recipient_type);
-        CREATE INDEX IF NOT EXISTS ix_payment_transactions_driver_id ON payment_transactions(driver_id);
-        CREATE INDEX IF NOT EXISTS ix_payment_transactions_vendor_id ON payment_transactions(vendor_id);
-        CREATE INDEX IF NOT EXISTS ix_payment_transactions_status ON payment_transactions(status);
-        CREATE INDEX IF NOT EXISTS ix_payment_transactions_transaction_date ON payment_transactions(transaction_date);
+        )
     """)
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payment_transactions_business_id ON payment_transactions(business_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payment_transactions_company_id ON payment_transactions(company_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payment_transactions_transaction_type ON payment_transactions(transaction_type)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payment_transactions_recipient_type ON payment_transactions(recipient_type)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payment_transactions_driver_id ON payment_transactions(driver_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payment_transactions_vendor_id ON payment_transactions(vendor_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payment_transactions_status ON payment_transactions(status)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payment_transactions_transaction_date ON payment_transactions(transaction_date)")
 
-    # 5. Payment Proof Documents
+    # 5. Payment Proof Documents table & indexes
     op.execute("""
         CREATE TABLE IF NOT EXISTS payment_proof_documents (
             id SERIAL PRIMARY KEY,
@@ -195,12 +192,12 @@ def upgrade() -> None:
             verification_remarks TEXT,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS ix_payment_proof_documents_company_id ON payment_proof_documents(company_id);
-        CREATE INDEX IF NOT EXISTS ix_payment_proof_documents_transaction_id ON payment_proof_documents(transaction_id);
+        )
     """)
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payment_proof_documents_company_id ON payment_proof_documents(company_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_payment_proof_documents_transaction_id ON payment_proof_documents(transaction_id)")
 
-    # 6. Reconciliation Records
+    # 6. Reconciliation Records table & indexes
     op.execute("""
         CREATE TABLE IF NOT EXISTS reconciliation_records (
             id SERIAL PRIMARY KEY,
@@ -217,12 +214,12 @@ def upgrade() -> None:
             reconciled_by VARCHAR(100),
             reconciled_at TIMESTAMP WITH TIME ZONE,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS ix_reconciliation_records_company_id ON reconciliation_records(company_id);
-        CREATE INDEX IF NOT EXISTS ix_reconciliation_records_batch_id ON reconciliation_records(batch_id);
+        )
     """)
+    op.execute("CREATE INDEX IF NOT EXISTS ix_reconciliation_records_company_id ON reconciliation_records(company_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_reconciliation_records_batch_id ON reconciliation_records(batch_id)")
 
-    # 7. Financial Ledger Entries
+    # 7. Financial Ledger Entries table & indexes
     op.execute("""
         CREATE TABLE IF NOT EXISTS financial_ledger_entries (
             id SERIAL PRIMARY KEY,
@@ -237,20 +234,18 @@ def upgrade() -> None:
             is_reversal BOOLEAN NOT NULL DEFAULT FALSE,
             reversal_of_id INTEGER,
             posted_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS ix_financial_ledger_entries_entry_id ON financial_ledger_entries(entry_id);
-        CREATE INDEX IF NOT EXISTS ix_financial_ledger_entries_company_id ON financial_ledger_entries(company_id);
-        CREATE INDEX IF NOT EXISTS ix_financial_ledger_entries_account_code ON financial_ledger_entries(account_code);
+        )
     """)
+    op.execute("CREATE INDEX IF NOT EXISTS ix_financial_ledger_entries_entry_id ON financial_ledger_entries(entry_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_financial_ledger_entries_company_id ON financial_ledger_entries(company_id)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_financial_ledger_entries_account_code ON financial_ledger_entries(account_code)")
 
 
 def downgrade() -> None:
-    op.execute("""
-        DROP TABLE IF EXISTS financial_ledger_entries CASCADE;
-        DROP TABLE IF EXISTS reconciliation_records CASCADE;
-        DROP TABLE IF EXISTS payment_proof_documents CASCADE;
-        DROP TABLE IF EXISTS payment_transactions CASCADE;
-        DROP TABLE IF EXISTS driver_advances CASCADE;
-        DROP TABLE IF EXISTS payout_requests CASCADE;
-        DROP TABLE IF EXISTS vendors CASCADE;
-    """)
+    op.execute("DROP TABLE IF EXISTS financial_ledger_entries CASCADE")
+    op.execute("DROP TABLE IF EXISTS reconciliation_records CASCADE")
+    op.execute("DROP TABLE IF EXISTS payment_proof_documents CASCADE")
+    op.execute("DROP TABLE IF EXISTS payment_transactions CASCADE")
+    op.execute("DROP TABLE IF EXISTS driver_advances CASCADE")
+    op.execute("DROP TABLE IF EXISTS payout_requests CASCADE")
+    op.execute("DROP TABLE IF EXISTS vendors CASCADE")

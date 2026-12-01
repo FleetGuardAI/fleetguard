@@ -136,7 +136,7 @@ async def apply_schema_patches(session: AsyncSession):
                     gstin VARCHAR(32),
                     pan VARCHAR(32),
                     bank_account_holder VARCHAR(200),
-                    bank_account_number VARCHAR(100),
+                    bank_account_number VARCHAR(255),
                     bank_name VARCHAR(100),
                     bank_ifsc VARCHAR(32),
                     upi_id VARCHAR(100),
