@@ -3,7 +3,7 @@ import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MapPin, Navigation } from 'lucide-react';
+import { MapPin, Navigation, Truck, AlertTriangle } from 'lucide-react';
 import { cn } from '@/utils/cn';
 
 // Auto-adjust map bounds to fit markers and route
@@ -19,17 +19,32 @@ function MapBounds({ bounds }) {
 
 const createCustomIcon = (type) => {
   const isOrigin = type === 'origin';
+  const isVehicle = type === 'vehicle';
+  const isDeviation = type === 'deviation';
+
+  const bgRing = isOrigin
+    ? 'bg-blue-500'
+    : isVehicle
+    ? 'bg-emerald-500'
+    : isDeviation
+    ? 'bg-amber-500'
+    : 'bg-red-500';
+  const bgBadge = isOrigin
+    ? 'bg-blue-600 border-blue-400'
+    : isVehicle
+    ? 'bg-emerald-600 border-emerald-300'
+    : isDeviation
+    ? 'bg-amber-600 border-amber-300'
+    : 'bg-red-600 border-red-400';
+
   const iconHtml = renderToStaticMarkup(
     <div className="group relative" style={{ width: '32px', height: '32px' }}>
-      <div className={cn(
-        "absolute -inset-2 rounded-full blur-md opacity-30",
-        isOrigin ? "bg-blue-500" : "bg-red-500"
-      )} />
-      <div className={cn(
-        "relative flex items-center justify-center w-full h-full rounded-full shadow-lg border-2 text-white",
-        isOrigin ? "bg-blue-600 border-blue-400" : "bg-red-600 border-red-400"
-      )}>
-        {isOrigin ? <Navigation className="w-4 h-4" /> : <MapPin className="w-4 h-4" />}
+      <div className={cn("absolute -inset-2 rounded-full blur-md opacity-30", bgRing)} />
+      <div className={cn("relative flex items-center justify-center w-full h-full rounded-full shadow-lg border-2 text-white", bgBadge)}>
+        {isOrigin ? <Navigation className="w-4 h-4" /> :
+         isVehicle ? <Truck className="w-4 h-4" /> :
+         isDeviation ? <AlertTriangle className="w-4 h-4" /> :
+         <MapPin className="w-4 h-4" />}
       </div>
     </div>
   );
@@ -47,6 +62,9 @@ export function RouteMap({
   origin, 
   destination, 
   routePolyline, // Array of [lat, lng]
+  alternativePolylines = [], // [{ id, coords, color, isSelected, label }]
+  currentPosition = null, // { lat, lng, label }
+  deviationMarkers = [], // [{ event_id, last_latitude, last_longitude, status, distance_from_route_meters }]
   className 
 }) {
   const defaultCenter = useMemo(() => [20.5937, 78.9629], []); // India center
@@ -55,14 +73,19 @@ export function RouteMap({
     const b = [];
     if (origin?.lat && origin?.lng) b.push([origin.lat, origin.lng]);
     if (destination?.lat && destination?.lng) b.push([destination.lat, destination.lng]);
+    if (currentPosition?.lat && currentPosition?.lng) b.push([currentPosition.lat, currentPosition.lng]);
     if (routePolyline && routePolyline.length > 0) {
-      // Add first, middle, and last point of polyline to bounds to ensure it fits
       b.push(routePolyline[0]);
       b.push(routePolyline[Math.floor(routePolyline.length / 2)]);
       b.push(routePolyline[routePolyline.length - 1]);
     }
+    if (deviationMarkers && deviationMarkers.length > 0) {
+      deviationMarkers.forEach((d) => {
+        if (d.last_latitude && d.last_longitude) b.push([d.last_latitude, d.last_longitude]);
+      });
+    }
     return b.length > 1 ? b : null;
-  }, [origin, destination, routePolyline]);
+  }, [origin, destination, routePolyline, currentPosition, deviationMarkers]);
 
   return (
     <div className={cn("w-full h-[300px] rounded-xl overflow-hidden border border-border shadow-inner relative z-0", className)}>
@@ -97,15 +120,57 @@ export function RouteMap({
           </Marker>
         )}
 
+        {alternativePolylines.map((alt) => (
+          alt.coords && alt.coords.length > 0 && !alt.isSelected ? (
+            <Polyline
+              key={alt.id}
+              positions={alt.coords}
+              color={alt.color || '#94A3B8'}
+              weight={3}
+              opacity={0.55}
+              dashArray="6, 6"
+              lineJoin="round"
+            />
+          ) : null
+        ))}
+
         {routePolyline && routePolyline.length > 0 && (
           <Polyline 
             positions={routePolyline} 
             color="#2563EB" // blue-600
             weight={4}
-            opacity={0.8}
+            opacity={0.85}
             lineJoin="round"
           />
         )}
+
+        {currentPosition?.lat && currentPosition?.lng && (
+          <Marker position={[currentPosition.lat, currentPosition.lng]} icon={createCustomIcon('vehicle')}>
+            <Popup className="custom-leaflet-popup">
+              <p className="font-semibold text-sm m-0">{currentPosition.label || 'Live Position'}</p>
+              <p className="text-xs text-content-muted m-0">
+                {currentPosition.lat.toFixed(5)}, {currentPosition.lng.toFixed(5)}
+              </p>
+            </Popup>
+          </Marker>
+        )}
+
+        {deviationMarkers.map((dev) => (
+          dev.last_latitude && dev.last_longitude ? (
+            <Marker
+              key={dev.event_id || dev.id}
+              position={[dev.last_latitude, dev.last_longitude]}
+              icon={createCustomIcon('deviation')}
+            >
+              <Popup className="custom-leaflet-popup">
+                <p className="font-semibold text-sm m-0">Deviation ({dev.status})</p>
+                <p className="text-xs text-content-muted m-0">
+                  {Math.round(dev.distance_from_route_meters || 0)}m from planned route
+                </p>
+              </Popup>
+            </Marker>
+          ) : null
+        ))}
       </MapContainer>
       <style>{`
         .custom-leaflet-icon {

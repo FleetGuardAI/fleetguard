@@ -402,8 +402,9 @@ export default function TripIntelligence({ tripId, trip }) {
                 <p className="text-xs text-content-secondary mb-2">{comp.metric_label}</p>
                 <div className="flex items-baseline gap-2">
                   <span className="text-lg font-bold text-content">
-                    {comp.unit === '₹' ? '₹' : ''}{comp.current_value?.toLocaleString('en-IN')}
-                    {comp.unit !== '₹' ? ` ${comp.unit}` : ''}
+                    {comp.unit === '₹' ? `₹${comp.current_value?.toLocaleString('en-IN')}` :
+                     comp.unit === '₹/km' ? `₹${comp.current_value?.toLocaleString('en-IN')}/km` :
+                     `${comp.current_value?.toLocaleString('en-IN')} ${comp.unit}`}
                   </span>
                   {comp.variance_pct != null && (
                     <Badge
@@ -415,8 +416,9 @@ export default function TripIntelligence({ tripId, trip }) {
                   )}
                 </div>
                 <p className="text-[11px] text-content-muted mt-1">
-                  vs {comp.unit === '₹' ? '₹' : ''}{comp.comparison_value?.toLocaleString('en-IN')}
-                  {comp.unit !== '₹' ? ` ${comp.unit}` : ''} — {comp.comparison_label}
+                  vs {comp.unit === '₹' ? `₹${comp.comparison_value?.toLocaleString('en-IN')}` :
+                      comp.unit === '₹/km' ? `₹${comp.comparison_value?.toLocaleString('en-IN')}/km` :
+                      `${comp.comparison_value?.toLocaleString('en-IN')} ${comp.unit}`} — {comp.comparison_label}
                 </p>
               </div>
             ))}

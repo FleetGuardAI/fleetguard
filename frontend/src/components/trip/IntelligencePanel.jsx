@@ -2,7 +2,7 @@ import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   TrendingUp, TrendingDown, AlertTriangle, CheckCircle, 
-  ShieldAlert, Activity, DollarSign, Route, Truck, User, Info
+  ShieldAlert, Activity, DollarSign, Route, Truck, User, Info, ShieldCheck, Layers
 } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
@@ -54,9 +54,13 @@ export function IntelligencePanel({ intelligence, isLoading, error }) {
     expected_margin_pct,
     expected_total_cost,
     expected_revenue,
+    minimum_recommended_freight,
     cost_breakdown = [],
     vehicle_suitability,
     driver_suitability,
+    cargo_suitability,
+    qualification_suitability,
+    assumptions = [],
     warnings = [],
     confidence_level
   } = intelligence;
@@ -99,8 +103,14 @@ export function IntelligencePanel({ intelligence, isLoading, error }) {
             "text-sm max-w-md",
             isTake ? "text-emerald-700" : isReview ? "text-amber-700" : "text-rose-700"
           )}>
-            Based on {confidence_level === 'INSUFFICIENT' ? 'limited inputs' : 'the vahan intelligence'}, this trip presents a <span className="font-semibold">{risk_level}</span> operational risk.
+            Based on {confidence_level === 'INSUFFICIENT' ? 'limited inputs' : 'FleetGuard intelligence'}, this trip presents a <span className="font-semibold">{risk_level}</span> operational risk.
           </p>
+          {minimum_recommended_freight != null && (
+            <div className="mt-3 inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-white/70 border border-black/10 text-xs font-medium">
+              <span>Min Recommended Quote (Target Margin):</span>
+              <span className="font-bold">₹{Math.round(minimum_recommended_freight).toLocaleString('en-IN')}</span>
+            </div>
+          )}
         </div>
       </motion.div>
 
@@ -226,7 +236,107 @@ export function IntelligencePanel({ intelligence, isLoading, error }) {
             </ul>
           </Card>
         )}
+
+        {cargo_suitability && (
+          <Card className={cn(
+            "p-5 border-l-4",
+            cargo_suitability.status === 'SUITABLE' ? "border-l-emerald-500" :
+            cargo_suitability.status === 'UNSUITABLE' ? "border-l-rose-500" : "border-l-amber-500"
+          )}>
+            <div className="flex items-center gap-2 mb-3">
+              <Layers className="w-5 h-5 text-content-muted" />
+              <h4 className="font-semibold text-content">Cargo Compatibility</h4>
+              <Badge variant={
+                cargo_suitability.status === 'SUITABLE' ? 'success' :
+                cargo_suitability.status === 'UNSUITABLE' ? 'error' : 'warning'
+              } className="ml-auto">{cargo_suitability.status}</Badge>
+            </div>
+            <ul className="space-y-2 text-sm text-content-muted">
+              {cargo_suitability.reasons.map((r, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span className="mt-1 w-1.5 h-1.5 rounded-full bg-border shrink-0" />
+                  <span>{r}</span>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
+
+        {qualification_suitability && (
+          <Card className={cn(
+            "p-5 border-l-4",
+            qualification_suitability.status === 'SUITABLE' ? "border-l-emerald-500" :
+            qualification_suitability.status === 'UNSUITABLE' ? "border-l-rose-500" : "border-l-amber-500"
+          )}>
+            <div className="flex items-center gap-2 mb-3">
+              <ShieldCheck className="w-5 h-5 text-content-muted" />
+              <h4 className="font-semibold text-content">Driver Qualifications</h4>
+              <Badge variant={
+                qualification_suitability.status === 'SUITABLE' ? 'success' :
+                qualification_suitability.status === 'UNSUITABLE' ? 'error' : 'warning'
+              } className="ml-auto">{qualification_suitability.status}</Badge>
+            </div>
+            <ul className="space-y-2 text-sm text-content-muted">
+              {qualification_suitability.reasons.map((r, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span className="mt-1 w-1.5 h-1.5 rounded-full bg-border shrink-0" />
+                  <span>{r}</span>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
       </div>
+
+      {/* Risk Factors & Assumptions */}
+      {(risk_factors.length > 0 || assumptions.length > 0) && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {risk_factors.length > 0 && (
+            <Card className="p-5">
+              <h3 className="text-xs font-semibold text-content-muted mb-3 uppercase tracking-wider">
+                Identified Risk Factors
+              </h3>
+              <div className="space-y-2.5">
+                {risk_factors.map((rf, i) => (
+                  <div key={i} className="p-2.5 rounded-lg bg-surface-secondary border border-border text-xs">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="font-semibold text-content">{rf.factor}</span>
+                      <Badge variant={rf.severity === 'HIGH' ? 'error' : rf.severity === 'MEDIUM' ? 'warning' : 'neutral'} size="sm">
+                        {rf.severity}
+                      </Badge>
+                    </div>
+                    <p className="text-content-secondary">{rf.description}</p>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {assumptions.length > 0 && (
+            <Card className="p-5">
+              <h3 className="text-xs font-semibold text-content-muted mb-3 uppercase tracking-wider">
+                Model Baselines & Assumptions
+              </h3>
+              <div className="space-y-2">
+                {assumptions.map((a, i) => (
+                  <div key={i} className="flex items-center justify-between text-xs py-1.5 border-b border-border/50 last:border-0">
+                    <div>
+                      <span className="font-medium text-content">{a.metric}</span>
+                      <span className="block text-[10px] text-content-muted">
+                        Source: {a.source.replace(/_/g, ' ')}{a.sample_size ? ` (${a.sample_size} trips)` : ''}
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span className="font-semibold text-content">{a.value} {a.unit}</span>
+                      <span className="block text-[10px] text-content-muted">{a.confidence} conf.</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
 
       {/* Decision Factors */}
       {recommendation_reasons.length > 0 && (

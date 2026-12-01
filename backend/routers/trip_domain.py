@@ -4,8 +4,10 @@ Provides Read-Only REST APIs for the Trip Business Domain.
 (Write operations are processed asynchronously via Operational Events).
 """
 
+import asyncio
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from database import get_read_uow, get_db
 from infrastructure.uow import AbstractUnitOfWork
@@ -24,6 +26,119 @@ import uuid
 router = APIRouter(prefix="/v1", tags=["Trip Domain"])
 
 
+async def _enrich_trip_responses(
+    trips: Sequence["Trip"],
+    session: Optional[AsyncSession],
+    include_eta: bool = True,
+) -> List[TripResponse]:
+    """Batch-enriches TripResponse objects with live coordinates, spatial progress, and ETA."""
+    if not trips:
+        return []
+
+    from models.location_tracking import VehicleCurrentLocation, DriverLocation
+    from services.live_trip_intelligence import LiveTripIntelligenceService
+    from services.routing_service import RoutingService
+    from sqlalchemy import select, desc
+
+    active_trips = [t for t in trips if t.status in (TripStatus.IN_PROGRESS, TripStatus.PAUSED)]
+    v_coords: dict[int, tuple[float, float]] = {}
+    d_coords: dict[int, tuple[float, float]] = {}
+
+    if session and active_trips:
+        v_ids = [t.vehicle_id for t in active_trips if t.vehicle_id]
+        d_ids = [t.driver_id for t in active_trips if t.driver_id]
+
+        if v_ids:
+            v_res = await session.execute(
+                select(VehicleCurrentLocation).where(VehicleCurrentLocation.vehicle_id.in_(v_ids))
+            )
+            for v_loc in v_res.scalars().all():
+                if v_loc.latitude is not None and v_loc.longitude is not None:
+                    v_coords[v_loc.vehicle_id] = (v_loc.latitude, v_loc.longitude)
+
+        missing_d_ids = [t.driver_id for t in active_trips if t.driver_id and (not t.vehicle_id or t.vehicle_id not in v_coords)]
+        if missing_d_ids:
+            # Query latest location per driver cleanly
+            for d_id in set(missing_d_ids):
+                d_res = await session.execute(
+                    select(DriverLocation)
+                    .where(DriverLocation.driver_id == d_id)
+                    .order_by(desc(DriverLocation.timestamp))
+                    .limit(1)
+                )
+                d_loc = d_res.scalars().first()
+                if d_loc and d_loc.latitude is not None and d_loc.longitude is not None:
+                    d_coords[d_id] = (d_loc.latitude, d_loc.longitude)
+
+    # Pre-build responses & queue concurrent HTTP-only ETA lookups (no shared AsyncSession in gather)
+    responses: List[TripResponse] = []
+    eta_tasks = []
+    eta_indices = []
+    routing_svc = RoutingService() if (include_eta and any(t.status == TripStatus.IN_PROGRESS for t in trips)) else None
+
+    for idx, t in enumerate(trips):
+        resp = TripResponse.model_validate(t)
+        if getattr(t, "vehicle", None) and getattr(t.vehicle, "registration_number", None):
+            resp.truck_plate = t.vehicle.registration_number
+        if getattr(t, "driver", None) and getattr(t.driver, "name", None):
+            resp.driver_name = t.driver.name
+
+        if t.status == TripStatus.COMPLETED:
+            resp.progress_pct = 100.0
+        elif t.status in (TripStatus.CREATED, TripStatus.CANCELLED):
+            resp.progress_pct = 0.0
+        else:
+            curr_lat, curr_lng = (
+                v_coords.get(t.vehicle_id)
+                or d_coords.get(t.driver_id)
+                or (t.origin_lat, t.origin_lng)
+            )
+            if curr_lat is not None and curr_lng is not None and t.status in (TripStatus.IN_PROGRESS, TripStatus.PAUSED):
+                # Only surface live coords if we actually got telemetry (not just origin fallback)
+                if (t.vehicle_id and t.vehicle_id in v_coords) or (t.driver_id and t.driver_id in d_coords):
+                    resp.current_lat = curr_lat
+                    resp.current_lng = curr_lng
+
+                total_km = t.route_distance_km or t.planned_distance
+                rem_km = LiveTripIntelligenceService._remaining_route_distance_km(
+                    curr_lat, curr_lng, t.route_polyline, t.destination_lat, t.destination_lng
+                )
+                if total_km and total_km > 0 and rem_km is not None:
+                    pct = max(0.0, min(99.0, ((total_km - rem_km) / total_km) * 100.0))
+                    resp.progress_pct = round(pct, 1)
+
+            if (
+                routing_svc
+                and t.status == TripStatus.IN_PROGRESS
+                and curr_lat is not None
+                and curr_lng is not None
+                and t.destination_lat is not None
+                and t.destination_lng is not None
+            ):
+                eta_indices.append(idx)
+                eta_tasks.append(
+                    routing_svc.estimate_route(
+                        origin="Current Location",
+                        destination="Destination",
+                        origin_lat=curr_lat,
+                        origin_lng=curr_lng,
+                        destination_lat=t.destination_lat,
+                        destination_lng=t.destination_lng,
+                    )
+                )
+
+        responses.append(resp)
+
+    if eta_tasks:
+        results = await asyncio.gather(*eta_tasks, return_exceptions=True)
+        now = datetime.now(timezone.utc)
+        for resp_idx, est in zip(eta_indices, results):
+            if not isinstance(est, Exception) and est and getattr(est, "duration_hours", None):
+                responses[resp_idx].estimated_arrival_time = now + timedelta(hours=est.duration_hours)
+
+    return responses
+
+
 @router.get("/trips", response_model=List[TripResponse])
 async def list_trips(
     search: Optional[str] = Query(None),
@@ -34,24 +149,10 @@ async def list_trips(
     current_user: User = Depends(get_current_user)
 ) -> List[TripResponse]:
     """List all trips with optional status and search filters."""
-    from services.eta_service import EtaService
     service = TripService(uow)
     trips = await service.search_trips(status=status, limit=limit, offset=offset, company_id=current_user.company_id, search=search)
-    
     eta_session = getattr(uow, "session", getattr(uow, "_session", None))
-    eta_service = EtaService(eta_session) if eta_session else None
-    response_list = []
-    for t in trips:
-        trip_resp = TripResponse.model_validate(t)
-        if t.status == TripStatus.IN_PROGRESS and eta_service:
-            try:
-                enrichment = await eta_service.enrich_trip_response(t)
-                trip_resp.estimated_arrival_time = enrichment.get("estimated_arrival_time")
-            except Exception as e:
-                pass
-        response_list.append(trip_resp)
-        
-    return response_list
+    return await _enrich_trip_responses(trips, eta_session, include_eta=True)
 
 @router.post("/trips", response_model=TripResponse, status_code=201)
 async def create_trip(
@@ -172,6 +273,8 @@ async def create_trip(
             destination_lng=payload.destination_lng,
             route_distance_km=payload.route_distance_km,
             route_duration_hours=payload.route_duration_hours,
+            route_toll_estimate=payload.route_toll_estimate,
+            route_polyline=payload.route_polyline,
             planned_distance=payload.planned_distance,
             planned_start_time=payload.planned_start_time,
             planned_end_time=payload.planned_end_time,
@@ -198,6 +301,18 @@ async def create_trip(
         trip.confidence_level = eval_resp.confidence_level.value
         trip.risk_level = eval_resp.risk_level.value
         trip.intelligence_snapshot = eval_resp.model_dump(mode='json')
+
+        # Backfill canonical planned baselines when caller did not explicitly set them
+        if trip.planned_distance is None:
+            trip.planned_distance = eval_resp.expected_distance or payload.route_distance_km
+        if trip.planned_cost is None and eval_resp.expected_total_cost is not None:
+            trip.planned_cost = eval_resp.expected_total_cost
+        if trip.planned_fuel_liters is None and eval_resp.expected_fuel_liters is not None:
+            trip.planned_fuel_liters = eval_resp.expected_fuel_liters
+        if trip.route_duration_hours is None and eval_resp.expected_duration_hours is not None:
+            trip.route_duration_hours = eval_resp.expected_duration_hours
+        if trip.route_toll_estimate is None and eval_resp.expected_toll is not None:
+            trip.route_toll_estimate = eval_resp.expected_toll
     except Exception as e:
         import logging
         logging.getLogger(__name__).error(f"Failed to calculate pre-trip intelligence: {e}")
@@ -333,24 +448,14 @@ async def get_trip(
     current_user: User = Depends(get_current_user)
 ) -> TripResponse:
     """Get a single trip by ID."""
-    from services.eta_service import EtaService
     service = TripService(uow)
     trip = await service.get_trip(trip_id)
     if not trip or trip.company_id != current_user.company_id:
         raise HTTPException(404, f"Trip {trip_id} not found")
         
-    trip_resp = TripResponse.model_validate(trip)
-    if trip.status == TripStatus.IN_PROGRESS:
-        eta_session = getattr(uow, "session", getattr(uow, "_session", None))
-        if eta_session:
-            try:
-                eta_service = EtaService(eta_session)
-                enrichment = await eta_service.enrich_trip_response(trip)
-                trip_resp.estimated_arrival_time = enrichment.get("estimated_arrival_time")
-            except Exception as e:
-                pass
-        
-    return trip_resp
+    eta_session = getattr(uow, "session", getattr(uow, "_session", None))
+    enriched = await _enrich_trip_responses([trip], eta_session, include_eta=True)
+    return enriched[0]
 
 
 @router.patch("/trips/{trip_id}", response_model=TripResponse)

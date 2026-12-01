@@ -110,6 +110,8 @@ class PreTripEvaluateRequest(BaseModel):
     # Pre-calculated route info (if frontend already called /routes/calculate)
     route_distance_km: Optional[float] = None
     route_duration_hours: Optional[float] = None
+    route_toll_estimate: Optional[float] = None
+    route_polyline: Optional[str] = None
     
     # Step 2: Assignments (optional for initial evaluation)
     vehicle_id: Optional[int] = None

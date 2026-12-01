@@ -20,14 +20,31 @@ class VehicleIntelligence:
         self.db = db
         self.config = config
 
-    async def get_mileage_estimate(self, vehicle_id: int) -> Tuple[Optional[float], Assumption]:
+    async def get_mileage_estimate(
+        self,
+        vehicle_id: int,
+        cargo_weight: Optional[float] = None,
+        vehicle: Optional[Vehicle] = None,
+    ) -> Tuple[Optional[float], Assumption]:
         """
-        Derives expected mileage (km/L) for a vehicle.
+        Derives expected mileage (km/L) for a vehicle with optional cargo load calibration.
         Priority: 
         1. Vehicle's historical average (if sufficient trips)
-        2. Fleet average for similar fuel type
+        2. Vehicle class benchmark (DEFAULT_MILEAGE_BY_CLASS)
         3. System default
         """
+        def _apply_load_adjustment(base_kmpl: float, veh: Optional[Vehicle]) -> Tuple[float, Optional[str]]:
+            if not veh or cargo_weight is None or cargo_weight <= 0:
+                return base_kmpl, None
+            cap = getattr(veh, "payload_capacity_tonnes", None)
+            if not cap or cap <= 0:
+                return base_kmpl, None
+            load_ratio = max(0.0, min(1.2, cargo_weight / cap))
+            # Calibrate around typical 50% baseline load: ±8% impact across empty->full
+            factor = 1.0 - (load_ratio - 0.5) * 0.16
+            adjusted = max(1.0, base_kmpl * factor)
+            return adjusted, f"load_adjusted({load_ratio * 100:.0f}%)"
+
         try:
             # 1. Vehicle Historical
             stmt = select(func.avg(Trip.actual_distance / Trip.actual_fuel_liters)).where(
@@ -58,11 +75,14 @@ class VehicleIntelligence:
                 count_res = await self.db.execute(count_stmt)
                 count = count_res.scalar() or 0
                 
-                confidence = "HIGH" if count >= 5 else "MEDIUM"
+                confidence = "HIGH" if count >= self.config.min_trips_for_high_confidence else (
+                    "MEDIUM" if count >= self.config.min_trips_for_medium_confidence else "LOW"
+                )
+                effective_mileage, _ = _apply_load_adjustment(float(avg_mileage), vehicle)
                 
-                return avg_mileage, Assumption(
+                return effective_mileage, Assumption(
                     metric="Fuel Efficiency",
-                    value=round(avg_mileage, 2),
+                    value=round(effective_mileage, 2),
                     unit="km/L",
                     source="vehicle_historical",
                     confidence=confidence,
@@ -70,11 +90,27 @@ class VehicleIntelligence:
                 )
         except Exception as e:
             logger.error(f"Error calculating vehicle historical mileage: {e}")
+
+        # 2. Vehicle class benchmark fallback if class is known
+        if vehicle and getattr(vehicle, "vehicle_class", None):
+            from services.routing.cost_service import DEFAULT_MILEAGE_BY_CLASS
+            v_class = vehicle.vehicle_class.upper()
+            if v_class in DEFAULT_MILEAGE_BY_CLASS:
+                class_mileage = DEFAULT_MILEAGE_BY_CLASS[v_class]
+                effective_mileage, _ = _apply_load_adjustment(class_mileage, vehicle)
+                return effective_mileage, Assumption(
+                    metric="Fuel Efficiency",
+                    value=round(effective_mileage, 2),
+                    unit="km/L",
+                    source=f"benchmark_{v_class.lower()}",
+                    confidence="MEDIUM"
+                )
             
-        # Fallback to system default
-        return self.config.default_fuel_efficiency_kmpl, Assumption(
+        # 3. Fallback to system default
+        effective_mileage, _ = _apply_load_adjustment(self.config.default_fuel_efficiency_kmpl, vehicle)
+        return effective_mileage, Assumption(
             metric="Fuel Efficiency",
-            value=self.config.default_fuel_efficiency_kmpl,
+            value=round(effective_mileage, 2),
             unit="km/L",
             source="system_default",
             confidence="LOW"

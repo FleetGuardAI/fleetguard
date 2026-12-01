@@ -53,7 +53,7 @@ class FuelRepository:
     ) -> Sequence[FuelTransaction]:
         stmt = (
             select(FuelTransaction)
-            .where(FuelTransaction.truck_id == truck_id)
+            .where(FuelTransaction.vehicle_id == truck_id)
         )
         if company_id is not None:
             stmt = stmt.where(FuelTransaction.company_id == company_id)
@@ -62,7 +62,7 @@ class FuelRepository:
         return result.scalars().all()
 
     async def get_fuel_state_by_truck(self, truck_id: int) -> Optional[FuelState]:
-        stmt = select(FuelState).where(FuelState.truck_id == truck_id)
+        stmt = select(FuelState).where(FuelState.vehicle_id == truck_id)
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
@@ -73,7 +73,7 @@ class FuelRepository:
         In a high-concurrency environment, we might want to use PostgreSQL's ON CONFLICT DO UPDATE.
         For now, we query and update.
         """
-        existing = await self.get_fuel_state_by_truck(state.truck_id)
+        existing = await self.get_fuel_state_by_truck(state.vehicle_id)
         if existing:
             existing.current_level = state.current_level
             existing.origin_type = state.origin_type

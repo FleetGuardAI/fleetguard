@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Truck, User, Calendar, MapPin, DollarSign, Activity, AlertCircle, Loader2 } from 'lucide-react';
+import { Truck, User, Calendar, MapPin, DollarSign, Activity, AlertCircle, Loader2, ShieldAlert, Route } from 'lucide-react';
 import { getVehicles } from '@/api/vehicleApi';
 import { getDrivers } from '@/api/driverApi';
 import { createTrip, evaluateTripIntelligence } from '@/api/tripApi';
@@ -8,6 +8,7 @@ import { locationApi } from '@/api/locationApi';
 import { Button } from '@/components/ui/Button';
 import { Input, Select } from '@/components/ui/Input';
 import { Card } from '@/components/ui/Card';
+import { Modal } from '@/components/ui/Modal';
 
 import { useToast } from '@/components/ui/Toast';
 import { LocationAutocomplete } from '@/components/trip/LocationAutocomplete';
@@ -28,6 +29,9 @@ export default function TripForm() {
   const [origin, setOrigin] = useState(null);
   const [destination, setDestination] = useState(null);
   const [routeData, setRouteData] = useState(null);
+  const [routeOptions, setRouteOptions] = useState([]);
+  const [selectedRouteId, setSelectedRouteId] = useState(null);
+  const [avoidModalOpen, setAvoidModalOpen] = useState(false);
   
   const [formData, setFormData] = useState({
     vehicle_id: '',
@@ -36,6 +40,10 @@ export default function TripForm() {
     planned_end_time: '',
     revenue: '',
     cargo_weight: '',
+    cargo_category: 'GENERAL',
+    required_vehicle_class: '',
+    required_driver_qualification: '',
+    cargo_temperature_required: false,
     receiver_name: '',
     receiver_phone: '',
     receiver_company: '',
@@ -56,47 +64,88 @@ export default function TripForm() {
         setVehicles(v);
         setDrivers(d);
       })
-      .catch(err => error('Load Error', 'Failed to load master data.'));
+      .catch(() => error('Load Error', 'Failed to load master data.'));
   }, []);
 
-  // Effect: Auto-calculate route when origin and destination change
+  // Effect: Auto-calculate ranked route options when origin, destination, or vehicle change
   useEffect(() => {
     if (origin?.lat && destination?.lat) {
-      const fetchRoute = async () => {
+      let cancelled = false;
+      const fetchRoutes = async () => {
         try {
-          const res = await locationApi.calculateRoute({
+          const optOut = await locationApi.optimizeRoutes({
             origin_lat: origin.lat,
             origin_lng: origin.lng,
             destination_lat: destination.lat,
-            destination_lng: destination.lng
+            destination_lng: destination.lng,
+            origin_address: origin.address || origin.description,
+            destination_address: destination.address || destination.description,
+            vehicle_id: formData.vehicle_id ? Number(formData.vehicle_id) : null,
+            vehicle_class: formData.required_vehicle_class || null,
           });
-          // Decode polyline for map
-          // res.polyline = encoded polyline string from RouteCalculationResponse
-          const encodedPoly = res.polyline;
-          console.log("[TripForm] Route result:", {
-            distance_km: res.distance_km,
-            duration_hours: res.duration_hours,
-            source: res.source,
-            encoded_polyline_exists: !!encodedPoly,
-            encoded_polyline_length: encodedPoly?.length ?? 0
-          });
-          const polylinePoints = locationApi.decodePolyline(encodedPoly);
-          console.log("[TripForm] Decoded polyline points:", polylinePoints.length, "first:", polylinePoints[0], "last:", polylinePoints[polylinePoints.length - 1]);
-          setRouteData({ ...res, polylineArray: polylinePoints });
-        } catch (e) {
-          console.error("Routing error:", e);
+          if (cancelled) return;
+          const opts = (optOut.routes || []).map((r, idx) => ({
+            ...r,
+            id: r.id || `route-${idx}`,
+            toll_estimate: r.toll_estimate ?? r.cost_estimate?.toll_estimate ?? null,
+            polylineArray: locationApi.decodePolyline(r.polyline),
+          }));
+          setRouteOptions(opts);
+          const rec = opts.find((o) => o.category === 'RECOMMENDED') || opts[0];
+          if (rec) {
+            setSelectedRouteId(rec.id);
+            setRouteData({
+              distance_km: rec.distance_km,
+              duration_hours: rec.duration_hours,
+              toll_estimate: rec.toll_estimate,
+              source: rec.provider || optOut.provider,
+              polyline: rec.polyline,
+              polylineArray: rec.polylineArray,
+            });
+          }
+        } catch (optErr) {
+          // Graceful fallback to basic calculateRoute
+          try {
+            const res = await locationApi.calculateRoute({
+              origin_lat: origin.lat,
+              origin_lng: origin.lng,
+              destination_lat: destination.lat,
+              destination_lng: destination.lng
+            });
+            if (cancelled) return;
+            const polylinePoints = locationApi.decodePolyline(res.polyline);
+            setRouteOptions([]);
+            setSelectedRouteId(null);
+            setRouteData({ ...res, polylineArray: polylinePoints });
+          } catch (e) {
+            console.error("Routing error:", e);
+          }
         }
       };
-      fetchRoute();
+      fetchRoutes();
+      return () => { cancelled = true; };
     } else {
+      setRouteOptions([]);
+      setSelectedRouteId(null);
       setRouteData(null);
     }
-  }, [origin, destination]);
+  }, [origin, destination, formData.vehicle_id, formData.required_vehicle_class]);
+
+  const handleSelectRouteOption = (opt) => {
+    setSelectedRouteId(opt.id);
+    setRouteData({
+      distance_km: opt.distance_km,
+      duration_hours: opt.duration_hours,
+      toll_estimate: opt.toll_estimate ?? opt.cost_estimate?.toll_estimate ?? null,
+      source: opt.provider,
+      polyline: opt.polyline,
+      polylineArray: opt.polylineArray,
+    });
+  };
 
   // Effect: Debounced Progressive Intelligence Evaluation
   useEffect(() => {
     const timer = setTimeout(async () => {
-      // Don't evaluate if we have absolutely nothing
       if (!origin && !destination && !formData.vehicle_id && !formData.revenue) {
         setIntelligence(null);
         return;
@@ -116,45 +165,33 @@ export default function TripForm() {
           destination_place_id: destination?.place_id,
           route_distance_km: routeData?.distance_km,
           route_duration_hours: routeData?.duration_hours,
+          route_toll_estimate: routeData?.toll_estimate ?? null,
+          route_polyline: routeData?.polyline || null,
           vehicle_id: formData.vehicle_id ? Number(formData.vehicle_id) : null,
           driver_id: formData.driver_id ? Number(formData.driver_id) : null,
           revenue: formData.revenue ? Number(formData.revenue) : null,
+          cargo_weight: formData.cargo_weight ? Number(formData.cargo_weight) : null,
+          cargo_category: formData.cargo_category || 'GENERAL',
+          required_vehicle_class: formData.required_vehicle_class || null,
+          required_driver_qualification: formData.required_driver_qualification || null,
+          cargo_temperature_required: Boolean(formData.cargo_temperature_required),
           planned_start_time: formData.planned_start_time || null,
           planned_end_time: formData.planned_end_time || null
         };
         
-        console.log("[TripForm] Sending Intelligence Payload:", payload);
         const intel = await evaluateTripIntelligence(payload);
-        console.log("[TripForm] Intelligence Response:", intel);
         setIntelligence(intel);
       } catch (e) {
-        console.error("[TripForm] Intelligence Eval Error:", e);
         setEvalError(e.message || "Failed to evaluate trip economics.");
-        // Explicitly clear intelligence if it fails so it doesn't get stuck in a weird state
-        // But we handle UI loading state explicitly below
       } finally {
         setEvaluating(false);
       }
-    }, 800); // 800ms debounce
+    }, 600);
 
     return () => clearTimeout(timer);
   }, [origin, destination, routeData, formData]);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!origin || !destination) {
-      error('Validation Error', 'Please select pickup and dropoff locations.');
-      return;
-    }
-    if (!formData.vehicle_id || !formData.driver_id) {
-      error('Validation Error', 'Please assign a vehicle and driver.');
-      return;
-    }
-    if (!formData.receiver_name || !formData.receiver_phone || !formData.receiver_address || !formData.receiver_city || !formData.receiver_pincode) {
-      error('Validation Error', 'Please fill in all required Receiver Information fields.');
-      return;
-    }
-
+  const executeDispatch = async () => {
     setLoading(true);
     try {
       const payload = {
@@ -176,6 +213,10 @@ export default function TripForm() {
         route_polyline: routeData?.polyline,
         revenue: formData.revenue ? Number(formData.revenue) : null,
         cargo_weight: formData.cargo_weight ? Number(formData.cargo_weight) : null,
+        cargo_category: formData.cargo_category || 'GENERAL',
+        required_vehicle_class: formData.required_vehicle_class || null,
+        required_driver_qualification: formData.required_driver_qualification || null,
+        cargo_temperature_required: Boolean(formData.cargo_temperature_required),
         receiver_name: formData.receiver_name,
         receiver_phone: formData.receiver_phone,
         receiver_company: formData.receiver_company || null,
@@ -188,12 +229,36 @@ export default function TripForm() {
       
       const trip = await createTrip(payload);
       success('Dispatch Successful', `Trip ${trip.trip_id} created.`);
+      setAvoidModalOpen(false);
       navigate(`/dashboard/trips/${trip.id}`);
     } catch (e) {
       error('Dispatch Error', e.message || 'Failed to dispatch trip.');
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!origin || !destination) {
+      error('Validation Error', 'Please select pickup and dropoff locations.');
+      return;
+    }
+    if (!formData.vehicle_id || !formData.driver_id) {
+      error('Validation Error', 'Please assign a vehicle and driver.');
+      return;
+    }
+    if (!formData.receiver_name || !formData.receiver_phone || !formData.receiver_address || !formData.receiver_city || !formData.receiver_pincode) {
+      error('Validation Error', 'Please fill in all required Receiver Information fields.');
+      return;
+    }
+
+    if (intelligence?.recommendation === 'AVOID') {
+      setAvoidModalOpen(true);
+      return;
+    }
+
+    await executeDispatch();
   };
 
   return (
@@ -204,7 +269,7 @@ export default function TripForm() {
             Intelligent Dispatch
             <Badge variant="brand" className="ml-2">Trip Intel 2.0</Badge>
           </h1>
-          <p className="text-content-muted">Progressive evaluation powered by the vahan AI</p>
+          <p className="text-content-muted">Progressive evaluation powered by FleetGuard Intelligence</p>
         </div>
       </div>
 
@@ -239,13 +304,58 @@ export default function TripForm() {
                 </div>
 
                 {origin?.lat && destination?.lat && (
-                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }}>
+                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} className="space-y-3">
                     <RouteMap 
                       origin={origin} 
                       destination={destination} 
-                      routePolyline={routeData?.polylineArray} 
+                      routePolyline={routeData?.polylineArray}
+                      alternativePolylines={routeOptions.map((o) => ({
+                        id: o.id,
+                        coords: o.polylineArray,
+                        isSelected: o.id === selectedRouteId,
+                        label: o.category_label,
+                      }))}
                     />
-                    {routeData && (
+                    {routeOptions.length > 0 ? (
+                      <div className="space-y-2">
+                        <div className="text-xs font-medium text-content-secondary flex items-center gap-1.5">
+                          <Route className="w-3.5 h-3.5 text-brand-600" /> Select Route Option
+                        </div>
+                        <div className="grid grid-cols-1 gap-2">
+                          {routeOptions.map((opt) => {
+                            const isSelected = opt.id === selectedRouteId;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => handleSelectRouteOption(opt)}
+                                className={cn(
+                                  "text-left p-2.5 rounded-lg border text-xs transition-all",
+                                  isSelected
+                                    ? "border-brand-500 bg-brand-50/70 ring-1 ring-brand-500"
+                                    : "border-border hover:bg-surface-secondary"
+                                )}
+                              >
+                                <div className="flex items-center justify-between font-semibold text-content">
+                                  <span>{opt.category_label || opt.category}</span>
+                                  <span>
+                                    {opt.distance_km?.toFixed(0)} km • {opt.duration_hours?.toFixed(1)} hrs
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between text-[11px] text-content-muted mt-1">
+                                  <span className="truncate pr-2">{opt.selection_reason || opt.summary}</span>
+                                  {opt.cost_estimate?.direct_travel_cost != null && (
+                                    <span className="font-medium text-content shrink-0">
+                                      Est. ₹{Math.round(opt.cost_estimate.direct_travel_cost).toLocaleString('en-IN')}
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : routeData && (
                       <div className="flex justify-between items-center mt-3 text-sm text-content-muted px-2">
                         <span>Distance: <strong>{routeData.distance_km?.toFixed(0)} km</strong></span>
                         <span>Time: <strong>{routeData.duration_hours?.toFixed(1)} hrs</strong></span>
@@ -327,13 +437,67 @@ export default function TripForm() {
                   />
                 </div>
                 
-                <Input
-                  label="Cargo Weight (Tons) - Optional"
-                  type="number"
-                  placeholder="e.g., 18"
-                  value={formData.cargo_weight}
-                  onChange={(e) => setFormData({...formData, cargo_weight: e.target.value})}
-                />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <Input
+                    label="Cargo Weight (Tons) - Optional"
+                    type="number"
+                    placeholder="e.g., 18"
+                    value={formData.cargo_weight}
+                    onChange={(e) => setFormData({...formData, cargo_weight: e.target.value})}
+                  />
+                  <div>
+                    <label className="block text-sm font-medium text-content mb-1">Cargo Category</label>
+                    <Select
+                      value={formData.cargo_category}
+                      onChange={(e) => setFormData({...formData, cargo_category: e.target.value})}
+                    >
+                      <option value="GENERAL">General Freight</option>
+                      <option value="PERISHABLE">Perishable / Cold Chain</option>
+                      <option value="HAZARDOUS">Hazardous (HAZMAT)</option>
+                      <option value="LIQUID">Liquid / Tanker</option>
+                      <option value="BULK">Bulk Cargo</option>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-content mb-1">Required Vehicle Class</label>
+                    <Select
+                      value={formData.required_vehicle_class}
+                      onChange={(e) => setFormData({...formData, required_vehicle_class: e.target.value})}
+                    >
+                      <option value="">Any Eligible Class</option>
+                      <option value="LIGHT_COMMERCIAL">Light Commercial</option>
+                      <option value="MEDIUM_DUTY">Medium Duty</option>
+                      <option value="HEAVY_DUTY">Heavy Duty</option>
+                      <option value="TRAILER">Trailer</option>
+                      <option value="TANKER">Tanker</option>
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-content mb-1">Required Driver Qualification</label>
+                    <Select
+                      value={formData.required_driver_qualification}
+                      onChange={(e) => setFormData({...formData, required_driver_qualification: e.target.value})}
+                    >
+                      <option value="">Standard License</option>
+                      <option value="HGV">HGV</option>
+                      <option value="HMV">HMV</option>
+                      <option value="HAZMAT">HAZMAT</option>
+                    </Select>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-sm text-content cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(formData.cargo_temperature_required)}
+                    onChange={(e) => setFormData({...formData, cargo_temperature_required: e.target.checked})}
+                    className="rounded border-border text-brand-600 focus:ring-brand-500"
+                  />
+                  <span>Requires temperature-controlled / reefer vehicle</span>
+                </label>
               </div>
             </Card>
 
@@ -425,6 +589,46 @@ export default function TripForm() {
         </div>
 
       </div>
+
+      {/* AVOID Override Confirmation Modal */}
+      <Modal
+        open={avoidModalOpen}
+        onClose={() => setAvoidModalOpen(false)}
+        title="High-Risk / Loss Warning (AVOID)"
+        description="Pre-Trip Intelligence advises against dispatching this trip with the current configuration."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setAvoidModalOpen(false)} disabled={loading}>
+              Review Configuration
+            </Button>
+            <Button variant="destructive" onClick={executeDispatch} loading={loading}>
+              Override & Dispatch Anyway
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2.5">
+            <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Detected Risk Factors:</p>
+              <ul className="list-disc list-inside mt-1 space-y-1 text-xs">
+                {(intelligence?.risk_factors || []).map((rf, i) => (
+                  <li key={i}><strong>{rf.factor}:</strong> {rf.description}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+          {intelligence?.expected_profit != null && (
+            <p className="text-xs text-content-secondary">
+              Projected profit: <strong>₹{intelligence.expected_profit.toLocaleString('en-IN')}</strong>
+              {intelligence.minimum_recommended_freight != null && (
+                <> (Min recommended freight: <strong>₹{Math.round(intelligence.minimum_recommended_freight).toLocaleString('en-IN')}</strong>)</>
+              )}
+            </p>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }

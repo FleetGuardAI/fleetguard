@@ -6,13 +6,14 @@ Multi-factor logic (Economics + Feasibility + Risk + Confidence).
 """
 
 from typing import List, Tuple, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from models.vehicle_domain import Vehicle, VehicleStatus
 from models.driver_domain import Driver, DriverStatus
 from models.expense_domain import Expense, ExpenseCategory
+from models.fuel_domain import FuelTransaction
 from models.trip_domain import Trip, TripStatus
 from schemas.pre_trip_intelligence import (
     PreTripEvaluateRequest,
@@ -46,6 +47,82 @@ class PreTripIntelligenceService:
         self.driver_intelligence = DriverIntelligence(db, intelligence_config)
         self.dispatch_suitability = DispatchSuitabilityService(db)
 
+    async def _get_effective_fuel_price(self, company_id: int) -> Tuple[float, str, str, Optional[int]]:
+        """Derives trailing 30-day weighted diesel price from FuelTransaction, falling back to config."""
+        try:
+            cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+            stmt = select(
+                func.sum(FuelTransaction.total_cost),
+                func.sum(FuelTransaction.amount_liters),
+                func.count(FuelTransaction.id),
+            ).where(
+                FuelTransaction.company_id == company_id,
+                FuelTransaction.total_cost.isnot(None),
+                FuelTransaction.total_cost > 0,
+                FuelTransaction.amount_liters.isnot(None),
+                FuelTransaction.amount_liters > 0,
+                FuelTransaction.timestamp >= cutoff,
+            )
+            res = await self.db.execute(stmt)
+            row = res.first()
+            if row and row[0] and row[1] and row[1] > 0:
+                avg_price = float(row[0]) / float(row[1])
+                cnt = int(row[2] or 0)
+                if 40.0 <= avg_price <= 250.0:
+                    conf = "HIGH" if cnt >= 5 else "MEDIUM"
+                    return round(avg_price, 2), "company_fuel_transactions", conf, cnt
+        except Exception as e:
+            logger.debug(f"Could not derive company fuel price baseline: {e}")
+
+        return intelligence_config.default_fuel_price_per_liter, "system_default", "LOW", None
+
+    async def _get_route_delay_multiplier(
+        self,
+        company_id: int,
+        origin_lat: Optional[float],
+        origin_lng: Optional[float],
+        dest_lat: Optional[float],
+        dest_lng: Optional[float],
+    ) -> Tuple[float, int]:
+        """Compute historical duration ratio (actual / planned) for completed trips on the same corridor."""
+        if not (origin_lat and origin_lng and dest_lat and dest_lng):
+            return 1.0, 0
+        try:
+            from services.deviation_service import haversine_distance
+            stmt = (
+                select(Trip)
+                .where(
+                    Trip.company_id == company_id,
+                    Trip.status == TripStatus.COMPLETED,
+                    Trip.actual_start_time.isnot(None),
+                    Trip.actual_end_time.isnot(None),
+                    Trip.origin_lat.isnot(None),
+                    Trip.destination_lat.isnot(None),
+                )
+                .limit(50)
+            )
+            res = await self.db.execute(stmt)
+            completed = res.scalars().all()
+            ratios = []
+            for t in completed:
+                if (
+                    haversine_distance(origin_lat, origin_lng, t.origin_lat, t.origin_lng) <= 25000
+                    and haversine_distance(dest_lat, dest_lng, t.destination_lat, t.destination_lng) <= 25000
+                ):
+                    act_h = (t.actual_end_time - t.actual_start_time).total_seconds() / 3600.0
+                    plan_h = None
+                    if t.planned_start_time and t.planned_end_time:
+                        plan_h = (t.planned_end_time - t.planned_start_time).total_seconds() / 3600.0
+                    elif t.route_duration_hours:
+                        plan_h = t.route_duration_hours
+                    if plan_h and plan_h > 0 and act_h > 0:
+                        ratios.append(max(0.75, min(2.0, act_h / plan_h)))
+            if len(ratios) >= 2:
+                return round(sum(ratios) / len(ratios), 2), len(ratios)
+        except Exception as e:
+            logger.debug(f"Could not compute lane delay multiplier: {e}")
+        return 1.0, 0
+
     async def evaluate_trip(self, request: PreTripEvaluateRequest, company_id: int) -> PreTripIntelligenceResponse:
         # Track components
         assumptions: List[Assumption] = []
@@ -65,9 +142,32 @@ class PreTripIntelligenceService:
             destination_lat=request.destination_lat,
             destination_lng=request.destination_lng,
             pre_calculated_distance=request.route_distance_km,
-            pre_calculated_duration=request.route_duration_hours
+            pre_calculated_duration=request.route_duration_hours,
+            pre_calculated_toll=request.route_toll_estimate,
+            pre_calculated_polyline=request.route_polyline,
         )
         data_sources.add(route_est.source)
+
+        # Calibrate duration with historical corridor delay factor if available
+        delay_mult, lane_samples = await self._get_route_delay_multiplier(
+            company_id,
+            request.origin_lat,
+            request.origin_lng,
+            request.destination_lat,
+            request.destination_lng,
+        )
+        calibrated_duration_hours = (
+            round(route_est.duration_hours * delay_mult, 2)
+            if route_est.duration_hours
+            else None
+        )
+        if lane_samples >= 2 and delay_mult >= 1.15 and calibrated_duration_hours:
+            risk_factors.append(RiskFactor(
+                factor="Corridor Congestion History",
+                severity="MEDIUM",
+                description=f"Past {lane_samples} trips on this corridor took ~{(delay_mult - 1) * 100:.0f}% longer than baseline (adjusted ETA: {calibrated_duration_hours:.1f}h)."
+            ))
+            data_sources.add("corridor_history")
         
         if route_est.confidence == "INSUFFICIENT":
             warnings.append("Insufficient location data to determine route distance.")
@@ -79,10 +179,14 @@ class PreTripIntelligenceService:
                 metric="Route Distance", value=round(distance_km, 2), unit="km",
                 source=route_est.source, confidence=route_est.confidence
             ))
-            if route_est.duration_hours:
+            if calibrated_duration_hours:
                 assumptions.append(Assumption(
-                    metric="Route Duration", value=round(route_est.duration_hours, 2), unit="hours",
-                    source=route_est.source, confidence=route_est.confidence
+                    metric="Route Duration",
+                    value=round(calibrated_duration_hours, 2),
+                    unit="hours",
+                    source="corridor_history" if lane_samples >= 2 and delay_mult >= 1.15 else route_est.source,
+                    confidence=route_est.confidence,
+                    sample_size=lane_samples if lane_samples >= 2 else None,
                 ))
 
         # 2. Fetch Entities (if provided)
@@ -157,7 +261,11 @@ class PreTripIntelligenceService:
         
         if distance_km > 0:
             if vehicle:
-                mileage, assumption = await self.vehicle_intelligence.get_mileage_estimate(vehicle.id)
+                mileage, assumption = await self.vehicle_intelligence.get_mileage_estimate(
+                    vehicle.id,
+                    cargo_weight=request.cargo_weight,
+                    vehicle=vehicle,
+                )
                 assumptions.append(assumption)
                 data_sources.add(assumption.source)
             else:
@@ -180,8 +288,20 @@ class PreTripIntelligenceService:
                     ))
                     data_sources.add("system_default")
                 
+            effective_fuel_price, price_source, price_conf, price_samples = await self._get_effective_fuel_price(company_id)
+            assumptions.append(Assumption(
+                metric="Fuel Price",
+                value=effective_fuel_price,
+                unit="INR/L",
+                source=price_source,
+                confidence=price_conf,
+                sample_size=price_samples,
+            ))
+            if price_source != "system_default":
+                data_sources.add(price_source)
+
             expected_fuel_liters = distance_km / mileage if mileage > 0 else 0.0
-            expected_fuel_cost = expected_fuel_liters * intelligence_config.default_fuel_price_per_liter
+            expected_fuel_cost = expected_fuel_liters * effective_fuel_price
             
             cost_breakdown.append(CostComponent(
                 category="FUEL", label="Expected Fuel Cost", amount=round(expected_fuel_cost, 2), source="calculated"
@@ -200,17 +320,24 @@ class PreTripIntelligenceService:
                     category="TOLL", label="Toll Cost", amount=round(expected_toll, 2), source=route_est.source
                 ))
                 
-            # Driver Cost
+            # Driver Cost (use calibrated duration when available)
+            eff_duration = calibrated_duration_hours or route_est.duration_hours
             driver_cost = intelligence_config.default_driver_cost_per_day
-            if route_est.duration_hours and route_est.duration_hours > 12:
-                driver_cost = driver_cost * (route_est.duration_hours / 12.0)
+            if eff_duration and eff_duration > 12:
+                driver_cost = driver_cost * (eff_duration / 12.0)
                 
             cost_breakdown.append(CostComponent(
                 category="DRIVER", label="Driver Allowance/Cost", amount=round(driver_cost, 2), source="estimated"
             ))
             
-            # Maintenance / Wear & Tear
-            wear_cost = distance_km * intelligence_config.default_operating_cost_per_km
+            # Maintenance / Wear & Tear (slightly scaled by cargo load factor if known)
+            wear_multiplier = 1.0
+            if request.cargo_weight and vehicle and getattr(vehicle, "payload_capacity_tonnes", None):
+                cap = vehicle.payload_capacity_tonnes
+                if cap and cap > 0:
+                    load_ratio = max(0.0, min(1.2, request.cargo_weight / cap))
+                    wear_multiplier = 1.0 + max(0.0, (load_ratio - 0.5)) * 0.25
+            wear_cost = distance_km * intelligence_config.default_operating_cost_per_km * wear_multiplier
             cost_breakdown.append(CostComponent(
                 category="MAINTENANCE", label="Vehicle Wear & Tear", amount=round(wear_cost, 2), source="estimated"
             ))
@@ -232,7 +359,11 @@ class PreTripIntelligenceService:
         min_freight = None
         
         if expected_total_cost > 0:
-            min_freight = expected_total_cost * (1 + (intelligence_config.target_margin_pct / 100.0))
+            target_ratio = intelligence_config.target_margin_pct / 100.0
+            if 0 < target_ratio < 0.9:
+                min_freight = round(expected_total_cost / (1.0 - target_ratio), 2)
+            else:
+                min_freight = round(expected_total_cost * (1 + target_ratio), 2)
             
         if expected_revenue is not None and expected_total_cost > 0:
             expected_profit = expected_revenue - expected_total_cost
@@ -324,7 +455,7 @@ class PreTripIntelligenceService:
             recommendation=rec,
             recommendation_reasons=reasons,
             expected_distance=distance_km if distance_km > 0 else None,
-            expected_duration_hours=route_est.duration_hours,
+            expected_duration_hours=calibrated_duration_hours or route_est.duration_hours,
             route_polyline=route_est.polyline,
             expected_fuel_liters=expected_fuel_liters if expected_fuel_liters > 0 else None,
             expected_fuel_cost=expected_fuel_cost if expected_fuel_cost > 0 else None,

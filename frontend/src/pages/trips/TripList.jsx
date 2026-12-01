@@ -65,6 +65,8 @@ export default function TripList() {
     if (status === 'on-trip') return 'brand';
     if (status === 'completed') return 'success';
     if (status === 'scheduled') return 'warning';
+    if (status === 'paused') return 'warning';
+    if (status === 'cancelled') return 'danger';
     return 'neutral';
   };
 
@@ -72,7 +74,9 @@ export default function TripList() {
     if (status === 'on-trip') return 'ON TRIP';
     if (status === 'completed') return 'COMPLETED';
     if (status === 'scheduled') return 'SCHEDULED';
-    return status.toUpperCase();
+    if (status === 'paused') return 'PAUSED';
+    if (status === 'cancelled') return 'CANCELLED';
+    return (status || 'UNKNOWN').toUpperCase();
   };
 
   const columns = [
@@ -81,10 +85,10 @@ export default function TripList() {
       label: 'Route / Trip ID',
       render: (t) => (
         <div>
-          <span className="font-semibold text-content block">{t.route_name}</span>
+          <span className="font-semibold text-content block">{t.route_name || t.trip_id}</span>
           <span className="text-xs text-content-secondary flex items-center gap-1 mt-0.5">
             <MapPin className="h-3 w-3 text-content-muted" />
-            {t.start_point.split(',')[0]} → {t.end_point.split(',')[0]}
+            {(t.start_point || 'Origin').split(',')[0]} → {(t.end_point || 'Destination').split(',')[0]}
           </span>
         </div>
       )
@@ -92,11 +96,12 @@ export default function TripList() {
     {
       key: 'truck_plate',
       label: 'Vehicle',
-      render: (t) => <span className="font-mono text-xs bg-surface-secondary px-2 py-1 rounded border border-border">{t.truck_plate}</span>
+      render: (t) => <span className="font-mono text-xs bg-surface-secondary px-2 py-1 rounded border border-border">{t.truck_plate || 'Unassigned'}</span>
     },
     {
       key: 'driver_name',
-      label: 'Driver'
+      label: 'Driver',
+      render: (t) => <span className="text-sm text-content">{t.driver_name || 'Unassigned'}</span>
     },
     {
       key: 'dates',
@@ -105,7 +110,9 @@ export default function TripList() {
         <div className="text-xs text-content-secondary space-y-0.5">
           <div className="flex items-center gap-1">
             <Calendar className="h-3 w-3 text-content-muted" />
-            {new Date(t.start_date || t.planned_start_time).toLocaleDateString()}
+            {t.start_date || t.planned_start_time
+              ? new Date(t.start_date || t.planned_start_time).toLocaleDateString()
+              : '—'}
           </div>
           {t.end_date || t.actual_end_time ? (
             <div className="flex items-center gap-1 text-green-600">
@@ -117,8 +124,10 @@ export default function TripList() {
               <Clock className="h-3 w-3 text-content-muted" />
               {t.estimated_arrival_time ? (
                 <span className="text-brand-600 font-medium">ETA: {new Date(t.estimated_arrival_time).toLocaleString()}</span>
-              ) : (
+              ) : (t.expected_delivery || t.planned_end_time) ? (
                 <span>Est: {new Date(t.expected_delivery || t.planned_end_time).toLocaleDateString()}</span>
+              ) : (
+                <span className="text-content-muted">No ETA yet</span>
               )}
             </div>
           )}
@@ -131,15 +140,43 @@ export default function TripList() {
       render: (t) => (
         <div className="w-28 space-y-1">
           <div className="flex justify-between text-[10px] font-medium text-content-secondary">
-            <span>{t.progress}%</span>
-            <span>{t.distance_km} km</span>
+            <span>{t.progress ?? 0}%</span>
+            <span>{t.distance_km != null ? `${t.distance_km} km` : '—'}</span>
           </div>
           <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
             <div className={cn(
               "h-full transition-all duration-300",
-              t.status === 'completed' ? 'bg-green-600' : 'bg-brand-600'
-            )} style={{ width: `${t.progress}%` }} />
+              t.status === 'completed' ? 'bg-green-600' :
+              t.status === 'cancelled' ? 'bg-red-400' :
+              t.status === 'paused' ? 'bg-amber-500' : 'bg-brand-600'
+            )} style={{ width: `${t.progress ?? 0}%` }} />
           </div>
+        </div>
+      )
+    },
+    {
+      key: 'economics',
+      label: 'Intel / Margin',
+      render: (t) => (
+        <div className="text-xs space-y-0.5">
+          {t.recommendation_decision ? (
+            <Badge
+              variant={
+                t.recommendation_decision === 'TAKE' ? 'success' :
+                t.recommendation_decision === 'REVIEW' ? 'warning' : 'danger'
+              }
+              size="sm"
+            >
+              {t.recommendation_decision}
+            </Badge>
+          ) : (
+            <span className="text-content-muted">—</span>
+          )}
+          {t.expected_margin != null && (
+            <div className="text-[10px] text-content-secondary">
+              Exp: {Number(t.expected_margin).toFixed(1)}%
+            </div>
+          )}
         </div>
       )
     },
@@ -190,7 +227,9 @@ export default function TripList() {
     { id: 'all', label: 'All Trips' },
     { id: 'on-trip', label: 'Active' },
     { id: 'scheduled', label: 'Scheduled' },
-    { id: 'completed', label: 'Completed' }
+    { id: 'paused', label: 'Paused' },
+    { id: 'completed', label: 'Completed' },
+    { id: 'cancelled', label: 'Cancelled' }
   ];
 
   return (

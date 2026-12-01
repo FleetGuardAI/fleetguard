@@ -41,6 +41,11 @@ class TripResponse(BaseModel):
     # --- Distance ---
     planned_distance: Optional[float] = None
     actual_distance: Optional[float] = None
+    progress_pct: Optional[float] = None
+
+    # --- Live Telemetry Position ---
+    current_lat: Optional[float] = None
+    current_lng: Optional[float] = None
 
     # --- Timing ---
     planned_start_time: Optional[datetime] = None
@@ -52,6 +57,8 @@ class TripResponse(BaseModel):
     # --- Assignments ---
     vehicle_id: Optional[int] = None
     driver_id: Optional[int] = None
+    truck_plate: Optional[str] = None
+    driver_name: Optional[str] = None
 
     # --- Financial ---
     revenue: Optional[float] = None
@@ -79,6 +86,11 @@ class TripResponse(BaseModel):
     receiver_pincode: Optional[str] = None
     receiver_notes: Optional[str] = None
     
+    # --- Intelligence Summary ---
+    expected_margin: Optional[float] = None
+    recommendation_decision: Optional[str] = None
+    risk_level: Optional[str] = None
+
     origin_type: Optional[str] = None
     origin_id: Optional[str] = None
 

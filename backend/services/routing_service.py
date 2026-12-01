@@ -38,7 +38,9 @@ class RoutingService:
         destination_lat: Optional[float] = None,
         destination_lng: Optional[float] = None,
         pre_calculated_distance: Optional[float] = None,
-        pre_calculated_duration: Optional[float] = None
+        pre_calculated_duration: Optional[float] = None,
+        pre_calculated_toll: Optional[float] = None,
+        pre_calculated_polyline: Optional[str] = None,
     ) -> RouteEstimate:
         """
         Estimate the route distance and time.
@@ -50,10 +52,10 @@ class RoutingService:
             return RouteEstimate(
                 distance_km=pre_calculated_distance,
                 duration_hours=pre_calculated_duration,
-                toll_estimate=None, # Frontend passes toll in cost if needed
+                toll_estimate=pre_calculated_toll,
                 source="google", # Assuming frontend used the API
                 confidence="HIGH",
-                polyline=None
+                polyline=pre_calculated_polyline
             )
             
         if origin_lat is not None and origin_lng is not None and destination_lat is not None and destination_lng is not None:

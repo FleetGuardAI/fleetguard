@@ -41,6 +41,16 @@ export const locationApi = {
   },
 
   /**
+   * Calculate ranked route alternatives (RECOMMENDED, FASTEST, LOWEST_COST) pre-dispatch.
+   * @param {Object} payload
+   * @returns {Promise<Object>}
+   */
+  optimizeRoutes: async (payload) => {
+    const res = await api.post('/v1/routes/optimize', payload);
+    return res;
+  },
+
+  /**
    * Utility to decode a Google Maps polyline string into an array of [lat, lng]
    * for Leaflet rendering.
    * @param {string} encoded 
