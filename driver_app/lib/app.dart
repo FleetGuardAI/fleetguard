@@ -11,6 +11,10 @@ import 'features/expense/presentation/providers/expense_provider.dart';
 import 'features/documents/presentation/providers/documents_provider.dart';
 import 'features/notifications/data/notification_repository.dart';
 
+final appResumeProfileSyncProvider = Provider<Future<bool> Function()>((ref) {
+  return ref.read(authServiceProvider).syncProfile;
+});
+
 class FleetGuardDriverApp extends ConsumerStatefulWidget {
   const FleetGuardDriverApp({super.key});
 
@@ -19,6 +23,8 @@ class FleetGuardDriverApp extends ConsumerStatefulWidget {
 }
 
 class _FleetGuardDriverAppState extends ConsumerState<FleetGuardDriverApp> with WidgetsBindingObserver {
+  Future<void>? _resumeSynchronization;
+
   @override
   void initState() {
     super.initState();
@@ -33,11 +39,15 @@ class _FleetGuardDriverAppState extends ConsumerState<FleetGuardDriverApp> with 
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      // 1. Ensure Auth is still valid and synced
-      ref.read(authServiceProvider).syncProfile();
+    if (state != AppLifecycleState.resumed || _resumeSynchronization != null) return;
+    _resumeSynchronization = _synchronizeAfterResume();
+  }
 
-      // 2. Invalidate data providers so they re-fetch
+  Future<void> _synchronizeAfterResume() async {
+    try {
+      final profileSynced = await ref.read(appResumeProfileSyncProvider)();
+      if (!mounted || !profileSynced) return;
+
       ref.invalidate(driverProfileProvider);
       ref.invalidate(assignedVehicleProvider);
       ref.invalidate(todayTripsProvider);
@@ -45,6 +55,8 @@ class _FleetGuardDriverAppState extends ConsumerState<FleetGuardDriverApp> with 
       ref.invalidate(driverExpensesProvider);
       ref.invalidate(documentsProvider);
       ref.invalidate(notificationsProvider);
+    } finally {
+      _resumeSynchronization = null;
     }
   }
 

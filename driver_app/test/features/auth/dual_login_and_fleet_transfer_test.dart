@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,41 +8,42 @@ import 'package:fleetguard_driver/features/auth/presentation/screens/driver_logi
 import 'package:fleetguard_driver/features/auth/presentation/screens/fleet_mismatch_screen.dart';
 
 class FakeAuthRepository extends AuthRepository {
-  FakeAuthRepository() : super(null as dynamic);
+  FakeAuthRepository({this.currentCompanyId, this.invites = const {}}) : super(Dio());
 
+  final int? currentCompanyId;
+  final Map<String, Map<String, dynamic>> invites;
   bool transferRequested = false;
   int? requestedTargetCompanyId;
   String? requestedInviteToken;
 
   @override
   Future<Map<String, dynamic>> resolveQr(String qrData, [String? phoneNumber]) async {
-    if (qrData.contains('mismatch')) {
-      return {
-        'valid': true,
-        'action': 'CONFIRM_SWITCH',
-        'is_same_fleet': false,
-        'is_fleet_mismatch': true,
-        'current_company_id': 101,
-        'current_company_name': 'Fleet Alpha Logistics',
-        'target_company_id': 202,
-        'target_company_name': 'Fleet Beta Express',
-        'invite_token': qrData,
-      };
-    } else if (qrData.contains('same_fleet')) {
-      return {
-        'valid': true,
-        'action': 'LOGIN',
-        'is_same_fleet': true,
-        'is_fleet_mismatch': false,
-        'company_id': 101,
-        'company_name': 'Fleet Alpha Logistics',
-        'invite_token': qrData,
-      };
+    final invite = invites[qrData];
+    final targetCompanyId = invite?['company_id'];
+    final targetCompanyName = invite?['company_name']?.toString();
+    if (targetCompanyId is! int || targetCompanyId <= 0 || targetCompanyName == null || targetCompanyName.isEmpty) {
+      return {'valid': false, 'action': 'INVALID', 'message': 'Invalid QR credential'};
     }
+
+    final hasCurrentFleet = currentCompanyId != null && currentCompanyId! > 0;
+    final isSameFleet = hasCurrentFleet && currentCompanyId == targetCompanyId;
+    final isFleetMismatch = hasCurrentFleet && !isSameFleet;
     return {
-      'valid': false,
-      'action': 'INVALID',
-      'message': 'Invalid QR credential',
+      'valid': true,
+      'action': isSameFleet
+          ? 'LOGIN'
+          : isFleetMismatch
+          ? 'CONFIRM_SWITCH'
+          : 'VERIFY_PHONE',
+      'is_same_fleet': isSameFleet,
+      'is_fleet_mismatch': isFleetMismatch,
+      'current_company_id': currentCompanyId,
+      'current_company_name': invite?['current_company_name'],
+      'target_company_id': targetCompanyId,
+      'target_company_name': targetCompanyName,
+      'company_id': targetCompanyId,
+      'company_name': targetCompanyName,
+      'invite_token': qrData,
     };
   }
 
@@ -50,24 +52,14 @@ class FakeAuthRepository extends AuthRepository {
     transferRequested = true;
     requestedTargetCompanyId = targetCompanyId;
     requestedInviteToken = inviteToken;
-    return {
-      'id': 789,
-      'status': 'PENDING_APPROVAL',
-      'message': 'Fleet transfer request submitted successfully.',
-    };
+    return {'id': 789, 'status': 'PENDING_APPROVAL', 'message': 'Fleet transfer request submitted successfully.'};
   }
 }
 
 void main() {
   group('Dual Login & Fleet Switch UI Tests', () {
     testWidgets('DriverLoginScreen renders both QR and Mobile login options', (tester) async {
-      await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(
-            home: DriverLoginScreen(),
-          ),
-        ),
-      );
+      await tester.pumpWidget(const ProviderScope(child: MaterialApp(home: DriverLoginScreen())));
 
       // Verify title & branding
       expect(find.text('the vahan'), findsOneWidget);
@@ -87,9 +79,7 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [
-            authRepositoryProvider.overrideWithValue(fakeRepo),
-          ],
+          overrides: [authRepositoryProvider.overrideWithValue(fakeRepo)],
           child: const MaterialApp(
             home: FleetMismatchScreen(
               currentCompanyName: 'Fleet Alpha Logistics',
@@ -124,19 +114,71 @@ void main() {
     });
 
     test('FakeAuthRepository correctly resolves same fleet and mismatched fleet', () async {
-      final repo = FakeAuthRepository();
+      const currentCompanyId = 57;
+      const targetCompanyId = 93;
+      final repo = FakeAuthRepository(
+        currentCompanyId: currentCompanyId,
+        invites: {
+          'same_fleet': {
+            'company_id': currentCompanyId,
+            'company_name': 'Fleet Alpha Logistics',
+            'current_company_name': 'Fleet Alpha Logistics',
+          },
+          'mismatch': {
+            'company_id': targetCompanyId,
+            'company_name': 'Fleet Beta Express',
+            'current_company_name': 'Fleet Alpha Logistics',
+          },
+        },
+      );
 
-      final sameFleetRes = await repo.resolveQr('invite_same_fleet');
+      final sameFleetRes = await repo.resolveQr('same_fleet');
       expect(sameFleetRes['valid'], true);
       expect(sameFleetRes['action'], 'LOGIN');
       expect(sameFleetRes['is_same_fleet'], true);
+      expect(sameFleetRes['is_fleet_mismatch'], false);
+      expect(sameFleetRes['current_company_id'], currentCompanyId);
+      expect(sameFleetRes['target_company_id'], currentCompanyId);
 
-      final mismatchRes = await repo.resolveQr('invite_mismatch_beta');
+      final mismatchRes = await repo.resolveQr('mismatch');
       expect(mismatchRes['valid'], true);
       expect(mismatchRes['action'], 'CONFIRM_SWITCH');
       expect(mismatchRes['is_fleet_mismatch'], true);
-      expect(mismatchRes['current_company_id'], 101);
-      expect(mismatchRes['target_company_id'], 202);
+      expect(mismatchRes['is_same_fleet'], false);
+      expect(mismatchRes['current_company_id'], currentCompanyId);
+      expect(mismatchRes['target_company_id'], targetCompanyId);
+
+      final unauthenticatedRepo = FakeAuthRepository(
+        invites: {
+          'mismatch': {'company_id': targetCompanyId, 'company_name': 'Fleet Beta Express'},
+        },
+      );
+      final unauthenticatedRes = await unauthenticatedRepo.resolveQr('mismatch');
+      expect(unauthenticatedRes['valid'], true);
+      expect(unauthenticatedRes['action'], 'VERIFY_PHONE');
+      expect(unauthenticatedRes['is_same_fleet'], false);
+      expect(unauthenticatedRes['is_fleet_mismatch'], false);
+
+      for (final missingCompanyId in [null, 0, '']) {
+        final missingIdentityRes = await FakeAuthRepository(
+          currentCompanyId: currentCompanyId,
+          invites: {
+            'missing_identity': {'company_id': missingCompanyId, 'company_name': 'Fleet Without Identity'},
+          },
+        ).resolveQr('missing_identity');
+        expect(missingIdentityRes['valid'], false);
+        expect(missingIdentityRes['action'], 'INVALID');
+      }
+
+      final emptyCurrentFleetRes = await FakeAuthRepository(
+        currentCompanyId: 0,
+        invites: {
+          'mismatch': {'company_id': targetCompanyId, 'company_name': 'Fleet Beta Express'},
+        },
+      ).resolveQr('mismatch');
+      expect(emptyCurrentFleetRes['action'], 'VERIFY_PHONE');
+      expect(emptyCurrentFleetRes['is_same_fleet'], false);
+      expect(emptyCurrentFleetRes['is_fleet_mismatch'], false);
     });
   });
 }

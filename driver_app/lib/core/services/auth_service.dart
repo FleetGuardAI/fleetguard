@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../utils/logger.dart';
 import '../storage/secure_storage.dart';
 import '../storage/local_database.dart';
 import '../network/api_client.dart';
@@ -17,7 +18,7 @@ class AuthService extends ChangeNotifier {
   AuthService(this._ref);
   final Ref _ref;
 
-  Future<void> syncProfile() async {
+  Future<bool> syncProfile() async {
     try {
       final authRepo = _ref.read(authRepositoryProvider);
       final profile = await authRepo.getProfile();
@@ -49,8 +50,10 @@ class AuthService extends ChangeNotifier {
       }
 
       if (changed) notifyListeners();
+      return true;
     } catch (e) {
-      debugPrint('Sync profile failed: $e');
+      AppLogger.error('Sync profile failed', e);
+      return false;
     }
   }
 
