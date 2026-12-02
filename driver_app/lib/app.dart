@@ -6,7 +6,6 @@ import 'core/routing/app_router.dart';
 
 import 'core/services/auth_service.dart';
 import 'features/dashboard/presentation/providers/dashboard_providers.dart';
-import 'features/trip/presentation/providers/trip_providers.dart';
 import 'features/wallet/presentation/providers/wallet_provider.dart';
 import 'features/expense/presentation/providers/expense_provider.dart';
 import 'features/documents/presentation/providers/documents_provider.dart';
@@ -37,7 +36,7 @@ class _FleetGuardDriverAppState extends ConsumerState<FleetGuardDriverApp> with 
     if (state == AppLifecycleState.resumed) {
       // 1. Ensure Auth is still valid and synced
       ref.read(authServiceProvider).syncProfile();
-      
+
       // 2. Invalidate data providers so they re-fetch
       ref.invalidate(driverProfileProvider);
       ref.invalidate(assignedVehicleProvider);

@@ -14,28 +14,19 @@ final apiClientProvider = Provider<ApiClient>((ref) {
 });
 
 class ApiClient {
-
-  ApiClient(this._ref) {
+  ApiClient(Ref ref) {
     _dio = Dio(
       BaseOptions(
         baseUrl: AppConfig.apiBaseUrl,
         connectTimeout: const Duration(seconds: 30),
         receiveTimeout: const Duration(seconds: 45),
         sendTimeout: const Duration(seconds: 45),
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-        },
+        headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
       ),
     );
 
-    _dio.interceptors.addAll([
-      _AuthInterceptor(_ref),
-      _LoggingInterceptor(),
-      _ErrorInterceptor(),
-    ]);
+    _dio.interceptors.addAll([_AuthInterceptor(ref), _LoggingInterceptor(), _ErrorInterceptor()]);
   }
-  final Ref _ref;
   late final Dio _dio;
 
   Dio get dio => _dio;
@@ -48,12 +39,7 @@ class ApiClient {
     Options? options,
     CancelToken? cancelToken,
   }) {
-    return _dio.get<T>(
-      path,
-      queryParameters: queryParameters,
-      options: options,
-      cancelToken: cancelToken,
-    );
+    return _dio.get<T>(path, queryParameters: queryParameters, options: options, cancelToken: cancelToken);
   }
 
   Future<Response<T>> post<T>(
@@ -63,55 +49,19 @@ class ApiClient {
     Options? options,
     CancelToken? cancelToken,
   }) {
-    return _dio.post<T>(
-      path,
-      data: data,
-      queryParameters: queryParameters,
-      options: options,
-      cancelToken: cancelToken,
-    );
+    return _dio.post<T>(path, data: data, queryParameters: queryParameters, options: options, cancelToken: cancelToken);
   }
 
-  Future<Response<T>> put<T>(
-    String path, {
-    dynamic data,
-    Map<String, dynamic>? queryParameters,
-    Options? options,
-  }) {
-    return _dio.put<T>(
-      path,
-      data: data,
-      queryParameters: queryParameters,
-      options: options,
-    );
+  Future<Response<T>> put<T>(String path, {dynamic data, Map<String, dynamic>? queryParameters, Options? options}) {
+    return _dio.put<T>(path, data: data, queryParameters: queryParameters, options: options);
   }
 
-  Future<Response<T>> patch<T>(
-    String path, {
-    dynamic data,
-    Map<String, dynamic>? queryParameters,
-    Options? options,
-  }) {
-    return _dio.patch<T>(
-      path,
-      data: data,
-      queryParameters: queryParameters,
-      options: options,
-    );
+  Future<Response<T>> patch<T>(String path, {dynamic data, Map<String, dynamic>? queryParameters, Options? options}) {
+    return _dio.patch<T>(path, data: data, queryParameters: queryParameters, options: options);
   }
 
-  Future<Response<T>> delete<T>(
-    String path, {
-    dynamic data,
-    Map<String, dynamic>? queryParameters,
-    Options? options,
-  }) {
-    return _dio.delete<T>(
-      path,
-      data: data,
-      queryParameters: queryParameters,
-      options: options,
-    );
+  Future<Response<T>> delete<T>(String path, {dynamic data, Map<String, dynamic>? queryParameters, Options? options}) {
+    return _dio.delete<T>(path, data: data, queryParameters: queryParameters, options: options);
   }
 
   /// Upload file with multipart form data
@@ -133,9 +83,7 @@ class ApiClient {
       data: formData,
       cancelToken: cancelToken,
       onSendProgress: onSendProgress,
-      options: Options(
-        headers: {'Content-Type': 'multipart/form-data'},
-      ),
+      options: Options(headers: {'Content-Type': 'multipart/form-data'}),
     );
   }
 }
@@ -187,17 +135,11 @@ class _AuthInterceptor extends Interceptor {
           baseUrl: AppConfig.apiBaseUrl,
           connectTimeout: const Duration(seconds: 20),
           receiveTimeout: const Duration(seconds: 20),
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
+          headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
         ),
       );
 
-      final res = await refreshDio.post(
-        ApiEndpoints.refreshToken,
-        data: {'refresh_token': refreshToken},
-      );
+      final res = await refreshDio.post(ApiEndpoints.refreshToken, data: {'refresh_token': refreshToken});
       final data = res.data;
       if (data is Map && data['access_token'] != null) {
         final newAccess = data['access_token'].toString();
@@ -225,7 +167,8 @@ class _AuthInterceptor extends Interceptor {
     final path = err.requestOptions.path;
     AppLogger.error('API Error: $statusCode on $path');
 
-    final isAuthMutation = path.contains('/send-otp') ||
+    final isAuthMutation =
+        path.contains('/send-otp') ||
         path.contains('/verify-otp') ||
         path.contains('/refresh-token') ||
         path.contains('/auth/logout');
@@ -246,9 +189,7 @@ class _AuthInterceptor extends Interceptor {
         }
       }
 
-      final detail = err.response?.data is Map
-          ? (err.response?.data['detail']?.toString() ?? '')
-          : '';
+      final detail = err.response?.data is Map ? (err.response?.data['detail']?.toString() ?? '') : '';
       if (path.contains('/auth') ||
           detail.contains('validate credentials') ||
           detail.contains('expired') ||
@@ -266,25 +207,19 @@ class _AuthInterceptor extends Interceptor {
 class _LoggingInterceptor extends Interceptor {
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    AppLogger.debug(
-      'HTTP ${options.method} ${options.uri}',
-    );
+    AppLogger.debug('HTTP ${options.method} ${options.uri}');
     handler.next(options);
   }
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    AppLogger.debug(
-      'HTTP ${response.statusCode} ${response.requestOptions.uri}',
-    );
+    AppLogger.debug('HTTP ${response.statusCode} ${response.requestOptions.uri}');
     handler.next(response);
   }
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
-    AppLogger.error(
-      'HTTP ERROR ${err.response?.statusCode} ${err.requestOptions.uri}: ${err.message}',
-    );
+    AppLogger.error('HTTP ERROR ${err.response?.statusCode} ${err.requestOptions.uri}: ${err.message}');
     handler.next(err);
   }
 }
@@ -297,20 +232,24 @@ class _ErrorInterceptor extends Interceptor {
       case DioExceptionType.connectionTimeout:
       case DioExceptionType.sendTimeout:
       case DioExceptionType.receiveTimeout:
-        handler.next(DioException(
-          requestOptions: err.requestOptions,
-          error: 'Connection timed out. Please check your internet.',
-          type: err.type,
-          response: err.response,
-        ));
+        handler.next(
+          DioException(
+            requestOptions: err.requestOptions,
+            error: 'Connection timed out. Please check your internet.',
+            type: err.type,
+            response: err.response,
+          ),
+        );
         break;
       case DioExceptionType.connectionError:
-        handler.next(DioException(
-          requestOptions: err.requestOptions,
-          error: 'No internet connection. Data will sync when online.',
-          type: err.type,
-          response: err.response,
-        ));
+        handler.next(
+          DioException(
+            requestOptions: err.requestOptions,
+            error: 'No internet connection. Data will sync when online.',
+            type: err.type,
+            response: err.response,
+          ),
+        );
         break;
       default:
         handler.next(err);
@@ -329,5 +268,3 @@ String extractErrorMessage(dynamic error) {
   }
   return error.toString();
 }
-
-

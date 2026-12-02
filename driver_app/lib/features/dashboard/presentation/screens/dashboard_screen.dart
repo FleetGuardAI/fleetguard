@@ -108,9 +108,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       final profile = await ref.read(driverProfileProvider.future);
       final trips = await ref.read(todayTripsProvider.future);
       final duty = (profile['duty_status'] ?? 'OFF_DUTY').toString().toUpperCase();
-      final hasActiveTrip = trips.any(
-        (t) => t is Map && t['status']?.toString().toUpperCase() == 'IN_PROGRESS',
-      );
+      final hasActiveTrip = trips.any((t) => t is Map && t['status']?.toString().toUpperCase() == 'IN_PROGRESS');
       _lastDutyStatus = duty;
       await SecureStorage.setDutyStatus(duty);
 
@@ -165,9 +163,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(extractErrorMessage(e)), backgroundColor: AppColors.error),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(extractErrorMessage(e)), backgroundColor: AppColors.error));
       }
     }
   }
@@ -194,16 +192,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final unreadCount = ref.watch(unreadNotificationsCountProvider).valueOrNull ?? 0;
 
     return profileAsync.when(
-      loading: () => Scaffold(
-        appBar: const VahanAppHeader(title: 'THE VAHAN Driver'),
-        body: const LoadingState(message: 'Loading driver workspace...'),
+      loading: () => const Scaffold(
+        appBar: VahanAppHeader(title: 'THE VAHAN Driver'),
+        body: LoadingState(message: 'Loading driver workspace...'),
       ),
       error: (err, _) => Scaffold(
         appBar: const VahanAppHeader(title: 'THE VAHAN Driver'),
-        body: ErrorState(
-          message: err.toString().replaceFirst('Exception: ', ''),
-          onRetry: _refreshAll,
-        ),
+        body: ErrorState(message: err.toString().replaceFirst('Exception: ', ''), onRetry: _refreshAll),
       ),
       data: (profile) {
         final name = profile['name']?.toString() ?? 'Driver Partner';
@@ -215,7 +210,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
         final trips = tripsAsync.valueOrNull ?? [];
         final activeTrips = trips.where((t) => t is Map && t['status'] == 'IN_PROGRESS').length;
-        final pendingTrips = trips.where((t) => t is Map && (t['status'] == 'CREATED' || t['status'] == 'ASSIGNED' || t['status'] == 'ACCEPTED')).length;
+        final pendingTrips = trips
+            .where(
+              (t) => t is Map && (t['status'] == 'CREATED' || t['status'] == 'ASSIGNED' || t['status'] == 'ACCEPTED'),
+            )
+            .length;
         final completedTrips = trips.where((t) => t is Map && t['status'] == 'COMPLETED').length;
 
         final wallet = walletAsync.valueOrNull ?? {};
@@ -223,7 +222,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
         final expenses = expensesAsync.valueOrNull ?? [];
         final pendingReimbursement = expenses
-            .where((e) => ['SUBMITTED', 'PENDING', 'PENDING_REVIEW', 'UNDER_REVIEW'].contains((e['status'] ?? '').toString().toUpperCase()))
+            .where(
+              (e) => [
+                'SUBMITTED',
+                'PENDING',
+                'PENDING_REVIEW',
+                'UNDER_REVIEW',
+              ].contains((e['status'] ?? '').toString().toUpperCase()),
+            )
             .fold<double>(0, (sum, e) => sum + ((e['amount'] ?? 0) as num).toDouble());
 
         final docs = docsAsync.valueOrNull ?? [];
@@ -279,11 +285,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 tooltip: 'Notifications',
                 onPressed: () => context.push('/notifications'),
               ),
-              IconButton(
-                icon: const Icon(Icons.refresh_rounded),
-                tooltip: 'Refresh',
-                onPressed: _refreshAll,
-              ),
+              IconButton(icon: const Icon(Icons.refresh_rounded), tooltip: 'Refresh', onPressed: _refreshAll),
             ],
           ),
           body: RefreshIndicator(
@@ -292,10 +294,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
                 if (_isOffline)
-                  InformationCard(
-                    margin: const EdgeInsets.only(bottom: 12),
+                  const InformationCard(
+                    margin: EdgeInsets.only(bottom: 12),
                     borderColor: AppColors.warning,
-                    child: const Row(
+                    child: Row(
                       children: [
                         Icon(Icons.wifi_off_rounded, color: AppColors.warning),
                         SizedBox(width: 10),
@@ -354,7 +356,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                   name,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: Colors.white, fontSize: 17.5, fontWeight: FontWeight.w800),
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 17.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
                                 Text(
                                   '$fleet • $phone',
@@ -377,7 +383,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                 const SizedBox(width: 4),
                                 Text(
                                   '$score',
-                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13),
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13,
+                                  ),
                                 ),
                               ],
                             ),
@@ -399,13 +409,15 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                 children: [
                                   Text(
                                     'Duty: ${dutyStr.replaceAll('_', ' ')}',
-                                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13.5),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13.5,
+                                    ),
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    _gpsTracking
-                                        ? 'Live GPS: Streaming'
-                                        : 'Live GPS: Standby (Off Duty)',
+                                    _gpsTracking ? 'Live GPS: Streaming' : 'Live GPS: Standby (Off Duty)',
                                     style: TextStyle(color: Colors.white.withValues(alpha: 0.82), fontSize: 11.5),
                                   ),
                                 ],
@@ -420,13 +432,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                               ],
                               child: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
+                                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
                                 child: const Row(
                                   children: [
-                                    Text('Switch', style: TextStyle(color: AppColors.primaryDark, fontWeight: FontWeight.w700, fontSize: 12.5)),
+                                    Text(
+                                      'Switch',
+                                      style: TextStyle(
+                                        color: AppColors.primaryDark,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12.5,
+                                      ),
+                                    ),
                                     Icon(Icons.arrow_drop_down, size: 18, color: AppColors.primaryDark),
                                   ],
                                 ),
@@ -476,8 +492,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('EMERGENCY SOS & BREAKDOWNS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 14.5)),
-                            Text('Instant dispatch alert & live vehicle breakdown support', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                            Text(
+                              'EMERGENCY SOS & BREAKDOWNS',
+                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 14.5),
+                            ),
+                            Text(
+                              'Instant dispatch alert & live vehicle breakdown support',
+                              style: TextStyle(color: Colors.white70, fontSize: 12),
+                            ),
                           ],
                         ),
                       ),
@@ -489,14 +511,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 // Assigned Vehicle Card
                 vehicleAsync.when(
                   loading: () => const SizedBox.shrink(),
-                  error: (_, __) => InformationCard(
-                    margin: const EdgeInsets.only(bottom: 14),
-                    child: const Row(
+                  error: (_, __) => const InformationCard(
+                    margin: EdgeInsets.only(bottom: 14),
+                    child: Row(
                       children: [
                         Icon(Icons.local_shipping_outlined, color: AppColors.coolGray),
                         SizedBox(width: 12),
                         Expanded(
-                          child: Text('No vehicle currently assigned. Contact dispatch if needed.', style: TextStyle(fontSize: 13, color: AppColors.coolGray)),
+                          child: Text(
+                            'No vehicle currently assigned. Contact dispatch if needed.',
+                            style: TextStyle(fontSize: 13, color: AppColors.coolGray),
+                          ),
                         ),
                       ],
                     ),
@@ -514,7 +539,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
 
                 // Quick Actions Grid
-                const Text('Quick Actions', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.ink)),
+                const Text(
+                  'Quick Actions',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.ink),
+                ),
                 const SizedBox(height: 10),
                 GridView.count(
                   crossAxisCount: 3,
@@ -524,12 +552,36 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   crossAxisSpacing: 10,
                   childAspectRatio: 1.15,
                   children: [
-                    _QuickTile(icon: Icons.add_a_photo_rounded, label: 'Add Expense', onTap: () => context.push('/expense/create')),
-                    _QuickTile(icon: Icons.fact_check_outlined, label: 'Inspection', onTap: () => context.push('/inspection')),
-                    _QuickTile(icon: Icons.folder_shared_outlined, label: 'Documents', onTap: () => context.push('/documents')),
-                    _QuickTile(icon: Icons.support_agent_rounded, label: 'Support', onTap: () => context.push('/support')),
-                    _QuickTile(icon: Icons.build_circle_outlined, label: 'Breakdown', onTap: () => context.push('/emergency')),
-                    _QuickTile(icon: Icons.person_outline_rounded, label: 'Profile', onTap: () => context.push('/profile')),
+                    _QuickTile(
+                      icon: Icons.add_a_photo_rounded,
+                      label: 'Add Expense',
+                      onTap: () => context.push('/expense/create'),
+                    ),
+                    _QuickTile(
+                      icon: Icons.fact_check_outlined,
+                      label: 'Inspection',
+                      onTap: () => context.push('/inspection'),
+                    ),
+                    _QuickTile(
+                      icon: Icons.folder_shared_outlined,
+                      label: 'Documents',
+                      onTap: () => context.push('/documents'),
+                    ),
+                    _QuickTile(
+                      icon: Icons.support_agent_rounded,
+                      label: 'Support',
+                      onTap: () => context.push('/support'),
+                    ),
+                    _QuickTile(
+                      icon: Icons.build_circle_outlined,
+                      label: 'Breakdown',
+                      onTap: () => context.push('/emergency'),
+                    ),
+                    _QuickTile(
+                      icon: Icons.person_outline_rounded,
+                      label: 'Profile',
+                      onTap: () => context.push('/profile'),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 18),
@@ -538,7 +590,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text("Today's Trips", style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.ink)),
+                    const Text(
+                      "Today's Trips",
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.ink),
+                    ),
                     TextButton(onPressed: () => context.go('/trips'), child: const Text('All Trips')),
                   ],
                 ),
@@ -581,12 +636,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 }
 
 class _MetricTile extends StatelessWidget {
-  const _MetricTile({
-    required this.label,
-    required this.value,
-    required this.icon,
-    required this.onTap,
-  });
+  const _MetricTile({required this.label, required this.value, required this.icon, required this.onTap});
 
   final String label;
   final String value;
@@ -602,10 +652,7 @@ class _MetricTile extends StatelessWidget {
         children: [
           Container(
             padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: AppColors.mutedGreen,
-              borderRadius: BorderRadius.circular(10),
-            ),
+            decoration: BoxDecoration(color: AppColors.mutedGreen, borderRadius: BorderRadius.circular(10)),
             child: Icon(icon, color: AppColors.primaryDark, size: 20),
           ),
           const SizedBox(width: 10),
@@ -645,10 +692,7 @@ class _QuickTile extends StatelessWidget {
         children: [
           Container(
             padding: const EdgeInsets.all(9),
-            decoration: BoxDecoration(
-              color: AppColors.mutedGreen,
-              borderRadius: BorderRadius.circular(12),
-            ),
+            decoration: BoxDecoration(color: AppColors.mutedGreen, borderRadius: BorderRadius.circular(12)),
             child: Icon(icon, color: AppColors.primaryDark, size: 22),
           ),
           const SizedBox(height: 8),

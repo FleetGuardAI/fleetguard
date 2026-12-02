@@ -12,8 +12,7 @@ class WelcomeFleetScreen extends ConsumerStatefulWidget {
   ConsumerState<WelcomeFleetScreen> createState() => _WelcomeFleetScreenState();
 }
 
-class _WelcomeFleetScreenState extends ConsumerState<WelcomeFleetScreen>
-    with SingleTickerProviderStateMixin {
+class _WelcomeFleetScreenState extends ConsumerState<WelcomeFleetScreen> with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _scaleAnimation;
   late final Animation<double> _fadeAnimation;
@@ -22,10 +21,7 @@ class _WelcomeFleetScreenState extends ConsumerState<WelcomeFleetScreen>
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
-      duration: const Duration(milliseconds: 800),
-      vsync: this,
-    );
+    _controller = AnimationController(duration: const Duration(milliseconds: 800), vsync: this);
     _scaleAnimation = CurvedAnimation(parent: _controller, curve: Curves.elasticOut);
     _fadeAnimation = CurvedAnimation(parent: _controller, curve: Curves.easeIn);
     _controller.forward();
@@ -63,15 +59,8 @@ class _WelcomeFleetScreenState extends ConsumerState<WelcomeFleetScreen>
                   child: Container(
                     width: 120,
                     height: 120,
-                    decoration: BoxDecoration(
-                      color: AppColors.success.withOpacity(0.1),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.check_circle_rounded,
-                      size: 80,
-                      color: AppColors.success,
-                    ),
+                    decoration: BoxDecoration(color: AppColors.success.withValues(alpha: 0.1), shape: BoxShape.circle),
+                    child: const Icon(Icons.check_circle_rounded, size: 80, color: AppColors.success),
                   ),
                 ),
               ),
@@ -82,26 +71,20 @@ class _WelcomeFleetScreenState extends ConsumerState<WelcomeFleetScreen>
                   children: [
                     Text(
                       'Welcome to',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                            color: Colors.grey[600],
-                          ),
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.grey[600]),
                     ),
                     const SizedBox(height: 8),
                     Text(
                       _companyName,
-                      style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.primary,
-                          ),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800, color: AppColors.primary),
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 16),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: AppColors.mutedGreen,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
+                      decoration: BoxDecoration(color: AppColors.mutedGreen, borderRadius: BorderRadius.circular(20)),
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -109,10 +92,7 @@ class _WelcomeFleetScreenState extends ConsumerState<WelcomeFleetScreen>
                           SizedBox(width: 8),
                           Text(
                             'the vahan Driver',
-                            style: TextStyle(
-                              color: AppColors.primaryDark,
-                              fontWeight: FontWeight.w600,
-                            ),
+                            style: TextStyle(color: AppColors.primaryDark, fontWeight: FontWeight.w600),
                           ),
                         ],
                       ),
@@ -121,11 +101,7 @@ class _WelcomeFleetScreenState extends ConsumerState<WelcomeFleetScreen>
                     Text(
                       'Documents uploaded successfully. Pending admin approval.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.grey[600],
-                        fontSize: 14,
-                        height: 1.5,
-                      ),
+                      style: TextStyle(color: Colors.grey[600], fontSize: 14, height: 1.5),
                     ),
                   ],
                 ),
@@ -137,14 +113,9 @@ class _WelcomeFleetScreenState extends ConsumerState<WelcomeFleetScreen>
                 child: ElevatedButton(
                   onPressed: () => context.go('/auth/pending-approval'),
                   style: ElevatedButton.styleFrom(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  child: const Text(
-                    'Continue',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
+                  child: const Text('Continue', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                 ),
               ),
               const SizedBox(height: 16),

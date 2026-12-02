@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
-import 'package:flutter_background_service_android/flutter_background_service_android.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -49,17 +48,14 @@ void onStart(ServiceInstance service) async {
       showBackgroundLocationIndicator: true,
     );
   } else {
-    locationSettings = const LocationSettings(
-      accuracy: LocationAccuracy.high,
-      distanceFilter: 10,
-    );
+    locationSettings = const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 10);
   }
 
   StreamSubscription<Position>? positionStream;
-  
+
   void startLocationStream() {
     if (positionStream != null && !positionStream!.isPaused) return;
-    
+
     if (positionStream != null && positionStream!.isPaused) {
       positionStream!.resume();
       return;
@@ -69,11 +65,12 @@ void onStart(ServiceInstance service) async {
       try {
         if (service is AndroidServiceInstance) {
           service.setForegroundNotificationInfo(
-            title: "the vahan Driver",
-            content: "Tracking location: ${position.latitude.toStringAsFixed(4)}, ${position.longitude.toStringAsFixed(4)}",
+            title: 'the vahan Driver',
+            content:
+                'Tracking location: ${position.latitude.toStringAsFixed(4)}, ${position.longitude.toStringAsFixed(4)}',
           );
         }
-        
+
         await LocalDatabase.insertLocation({
           'latitude': position.latitude,
           'longitude': position.longitude,
@@ -84,13 +81,10 @@ void onStart(ServiceInstance service) async {
           'battery_percent': -1,
           'activity_state': 'ACTIVE',
         });
-        
-        service.invoke('update', {
-          "latitude": position.latitude,
-          "longitude": position.longitude,
-        });
+
+        service.invoke('update', {'latitude': position.latitude, 'longitude': position.longitude});
       } catch (e) {
-        print('Failed to store location in background: $e');
+        AppLogger.error('Failed to store location in background', e);
       }
     });
   }
@@ -99,8 +93,8 @@ void onStart(ServiceInstance service) async {
     positionStream?.pause();
     if (service is AndroidServiceInstance) {
       service.setForegroundNotificationInfo(
-        title: "the vahan Driver (Paused)",
-        content: "Vehicle stationary. Battery saving mode active.",
+        title: 'the vahan Driver (Paused)',
+        content: 'Vehicle stationary. Battery saving mode active.',
       );
     }
   }
@@ -113,11 +107,11 @@ void onStart(ServiceInstance service) async {
   activityRecognition.listen((ar.ActivityEvent activity) {
     if (activity.type == ar.ActivityType.still) {
       stopLocationStream();
-    } else if (activity.type == ar.ActivityType.inVehicle || 
-               activity.type == ar.ActivityType.onBicycle || 
-               activity.type == ar.ActivityType.onFoot || 
-               activity.type == ar.ActivityType.walking || 
-               activity.type == ar.ActivityType.running) {
+    } else if (activity.type == ar.ActivityType.inVehicle ||
+        activity.type == ar.ActivityType.onBicycle ||
+        activity.type == ar.ActivityType.onFoot ||
+        activity.type == ar.ActivityType.walking ||
+        activity.type == ar.ActivityType.running) {
       startLocationStream();
     }
   });
@@ -131,24 +125,25 @@ void onStart(ServiceInstance service) async {
       final token = await SecureStorage.getAccessToken();
       if (token == null) return;
 
-      final dio = Dio(BaseOptions(
-        baseUrl: AppConfig.apiBaseUrl,
-        connectTimeout: const Duration(seconds: 10),
-      ));
+      final dio = Dio(BaseOptions(baseUrl: AppConfig.apiBaseUrl, connectTimeout: const Duration(seconds: 10)));
 
       final response = await dio.post(
         '/api/v1/driver-app/location/batch',
         data: {
-          'locations': locations.map((l) => {
-            'latitude': l['latitude'],
-            'longitude': l['longitude'],
-            'speed': l['speed'],
-            'heading': l['heading'],
-            'accuracy': l['accuracy'],
-            'timestamp': l['timestamp'],
-            'battery_percent': l['battery_percent'],
-            'activity_state': l['activity_state'],
-          }).toList(),
+          'locations': locations
+              .map(
+                (l) => {
+                  'latitude': l['latitude'],
+                  'longitude': l['longitude'],
+                  'speed': l['speed'],
+                  'heading': l['heading'],
+                  'accuracy': l['accuracy'],
+                  'timestamp': l['timestamp'],
+                  'battery_percent': l['battery_percent'],
+                  'activity_state': l['activity_state'],
+                },
+              )
+              .toList(),
         },
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
@@ -158,7 +153,7 @@ void onStart(ServiceInstance service) async {
         await LocalDatabase.markLocationsSynced(ids);
       }
     } catch (e) {
-      print('Background sync failed: $e');
+      AppLogger.error('Background sync failed', e);
     }
   });
 }
@@ -199,11 +194,7 @@ class LocationService {
         initialNotificationContent: 'Initializing Tracking',
         foregroundServiceNotificationId: 888,
       ),
-      iosConfiguration: IosConfiguration(
-        autoStart: false,
-        onForeground: onStart,
-        onBackground: onIosBackground,
-      ),
+      iosConfiguration: IosConfiguration(autoStart: false, onForeground: onStart, onBackground: onIosBackground),
     );
   }
 
@@ -219,8 +210,7 @@ class LocationService {
     if (await _service.isRunning()) return true;
 
     final permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
+    if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
       AppLogger.warning('Location permission not granted');
       return false;
     }
@@ -233,7 +223,7 @@ class LocationService {
 
   /// Stop location tracking
   static Future<void> stopTracking() async {
-    _service.invoke("stopService");
+    _service.invoke('stopService');
     _isTracking = false;
     AppLogger.info('Location tracking stopped');
   }
@@ -241,9 +231,7 @@ class LocationService {
   /// Get current position (one-shot)
   static Future<Position?> getCurrentPosition() async {
     try {
-      return await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-      );
+      return await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
     } catch (e) {
       AppLogger.error('Failed to get current position: $e');
       return null;

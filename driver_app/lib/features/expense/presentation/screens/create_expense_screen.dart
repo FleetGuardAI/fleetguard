@@ -72,10 +72,18 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
       _category = (existing['category'] ?? 'FUEL').toString().toUpperCase();
       _amountController.text = existing['amount'] != null ? existing['amount'].toString() : '';
       _descriptionController.text = (existing['description'] ?? '').toString();
-      if (existing['fuel_liters'] != null) _litersController.text = existing['fuel_liters'].toString();
-      if (existing['odometer'] != null) _odometerController.text = existing['odometer'].toString();
-      if (existing['fuel_station'] != null) _stationController.text = existing['fuel_station'].toString();
-      if (existing['fuel_type'] != null) _fuelType = existing['fuel_type'].toString();
+      if (existing['fuel_liters'] != null) {
+        _litersController.text = existing['fuel_liters'].toString();
+      }
+      if (existing['odometer'] != null) {
+        _odometerController.text = existing['odometer'].toString();
+      }
+      if (existing['fuel_station'] != null) {
+        _stationController.text = existing['fuel_station'].toString();
+      }
+      if (existing['fuel_type'] != null) {
+        _fuelType = existing['fuel_type'].toString();
+      }
       _uploadedReceiptUrl = (existing['receipt_url'] ?? existing['receipt_reference'])?.toString();
     }
   }
@@ -155,7 +163,16 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
         }
 
         final String? suggestedCategory = ocrResult['category'];
-        if (suggestedCategory != null && ['FUEL', 'REPAIR', 'TOLL', 'PARKING', 'FINE', 'FOOD_ALLOWANCE', 'MISCELLANEOUS'].contains(suggestedCategory.toUpperCase())) {
+        if (suggestedCategory != null &&
+            [
+              'FUEL',
+              'REPAIR',
+              'TOLL',
+              'PARKING',
+              'FINE',
+              'FOOD_ALLOWANCE',
+              'MISCELLANEOUS',
+            ].contains(suggestedCategory.toUpperCase())) {
           _category = suggestedCategory.toUpperCase();
         }
       });
@@ -163,7 +180,9 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Receipt Scanned: Extracted ₹${_amountController.text} from ${_vendorController.text.isNotEmpty ? _vendorController.text : "Vendor"}'),
+            content: Text(
+              'Receipt Scanned: Extracted ₹${_amountController.text} from ${_vendorController.text.isNotEmpty ? _vendorController.text : "Vendor"}',
+            ),
             backgroundColor: Colors.green.shade700,
           ),
         );
@@ -172,7 +191,8 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
       // Fallback: upload receipt directly so storage path is saved even if OCR times out
       try {
         final uploadRes = await ref.read(expenseRepositoryProvider).uploadReceiptPhoto(_receiptImage!);
-        final directUrl = (uploadRes['receipt_reference'] ?? uploadRes['receipt_url'] ?? uploadRes['signed_url'])?.toString();
+        final directUrl = (uploadRes['receipt_reference'] ?? uploadRes['receipt_url'] ?? uploadRes['signed_url'])
+            ?.toString();
         if (mounted && directUrl != null && directUrl.isNotEmpty) {
           setState(() => _uploadedReceiptUrl = directUrl);
         }
@@ -218,7 +238,8 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
       if (_receiptImage != null && (_uploadedReceiptUrl == null || _uploadedReceiptUrl!.startsWith('data:'))) {
         try {
           final uploadRes = await repo.uploadReceiptPhoto(_receiptImage!);
-          final refPath = (uploadRes['receipt_reference'] ?? uploadRes['receipt_url'] ?? uploadRes['signed_url'])?.toString();
+          final refPath = (uploadRes['receipt_reference'] ?? uploadRes['receipt_url'] ?? uploadRes['signed_url'])
+              ?.toString();
           if (refPath != null && refPath.isNotEmpty) {
             _uploadedReceiptUrl = refPath;
           }
@@ -274,30 +295,29 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
         metadata['days_count'] = int.tryParse(_daysController.text) ?? 1;
         metadata['halt_location'] = _locationController.text;
       } else {
-        title = _descriptionController.text.isNotEmpty ? _descriptionController.text : 'Miscellaneous Operational Expense';
+        title = _descriptionController.text.isNotEmpty
+            ? _descriptionController.text
+            : 'Miscellaneous Operational Expense';
         metadata['vendor_name'] = _vendorController.text;
       }
 
       if (widget.existingExpense != null && widget.existingExpense!['id'] is int) {
-        await repo.updateAndResubmitExpense(
-          widget.existingExpense!['id'] as int,
-          {
-            'category': _category,
-            'title': title,
-            'amount': amount,
-            'description': _descriptionController.text.isNotEmpty ? _descriptionController.text : title,
-            if (_uploadedReceiptUrl != null && _uploadedReceiptUrl!.isNotEmpty) 'receipt_reference': _uploadedReceiptUrl,
-            if (_uploadedReceiptUrl != null && _uploadedReceiptUrl!.isNotEmpty) 'receipt_url': _uploadedReceiptUrl,
-            if (vehicleId != null) 'vehicle_id': vehicleId,
-            if (activeTripId != null) 'trip_id': activeTripId,
-            if (_category == 'FUEL' && liters != null) 'fuel_liters': liters,
-            if (_category == 'FUEL') 'fuel_type': _fuelType,
-            if (_category == 'FUEL' && _calculatedPricePerLiter != null) 'price_per_liter': _calculatedPricePerLiter,
-            if (_category == 'FUEL' && _stationController.text.isNotEmpty) 'fuel_station': _stationController.text,
-            if (odometer != null) 'odometer': odometer,
-            'expense_metadata': metadata,
-          },
-        );
+        await repo.updateAndResubmitExpense(widget.existingExpense!['id'] as int, {
+          'category': _category,
+          'title': title,
+          'amount': amount,
+          'description': _descriptionController.text.isNotEmpty ? _descriptionController.text : title,
+          if (_uploadedReceiptUrl != null && _uploadedReceiptUrl!.isNotEmpty) 'receipt_reference': _uploadedReceiptUrl,
+          if (_uploadedReceiptUrl != null && _uploadedReceiptUrl!.isNotEmpty) 'receipt_url': _uploadedReceiptUrl,
+          if (vehicleId != null) 'vehicle_id': vehicleId,
+          if (activeTripId != null) 'trip_id': activeTripId,
+          if (_category == 'FUEL' && liters != null) 'fuel_liters': liters,
+          if (_category == 'FUEL') 'fuel_type': _fuelType,
+          if (_category == 'FUEL' && _calculatedPricePerLiter != null) 'price_per_liter': _calculatedPricePerLiter,
+          if (_category == 'FUEL' && _stationController.text.isNotEmpty) 'fuel_station': _stationController.text,
+          if (odometer != null) 'odometer': odometer,
+          'expense_metadata': metadata,
+        });
       } else {
         await repo.createExpense(
           category: _category,
@@ -332,9 +352,9 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
     } catch (e) {
       setState(() => _isSubmitting = false);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to submit expense: $e'), backgroundColor: Colors.red),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Failed to submit expense: $e'), backgroundColor: Colors.red));
       }
     }
   }
@@ -383,9 +403,9 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                     margin: const EdgeInsets.only(bottom: 16),
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     decoration: BoxDecoration(
-                      color: Colors.green.withOpacity(0.1),
+                      color: Colors.green.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.green.withOpacity(0.3)),
+                      border: Border.all(color: Colors.green.withValues(alpha: 0.3)),
                     ),
                     child: Row(
                       children: [
@@ -395,8 +415,14 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Active Vehicle: $regNo', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.green)),
-                              Text(vehicle['model'] ?? 'Commercial Truck', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                              Text(
+                                'Active Vehicle: $regNo',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.green),
+                              ),
+                              Text(
+                                vehicle['model'] ?? 'Commercial Truck',
+                                style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                              ),
                             ],
                           ),
                         ),
@@ -411,7 +437,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
 
               // AI Receipt Scanner Card
               Card(
-                color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.4),
+                color: Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.4),
                 child: Padding(
                   padding: const EdgeInsets.all(16.0),
                   child: Column(
@@ -427,20 +453,30 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                           children: [
                             const Icon(Icons.check_circle, color: Colors.green, size: 16),
                             const SizedBox(width: 6),
-                            const Text('Receipt attached & verified', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.green)),
+                            const Text(
+                              'Receipt attached & verified',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.green),
+                            ),
                             const Spacer(),
                             TextButton.icon(
                               onPressed: _captureAndScanReceipt,
                               icon: const Icon(Icons.refresh, size: 14),
                               label: const Text('Retake', style: TextStyle(fontSize: 12)),
-                            )
+                            ),
                           ],
-                        )
+                        ),
                       ] else ...[
                         const Icon(Icons.camera_enhance, size: 36, color: Colors.blue),
                         const SizedBox(height: 6),
-                        const Text('Scan Receipt with AI OCR', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                        const Text('Automatically extract vendor, amount, liters & attach receipt proof', textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
+                        const Text(
+                          'Scan Receipt with AI OCR',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
+                        const Text(
+                          'Automatically extract vendor, amount, liters & attach receipt proof',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 12),
+                        ),
                         const SizedBox(height: 12),
                         ElevatedButton.icon(
                           onPressed: _isOcrProcessing ? null : _captureAndScanReceipt,
@@ -458,7 +494,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
 
               // Category Selector Dropdown
               DropdownButtonFormField<String>(
-                value: _category,
+                initialValue: _category,
                 decoration: const InputDecoration(labelText: 'Expense Category *', border: OutlineInputBorder()),
                 items: const [
                   DropdownMenuItem(value: 'FUEL', child: Text('Fuel Fill (Diesel/CNG)')),
@@ -485,9 +521,13 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                 ),
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 validator: (val) {
-                  if (val == null || val.isEmpty) return 'Claim amount is required';
+                  if (val == null || val.isEmpty) {
+                    return 'Claim amount is required';
+                  }
                   final numVal = double.tryParse(val);
-                  if (numVal == null || numVal <= 0) return 'Must be strictly greater than 0';
+                  if (numVal == null || numVal <= 0) {
+                    return 'Must be strictly greater than 0';
+                  }
                   return null;
                 },
               ),
@@ -512,7 +552,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                     Expanded(
                       flex: 2,
                       child: DropdownButtonFormField<String>(
-                        value: _fuelType,
+                        initialValue: _fuelType,
                         decoration: const InputDecoration(labelText: 'Type', border: OutlineInputBorder()),
                         items: const [
                           DropdownMenuItem(value: 'DIESEL', child: Text('Diesel')),
@@ -529,22 +569,28 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     decoration: BoxDecoration(
-                      color: Colors.blue.withOpacity(0.08),
+                      color: Colors.blue.withValues(alpha: 0.08),
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.blue.withOpacity(0.2)),
+                      border: Border.all(color: Colors.blue.withValues(alpha: 0.2)),
                     ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text('Calculated Price / Litre:', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
-                        Text('₹${_calculatedPricePerLiter!.toStringAsFixed(2)} / L', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+                        Text(
+                          '₹${_calculatedPricePerLiter!.toStringAsFixed(2)} / L',
+                          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue),
+                        ),
                       ],
                     ),
                   ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _stationController,
-                  decoration: const InputDecoration(labelText: 'Fuel Station / Pump Name *', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Fuel Station / Pump Name *',
+                    border: OutlineInputBorder(),
+                  ),
                   validator: (val) => val == null || val.isEmpty ? 'Fuel station location is required' : null,
                 ),
                 const SizedBox(height: 12),
@@ -567,12 +613,15 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
               if (_category == 'REPAIR') ...[
                 TextFormField(
                   controller: _workshopController,
-                  decoration: const InputDecoration(labelText: 'Workshop / Service Center *', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Workshop / Service Center *',
+                    border: OutlineInputBorder(),
+                  ),
                   validator: (val) => val == null || val.isEmpty ? 'Workshop name is required' : null,
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                  value: _repairType,
+                  initialValue: _repairType,
                   decoration: const InputDecoration(labelText: 'Repair Type', border: OutlineInputBorder()),
                   items: const [
                     DropdownMenuItem(value: 'ENGINE', child: Text('Engine & Transmission')),
@@ -586,7 +635,10 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _partsController,
-                  decoration: const InputDecoration(labelText: 'Parts Replaced / Work Done', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Parts Replaced / Work Done',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -600,13 +652,19 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
               if (_category == 'TOLL') ...[
                 TextFormField(
                   controller: _tollPlazaController,
-                  decoration: const InputDecoration(labelText: 'Toll Plaza Name / Location *', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Toll Plaza Name / Location *',
+                    border: OutlineInputBorder(),
+                  ),
                   validator: (val) => val == null || val.isEmpty ? 'Toll plaza name is required' : null,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _routeController,
-                  decoration: const InputDecoration(labelText: 'Highway / Route No. (e.g. NH-48)', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Highway / Route No. (e.g. NH-48)',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
               ],
 
@@ -614,7 +672,10 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
               if (_category == 'PARKING') ...[
                 TextFormField(
                   controller: _parkingLocationController,
-                  decoration: const InputDecoration(labelText: 'Parking Facility / Depot *', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Parking Facility / Depot *',
+                    border: OutlineInputBorder(),
+                  ),
                   validator: (val) => val == null || val.isEmpty ? 'Parking location is required' : null,
                 ),
                 const SizedBox(height: 12),
@@ -628,7 +689,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
               // 5. FINE FIELDS
               if (_category == 'FINE') ...[
                 DropdownButtonFormField<String>(
-                  value: _fineType,
+                  initialValue: _fineType,
                   decoration: const InputDecoration(labelText: 'Violation Type', border: OutlineInputBorder()),
                   items: const [
                     DropdownMenuItem(value: 'OVERLOADING', child: Text('Overloading')),
@@ -642,13 +703,19 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _authorityController,
-                  decoration: const InputDecoration(labelText: 'Issuing Authority (State Police/RTO) *', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Issuing Authority (State Police/RTO) *',
+                    border: OutlineInputBorder(),
+                  ),
                   validator: (val) => val == null || val.isEmpty ? 'Issuing authority is required' : null,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _challanController,
-                  decoration: const InputDecoration(labelText: 'Challan / Citation Number', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Challan / Citation Number',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
               ],
 

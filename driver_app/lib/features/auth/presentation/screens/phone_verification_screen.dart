@@ -3,20 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'dart:convert';
-import '../../../../core/config/app_config.dart';
 import '../../../../core/config/theme/app_colors.dart';
 import '../../../../core/storage/secure_storage.dart';
+import '../../../../core/utils/logger.dart';
 import '../../../../core/utils/validators.dart';
 import '../../data/auth_repository.dart';
 
 class PhoneVerificationScreen extends ConsumerStatefulWidget {
-
-  const PhoneVerificationScreen({
-    super.key,
-    this.companyName,
-    this.inviteToken,
-  });
+  const PhoneVerificationScreen({super.key, this.companyName, this.inviteToken});
   final String? companyName;
   final String? inviteToken;
 
@@ -35,13 +29,8 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
   int _countdown = 0;
   Timer? _timer;
 
-  @override
-  void initState() {
-    super.initState();
-  }
-
   String _normalizedPhone() {
-    var digits = _phoneController.text.trim().replaceAll(RegExp(r'\D'), '');
+    final digits = _phoneController.text.trim().replaceAll(RegExp(r'\D'), '');
     if (digits.length == 10) {
       return '+91$digits';
     }
@@ -107,16 +96,15 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
         await SecureStorage.setInviteToken(widget.inviteToken!);
       }
 
-      setState(() => _isLoading = false);
-
       if (!mounted) return;
+      setState(() => _isLoading = false);
 
       // Rule: Suspended driver lockout
       if (driverStatus == 'SUSPENDED') {
         _showAccountStatusDialog(
           status: 'SUSPENDED',
-          reason: response['rejection_reason']?.toString() ??
-              'Your account has been suspended by the fleet administrator.',
+          reason:
+              response['rejection_reason']?.toString() ?? 'Your account has been suspended by the fleet administrator.',
         );
         return;
       }
@@ -150,18 +138,15 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
         context.go('/dashboard');
       }
     } catch (e) {
-      setState(() => _isLoading = false);
       if (!mounted) return;
+      setState(() => _isLoading = false);
 
       final errStr = e.toString();
       if (errStr.contains('scan a fleet QR') || errStr.contains('No driver profile found')) {
         _showNoFleetPromptDialog();
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Verification failed: $e'),
-            backgroundColor: Theme.of(context).colorScheme.error,
-          ),
+          SnackBar(content: Text('Verification failed: $e'), backgroundColor: Theme.of(context).colorScheme.error),
         );
       }
     }
@@ -173,11 +158,13 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
+        title: const Row(
           children: [
-            const Icon(Icons.qr_code_scanner_rounded, color: AppColors.primary, size: 28),
-            const SizedBox(width: 10),
-            const Expanded(child: Text('Scan Fleet QR', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+            Icon(Icons.qr_code_scanner_rounded, color: AppColors.primary, size: 28),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text('Scan Fleet QR', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ),
           ],
         ),
         content: const Text(
@@ -213,7 +200,7 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Row(
           children: [
-            Icon(Icons.warning_amber_rounded, color: AppColors.error, size: 28),
+            const Icon(Icons.warning_amber_rounded, color: AppColors.error, size: 28),
             const SizedBox(width: 10),
             Text('Account $status', style: const TextStyle(fontWeight: FontWeight.bold)),
           ],
@@ -253,24 +240,24 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isLoading = true);
-    debugPrint('[SERVER OTP] SEND_STARTED');
-    
-    String formattedMobile = _normalizedPhone();
-    
+    AppLogger.info('Server OTP request started');
+
+    final String formattedMobile = _normalizedPhone();
+
     try {
       final repo = ref.read(authRepositoryProvider);
       final response = await repo.sendOtp(formattedMobile);
-      
+      if (!mounted) return;
+
       _reqId = response['req_id']?.toString();
       final demoOtp = response['demo_otp']?.toString();
-      debugPrint('[SERVER OTP] SENT reqId: $_reqId');
 
       setState(() {
         _isLoading = false;
         _otpSent = true;
       });
       _startCountdown();
-      
+
       if (mounted) {
         final msg = (demoOtp != null && demoOtp.isNotEmpty)
             ? 'OTP sent! (Demo OTP: $demoOtp)'
@@ -278,49 +265,50 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       }
     } catch (e) {
-      debugPrint('[SERVER OTP] SEND_ERROR: $e');
+      AppLogger.error('Server OTP request failed', e);
+      if (!mounted) return;
       setState(() => _isLoading = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e'), backgroundColor: Theme.of(context).colorScheme.error));
-      }
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed: $e'), backgroundColor: Theme.of(context).colorScheme.error));
     }
   }
 
   void _resendOtp() async {
     if (_countdown > 0) return;
-    
+
     if (_reqId == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot resend without Request ID.')));
       return;
     }
 
     setState(() => _isLoading = true);
-    debugPrint('[SERVER OTP] RETRY_STARTED');
-    
+    AppLogger.info('Server OTP resend started');
+
     try {
       final repo = ref.read(authRepositoryProvider);
       await repo.resendOtp(_reqId!);
-      
+      if (!mounted) return;
+
       setState(() => _isLoading = false);
       _startCountdown();
-      
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('OTP resent successfully')));
       }
     } catch (e) {
-      debugPrint('[SERVER OTP] RETRY_ERROR: $e');
+      AppLogger.error('Server OTP resend failed', e);
+      if (!mounted) return;
       setState(() => _isLoading = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to resend: $e'), backgroundColor: Theme.of(context).colorScheme.error));
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to resend: $e'), backgroundColor: Theme.of(context).colorScheme.error),
+      );
     }
   }
 
   void _verifyOtp() async {
     if (_otpController.text.trim().length != 6) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Invalid OTP length.')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Invalid OTP length.')));
       return;
     }
 
@@ -351,20 +339,18 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
                 children: [
                   Text(
                     _otpSent ? 'Enter Verification Code' : 'Verify Mobile Number',
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 8),
                   Text(
                     _otpSent
                         ? 'Enter 6-digit OTP sent to ${_normalizedPhone()}'
                         : (widget.companyName != null && widget.companyName!.isNotEmpty)
-                            ? 'Joining fleet: ${widget.companyName}'
-                            : 'Welcome back to THE VAHAN',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Theme.of(context).colorScheme.outline,
-                        ),
+                        ? 'Joining fleet: ${widget.companyName}'
+                        : 'Welcome back to THE VAHAN',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.outline),
                   ),
                   const SizedBox(height: 32),
                   if (!_otpSent) ...[
@@ -384,9 +370,7 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
                       width: double.infinity,
                       child: ElevatedButton(
                         onPressed: _isLoading ? null : _sendOtp,
-                        child: _isLoading
-                            ? const CircularProgressIndicator()
-                            : const Text('Send OTP'),
+                        child: _isLoading ? const CircularProgressIndicator() : const Text('Send OTP'),
                       ),
                     ),
                   ] else ...[
@@ -396,19 +380,14 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
                       maxLength: 6,
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 24, letterSpacing: 8, fontWeight: FontWeight.bold),
-                      decoration: const InputDecoration(
-                        labelText: '6-Digit OTP',
-                        hintText: '123456',
-                      ),
+                      decoration: const InputDecoration(labelText: '6-Digit OTP', hintText: '123456'),
                     ),
                     const SizedBox(height: 24),
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
                         onPressed: _isLoading ? null : _verifyOtp,
-                        child: _isLoading
-                            ? const CircularProgressIndicator()
-                            : const Text('Verify & Continue'),
+                        child: _isLoading ? const CircularProgressIndicator() : const Text('Verify & Continue'),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -421,12 +400,9 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
                               style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
                             )
                           else
-                            TextButton(
-                              onPressed: _isLoading ? null : _resendOtp,
-                              child: const Text('Resend OTP'),
-                            ),
+                            TextButton(onPressed: _isLoading ? null : _resendOtp, child: const Text('Resend OTP')),
                           TextButton(
-                            onPressed: () => setState(() { 
+                            onPressed: () => setState(() {
                               _otpSent = false;
                               _reqId = null;
                               _otpController.clear();

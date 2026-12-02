@@ -90,25 +90,22 @@ class _SupportTicketsScreenState extends ConsumerState<SupportTicketsScreen> {
                 if (msgCtrl.text.trim().isEmpty) return;
                 setSheet(() => submitting = true);
                 try {
-                  await ref.read(apiClientProvider).post(
-                    ApiEndpoints.assistance,
-                    data: {
-                      'issue_type': issueType,
-                      'message': msgCtrl.text.trim(),
-                    },
-                  );
-                  if (!mounted) return;
+                  await ref
+                      .read(apiClientProvider)
+                      .post(ApiEndpoints.assistance, data: {'issue_type': issueType, 'message': msgCtrl.text.trim()});
+                  if (!mounted || !ctx.mounted) return;
                   Navigator.pop(ctx);
                   await _loadTickets();
+                  if (!mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Support ticket submitted'), backgroundColor: AppColors.success),
                   );
                 } catch (e) {
-                  setSheet(() => submitting = false);
+                  if (ctx.mounted) setSheet(() => submitting = false);
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(extractErrorMessage(e)), backgroundColor: AppColors.error),
-                    );
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text(extractErrorMessage(e)), backgroundColor: AppColors.error));
                   }
                 }
               },
@@ -132,16 +129,20 @@ class _SupportTicketsScreenState extends ConsumerState<SupportTicketsScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) {
           if (loadingMsgs) {
-            ref.read(apiClientProvider).get(ApiEndpoints.assistanceMessages(id)).then((res) {
-              if (ctx.mounted) {
-                setModalState(() {
-                  messages = res.data is List ? res.data as List : [];
-                  loadingMsgs = false;
+            ref
+                .read(apiClientProvider)
+                .get(ApiEndpoints.assistanceMessages(id))
+                .then((res) {
+                  if (ctx.mounted) {
+                    setModalState(() {
+                      messages = res.data is List ? res.data as List : [];
+                      loadingMsgs = false;
+                    });
+                  }
+                })
+                .catchError((_) {
+                  if (ctx.mounted) setModalState(() => loadingMsgs = false);
                 });
-              }
-            }).catchError((_) {
-              if (ctx.mounted) setModalState(() => loadingMsgs = false);
-            });
           }
 
           final status = ticket['status']?.toString() ?? 'OPEN';
@@ -172,27 +173,32 @@ class _SupportTicketsScreenState extends ConsumerState<SupportTicketsScreen> {
                     child: loadingMsgs
                         ? const LoadingState(message: 'Loading replies...')
                         : messages.isEmpty
-                            ? const Center(child: Text('No replies yet. Add a message below.', style: TextStyle(color: AppColors.coolGray)))
-                            : ListView.builder(
-                                itemCount: messages.length,
-                                itemBuilder: (_, idx) {
-                                  final m = messages[idx] as Map;
-                                  final sender = m['sender_role']?.toString() ?? 'USER';
-                                  final isDriver = sender.toUpperCase() == 'DRIVER';
-                                  return Align(
-                                    alignment: isDriver ? Alignment.centerRight : Alignment.centerLeft,
-                                    child: Container(
-                                      margin: const EdgeInsets.only(bottom: 8),
-                                      padding: const EdgeInsets.all(10),
-                                      decoration: BoxDecoration(
-                                        color: isDriver ? AppColors.mutedGreen : AppColors.lightInputFill,
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                      child: Text(m['message']?.toString() ?? ''),
-                                    ),
-                                  );
-                                },
-                              ),
+                        ? const Center(
+                            child: Text(
+                              'No replies yet. Add a message below.',
+                              style: TextStyle(color: AppColors.coolGray),
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: messages.length,
+                            itemBuilder: (_, idx) {
+                              final m = messages[idx] as Map;
+                              final sender = m['sender_role']?.toString() ?? 'USER';
+                              final isDriver = sender.toUpperCase() == 'DRIVER';
+                              return Align(
+                                alignment: isDriver ? Alignment.centerRight : Alignment.centerLeft,
+                                child: Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: isDriver ? AppColors.mutedGreen : AppColors.lightInputFill,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(m['message']?.toString() ?? ''),
+                                ),
+                              );
+                            },
+                          ),
                   ),
                   if (canReopen)
                     Padding(
@@ -224,10 +230,12 @@ class _SupportTicketsScreenState extends ConsumerState<SupportTicketsScreen> {
                                 if (replyCtrl.text.trim().isEmpty) return;
                                 setModalState(() => sending = true);
                                 try {
-                                  await ref.read(apiClientProvider).post(
-                                    ApiEndpoints.assistanceMessages(id),
-                                    data: {'message': replyCtrl.text.trim()},
-                                  );
+                                  await ref
+                                      .read(apiClientProvider)
+                                      .post(
+                                        ApiEndpoints.assistanceMessages(id),
+                                        data: {'message': replyCtrl.text.trim()},
+                                      );
                                   replyCtrl.clear();
                                   setModalState(() {
                                     sending = false;
@@ -264,56 +272,56 @@ class _SupportTicketsScreenState extends ConsumerState<SupportTicketsScreen> {
       body: _loading
           ? const LoadingState(message: 'Loading your support tickets...')
           : _error != null
-              ? ErrorState(message: _error!, onRetry: _loadTickets)
-              : _tickets.isEmpty
-                  ? EmptyState(
-                      icon: Icons.support_agent_rounded,
-                      title: 'No Support Tickets',
-                      subtitle: 'Need dispatch, document, or payment help? Create a support ticket anytime.',
-                      actionLabel: 'Create Ticket',
-                      onAction: _createTicketSheet,
-                    )
-                  : RefreshIndicator(
-                      onRefresh: _loadTickets,
-                      child: ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
-                        itemCount: _tickets.length,
-                        itemBuilder: (_, idx) {
-                          final t = _tickets[idx];
-                          return InformationCard(
-                            margin: const EdgeInsets.only(bottom: 12),
-                            onTap: () => _openThreadSheet(t),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Text(
-                                      t['ticket_id']?.toString() ?? 'Ticket #${t['id']}',
-                                      style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.primaryDark),
-                                    ),
-                                    const Spacer(),
-                                    StatusBadge.fromStatus(t['status']?.toString() ?? 'OPEN', compact: true),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  (t['issue_type']?.toString() ?? 'SUPPORT').replaceAll('_', ' '),
-                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  t['description']?.toString() ?? '',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 13, color: AppColors.slate),
-                                ),
-                              ],
+          ? ErrorState(message: _error!, onRetry: _loadTickets)
+          : _tickets.isEmpty
+          ? EmptyState(
+              icon: Icons.support_agent_rounded,
+              title: 'No Support Tickets',
+              subtitle: 'Need dispatch, document, or payment help? Create a support ticket anytime.',
+              actionLabel: 'Create Ticket',
+              onAction: _createTicketSheet,
+            )
+          : RefreshIndicator(
+              onRefresh: _loadTickets,
+              child: ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+                itemCount: _tickets.length,
+                itemBuilder: (_, idx) {
+                  final t = _tickets[idx];
+                  return InformationCard(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    onTap: () => _openThreadSheet(t),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              t['ticket_id']?.toString() ?? 'Ticket #${t['id']}',
+                              style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.primaryDark),
                             ),
-                          );
-                        },
-                      ),
+                            const Spacer(),
+                            StatusBadge.fromStatus(t['status']?.toString() ?? 'OPEN', compact: true),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          (t['issue_type']?.toString() ?? 'SUPPORT').replaceAll('_', ' '),
+                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          t['description']?.toString() ?? '',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13, color: AppColors.slate),
+                        ),
+                      ],
                     ),
+                  );
+                },
+              ),
+            ),
     );
   }
 }

@@ -2,9 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/network/api_client.dart';
 
 class NotificationRepository {
-  final ApiClient _apiClient;
-
   NotificationRepository(this._apiClient);
+  final ApiClient _apiClient;
 
   Future<List<dynamic>> getNotifications() async {
     final response = await _apiClient.dio.get('/api/v1/notifications');

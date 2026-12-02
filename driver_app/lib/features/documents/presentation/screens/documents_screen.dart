@@ -25,7 +25,7 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
     {'type': 'selfie', 'title': 'Selfie'},
   ];
 
-  Map<String, String> _uploadingStatus = {};
+  final Map<String, String> _uploadingStatus = {};
 
   Future<void> _uploadDoc(String type) async {
     final source = await VahanBottomSheet.show<ImageSource>(
@@ -68,11 +68,9 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
           final expiryStr = selectedExpiry == null
               ? ''
               : '${selectedExpiry!.year.toString().padLeft(4, '0')}-'
-                  '${selectedExpiry!.month.toString().padLeft(2, '0')}-'
-                  '${selectedExpiry!.day.toString().padLeft(2, '0')}';
-          final canSubmit = isNonExpiring
-              ? justifCtrl.text.trim().isNotEmpty
-              : selectedExpiry != null;
+                    '${selectedExpiry!.month.toString().padLeft(2, '0')}-'
+                    '${selectedExpiry!.day.toString().padLeft(2, '0')}';
+          final canSubmit = isNonExpiring ? justifCtrl.text.trim().isNotEmpty : selectedExpiry != null;
 
           return AlertDialog(
             title: const Text('Document Expiry & Details'),
@@ -98,10 +96,7 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                       onChanged: (val) => setDialogState(() => isNonExpiring = val),
                     ),
                   if (!isNonExpiring) ...[
-                    const Text(
-                      'Expiry Date *',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                    ),
+                    const Text('Expiry Date *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                     const SizedBox(height: 6),
                     OutlinedButton.icon(
                       onPressed: () async {
@@ -133,10 +128,7 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
               ),
             ),
             actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Cancel'),
-              ),
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
               ElevatedButton(
                 onPressed: canSubmit ? () => Navigator.pop(ctx, true) : null,
                 child: const Text('Upload Document'),
@@ -151,8 +143,8 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
 
     final expiryIso = (!isNonExpiring && selectedExpiry != null)
         ? '${selectedExpiry!.year.toString().padLeft(4, '0')}-'
-            '${selectedExpiry!.month.toString().padLeft(2, '0')}-'
-            '${selectedExpiry!.day.toString().padLeft(2, '0')}'
+              '${selectedExpiry!.month.toString().padLeft(2, '0')}-'
+              '${selectedExpiry!.day.toString().padLeft(2, '0')}'
         : null;
 
     setState(() {
@@ -174,9 +166,7 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to upload $type: $e')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to upload $type: $e')));
       }
     } finally {
       if (mounted) {
@@ -203,10 +193,7 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
               const SizedBox(height: 16),
               Text('Error loading documents: $err', textAlign: TextAlign.center),
               const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: () => ref.invalidate(documentsProvider),
-                child: const Text('Retry'),
-              ),
+              ElevatedButton(onPressed: () => ref.invalidate(documentsProvider), child: const Text('Retry')),
             ],
           ),
         ),
@@ -229,13 +216,15 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                 final docDef = _requiredDocs[index];
                 final type = docDef['type']!;
                 final title = docDef['title']!;
-                
+
                 final docInfo = docMap[type];
                 final status = docInfo?['verification_status'];
                 final rejectionReason = docInfo?['rejection_reason'];
                 final expiryDate = docInfo?['expiry_date']?.toString();
                 final expiryStatus = docInfo?['expiry_status']?.toString();
-                final fileUrl = (docInfo?['file_url'] ?? docInfo?['signed_url'] ?? docInfo?['storage_path'] ?? docInfo?['url'])?.toString();
+                final fileUrl =
+                    (docInfo?['file_url'] ?? docInfo?['signed_url'] ?? docInfo?['storage_path'] ?? docInfo?['url'])
+                        ?.toString();
 
                 final isUploading = _uploadingStatus[type] == 'UPLOADING';
 
@@ -251,13 +240,12 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                   trailing = const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2));
                 } else if (status == 'APPROVED') {
                   icon = Icons.check_circle;
-                  iconColor = expiryStatus == 'EXPIRED' ? Colors.red : (expiryStatus == 'EXPIRING_SOON' ? Colors.orange : Colors.green);
+                  iconColor = expiryStatus == 'EXPIRED'
+                      ? Colors.red
+                      : (expiryStatus == 'EXPIRING_SOON' ? Colors.orange : Colors.green);
                   subtitle = 'Verified';
                   trailing = expiryStatus == 'EXPIRED' || expiryStatus == 'EXPIRING_SOON'
-                      ? TextButton(
-                          onPressed: () => _uploadDoc(type),
-                          child: const Text('Renew'),
-                        )
+                      ? TextButton(onPressed: () => _uploadDoc(type), child: const Text('Renew'))
                       : const Icon(Icons.check, color: Colors.green);
                 } else if (status == 'PENDING') {
                   icon = Icons.access_time_filled;
@@ -277,10 +265,7 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                   icon = Icons.file_upload;
                   iconColor = Colors.grey;
                   subtitle = 'Not Uploaded';
-                  trailing = ElevatedButton(
-                    onPressed: () => _uploadDoc(type),
-                    child: const Text('Upload'),
-                  );
+                  trailing = ElevatedButton(onPressed: () => _uploadDoc(type), child: const Text('Upload'));
                 }
 
                 Color? chipColor;

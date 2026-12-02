@@ -72,8 +72,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 
       if (isLoggedIn && isAuthRoute) {
         // Allow scanning QR and fleet mismatch resolution even when already authenticated
-        if (state.matchedLocation == '/auth/qr-scan' ||
-            state.matchedLocation == '/auth/fleet-mismatch') {
+        if (state.matchedLocation == '/auth/qr-scan' || state.matchedLocation == '/auth/fleet-mismatch') {
           return null;
         }
 
@@ -89,8 +88,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             }
             return '/auth/profile';
           case 'PENDING_APPROVAL':
-            if (state.matchedLocation == '/auth/pending-approval' ||
-                state.matchedLocation == '/auth/welcome') {
+            if (state.matchedLocation == '/auth/pending-approval' || state.matchedLocation == '/auth/welcome') {
               return null;
             }
             return '/auth/pending-approval';
@@ -105,20 +103,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     },
     routes: [
       // --- Splash ---
-      GoRoute(
-        path: '/splash',
-        builder: (context, state) => const _SplashScreen(),
-      ),
+      GoRoute(path: '/splash', builder: (context, state) => const _SplashScreen()),
 
       // --- Auth Flow ---
-      GoRoute(
-        path: '/auth/login',
-        builder: (context, state) => const DriverLoginScreen(),
-      ),
-      GoRoute(
-        path: '/auth/qr-scan',
-        builder: (context, state) => const QrScanScreen(),
-      ),
+      GoRoute(path: '/auth/login', builder: (context, state) => const DriverLoginScreen()),
+      GoRoute(path: '/auth/qr-scan', builder: (context, state) => const QrScanScreen()),
       GoRoute(
         path: '/auth/fleet-mismatch',
         builder: (context, state) {
@@ -141,53 +130,23 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           );
         },
       ),
-      GoRoute(
-        path: '/auth/profile',
-        builder: (context, state) => const ProfileCreationScreen(),
-      ),
-      GoRoute(
-        path: '/auth/documents',
-        builder: (context, state) => const DocumentUploadScreen(),
-      ),
-      GoRoute(
-        path: '/auth/selfie-verify',
-        builder: (context, state) => const SelfieVerificationScreen(),
-      ),
-      GoRoute(
-        path: '/auth/welcome',
-        builder: (context, state) => const WelcomeFleetScreen(),
-      ),
-      GoRoute(
-        path: '/auth/pending-approval',
-        builder: (context, state) => const PendingApprovalScreen(),
-      ),
+      GoRoute(path: '/auth/profile', builder: (context, state) => const ProfileCreationScreen()),
+      GoRoute(path: '/auth/documents', builder: (context, state) => const DocumentUploadScreen()),
+      GoRoute(path: '/auth/selfie-verify', builder: (context, state) => const SelfieVerificationScreen()),
+      GoRoute(path: '/auth/welcome', builder: (context, state) => const WelcomeFleetScreen()),
+      GoRoute(path: '/auth/pending-approval', builder: (context, state) => const PendingApprovalScreen()),
 
       // --- Permissions ---
-      GoRoute(
-        path: '/permissions',
-        builder: (context, state) => const PermissionScreen(),
-      ),
+      GoRoute(path: '/permissions', builder: (context, state) => const PermissionScreen()),
 
       // --- Main App (with bottom nav shell) ---
       ShellRoute(
         builder: (context, state, child) => _MainShell(child: child),
         routes: [
-          GoRoute(
-            path: '/dashboard',
-            builder: (context, state) => const DashboardScreen(),
-          ),
-          GoRoute(
-            path: '/trips',
-            builder: (context, state) => const TripListScreen(),
-          ),
-          GoRoute(
-            path: '/expenses',
-            builder: (context, state) => const ExpenseListScreen(),
-          ),
-          GoRoute(
-            path: '/wallet',
-            builder: (context, state) => const WalletScreen(),
-          ),
+          GoRoute(path: '/dashboard', builder: (context, state) => const DashboardScreen()),
+          GoRoute(path: '/trips', builder: (context, state) => const TripListScreen()),
+          GoRoute(path: '/expenses', builder: (context, state) => const ExpenseListScreen()),
+          GoRoute(path: '/wallet', builder: (context, state) => const WalletScreen()),
         ],
       ),
 
@@ -217,9 +176,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/inspection',
         builder: (context, state) {
           final extra = state.extra as Map<String, dynamic>?;
-          return InspectionScreen(
-            type: extra?['type'] ?? 'PRE_TRIP',
-          );
+          return InspectionScreen(type: extra?['type'] ?? 'PRE_TRIP');
         },
       ),
       GoRoute(
@@ -229,41 +186,19 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return PodScreen(tripId: tripId);
         },
       ),
-      GoRoute(
-        path: '/vehicle',
-        builder: (context, state) => const VehicleDetailScreen(),
-      ),
-      GoRoute(
-        path: '/emergency',
-        builder: (context, state) => const EmergencyScreen(),
-      ),
-      GoRoute(
-        path: '/documents',
-        builder: (context, state) => const DocumentsScreen(),
-      ),
-      GoRoute(
-        path: '/notifications',
-        builder: (context, state) => const NotificationScreen(),
-      ),
-      GoRoute(
-        path: '/profile',
-        builder: (context, state) => const ProfileScreen(),
-      ),
-      GoRoute(
-        path: '/settings',
-        builder: (context, state) => const SettingsScreen(),
-      ),
-      GoRoute(
-        path: '/support',
-        builder: (context, state) => const SupportTicketsScreen(),
-      ),
+      GoRoute(path: '/vehicle', builder: (context, state) => const VehicleDetailScreen()),
+      GoRoute(path: '/emergency', builder: (context, state) => const EmergencyScreen()),
+      GoRoute(path: '/documents', builder: (context, state) => const DocumentsScreen()),
+      GoRoute(path: '/notifications', builder: (context, state) => const NotificationScreen()),
+      GoRoute(path: '/profile', builder: (context, state) => const ProfileScreen()),
+      GoRoute(path: '/settings', builder: (context, state) => const SettingsScreen()),
+      GoRoute(path: '/support', builder: (context, state) => const SupportTicketsScreen()),
     ],
   );
 });
 
 /// Main shell with bottom navigation
 class _MainShell extends StatelessWidget {
-
   const _MainShell({required this.child});
   final Widget child;
 
@@ -326,7 +261,7 @@ class _SplashScreenState extends ConsumerState<_SplashScreen> {
 
     final isLoggedIn = await SecureStorage.isLoggedIn();
     if (!isLoggedIn) {
-      context.go('/auth/login');
+      if (mounted) context.go('/auth/login');
       return;
     }
 
@@ -350,12 +285,14 @@ class _SplashScreenState extends ConsumerState<_SplashScreen> {
     }
 
     final dStatus = await SecureStorage.getDriverStatus();
+    if (!mounted) return;
     if (dStatus == 'SUSPENDED') {
       context.go('/auth/pending-approval');
       return;
     }
 
     final status = await SecureStorage.getVerificationStatus();
+    if (!mounted) return;
     switch (status) {
       case 'PENDING_DOCUMENTS':
         context.go('/auth/profile');
@@ -376,18 +313,9 @@ class _SplashScreenState extends ConsumerState<_SplashScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(
-              Icons.local_shipping,
-              size: 80,
-              color: Theme.of(context).colorScheme.primary,
-            ),
+            Icon(Icons.local_shipping, size: 80, color: Theme.of(context).colorScheme.primary),
             const SizedBox(height: 24),
-            Text(
-              'the vahan',
-              style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
-            ),
+            Text('the vahan', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
             Text(
               'Driver',

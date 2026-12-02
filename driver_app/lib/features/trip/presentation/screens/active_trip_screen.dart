@@ -64,21 +64,17 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
         });
       }
 
-      _positionSubscription = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 15,
-        ),
-      ).listen((Position position) {
-        if (!mounted) return;
-        setState(() {
-          _currentPosition = position;
-          _recomputeLiveEtaAndMarkers();
-        });
-        _mapController?.animateCamera(
-          CameraUpdate.newLatLng(LatLng(position.latitude, position.longitude)),
-        );
-      });
+      _positionSubscription =
+          Geolocator.getPositionStream(
+            locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 15),
+          ).listen((Position position) {
+            if (!mounted) return;
+            setState(() {
+              _currentPosition = position;
+              _recomputeLiveEtaAndMarkers();
+            });
+            _mapController?.animateCamera(CameraUpdate.newLatLng(LatLng(position.latitude, position.longitude)));
+          });
     } catch (e) {
       debugPrint('Position stream setup skipped: $e');
     }
@@ -88,11 +84,9 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
     const r = 6371.0;
     final dLat = (lat2 - lat1) * math.pi / 180.0;
     final dLon = (lon2 - lon1) * math.pi / 180.0;
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(lat1 * math.pi / 180.0) *
-            math.cos(lat2 * math.pi / 180.0) *
-            math.sin(dLon / 2) *
-            math.sin(dLon / 2);
+    final a =
+        math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(lat1 * math.pi / 180.0) * math.cos(lat2 * math.pi / 180.0) * math.sin(dLon / 2) * math.sin(dLon / 2);
     final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
     return r * c;
   }
@@ -159,10 +153,7 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
         Polyline(
           polylineId: const PolylineId('route_direct'),
           points: [
-            if (_currentPosition != null)
-              LatLng(_currentPosition!.latitude, _currentPosition!.longitude)
-            else
-              _origin!,
+            if (_currentPosition != null) LatLng(_currentPosition!.latitude, _currentPosition!.longitude) else _origin!,
             ..._stops,
             _destination!,
           ],
@@ -251,9 +242,9 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
     if (await canLaunchUrl(googleMapsUrl)) {
       await launchUrl(googleMapsUrl, mode: LaunchMode.externalApplication);
     } else if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not launch external Google Maps navigation')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Could not launch external Google Maps navigation')));
     }
   }
 
@@ -297,9 +288,7 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
                   initialValue: selectedReason,
                   isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Reason Category'),
-                  items: reasons
-                      .map((r) => DropdownMenuItem(value: r['value'], child: Text(r['label']!)))
-                      .toList(),
+                  items: reasons.map((r) => DropdownMenuItem(value: r['value'], child: Text(r['label']!))).toList(),
                   onChanged: (val) {
                     if (val != null) setDialogState(() => selectedReason = val);
                   },
@@ -317,23 +306,22 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
             ),
           ),
           actions: [
-            TextButton(
-              onPressed: isSubmitting ? null : () => Navigator.pop(dialogCtx),
-              child: const Text('Cancel'),
-            ),
+            TextButton(onPressed: isSubmitting ? null : () => Navigator.pop(dialogCtx), child: const Text('Cancel')),
             ElevatedButton(
               onPressed: isSubmitting
                   ? null
                   : () async {
                       setDialogState(() => isSubmitting = true);
                       try {
-                        await ref.read(tripRepositoryProvider).reportDeviationExplanation(
-                          widget.tripId,
-                          reason: selectedReason,
-                          notes: notesController.text.trim(),
-                          currentLat: _currentPosition?.latitude,
-                          currentLng: _currentPosition?.longitude,
-                        );
+                        await ref
+                            .read(tripRepositoryProvider)
+                            .reportDeviationExplanation(
+                              widget.tripId,
+                              reason: selectedReason,
+                              notes: notesController.text.trim(),
+                              currentLat: _currentPosition?.latitude,
+                              currentLng: _currentPosition?.longitude,
+                            );
                         if (dialogCtx.mounted) Navigator.pop(dialogCtx);
                         if (mounted) {
                           _loadedRouteVersion = null;
@@ -346,16 +334,22 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
                           );
                         }
                       } catch (err) {
-                        setDialogState(() => isSubmitting = false);
+                        if (ctx.mounted) {
+                          setDialogState(() => isSubmitting = false);
+                        }
                         if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(backgroundColor: AppColors.error, content: Text('Failed: $err')),
-                          );
+                          ScaffoldMessenger.of(
+                            context,
+                          ).showSnackBar(SnackBar(backgroundColor: AppColors.error, content: Text('Failed: $err')));
                         }
                       }
                     },
               child: isSubmitting
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
                   : const Text('Submit'),
             ),
           ],
@@ -430,10 +424,10 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
                 child: Column(
                   children: [
                     if (_isOffline)
-                      InformationCard(
-                        margin: const EdgeInsets.only(bottom: 8),
+                      const InformationCard(
+                        margin: EdgeInsets.only(bottom: 8),
                         borderColor: AppColors.warning,
-                        child: const Row(
+                        child: Row(
                           children: [
                             Icon(Icons.cloud_off, color: AppColors.warning, size: 18),
                             SizedBox(width: 8),
@@ -447,10 +441,10 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
                         ),
                       ),
                     if (_destination == null)
-                      InformationCard(
-                        margin: const EdgeInsets.only(bottom: 8),
+                      const InformationCard(
+                        margin: EdgeInsets.only(bottom: 8),
                         borderColor: AppColors.error,
-                        child: const Row(
+                        child: Row(
                           children: [
                             Icon(Icons.warning_rounded, color: AppColors.error, size: 18),
                             SizedBox(width: 8),
@@ -507,7 +501,14 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
                               const Text('Live ETA', style: TextStyle(fontSize: 11.5, color: AppColors.coolGray)),
-                              Text(_eta, style: const TextStyle(color: AppColors.primaryDark, fontWeight: FontWeight.w800, fontSize: 16)),
+                              Text(
+                                _eta,
+                                style: const TextStyle(
+                                  color: AppColors.primaryDark,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 16,
+                                ),
+                              ),
                             ],
                           ),
                         ],

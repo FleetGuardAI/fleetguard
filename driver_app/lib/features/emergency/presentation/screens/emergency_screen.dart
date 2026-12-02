@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/config/theme/app_colors.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/network/api_endpoints.dart';
+import '../../../../core/services/location_service.dart';
 
 class EmergencyScreen extends ConsumerStatefulWidget {
   const EmergencyScreen({super.key});
@@ -21,10 +22,14 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
     setState(() => _loading = true);
 
     try {
-      final response = await ref.read(apiClientProvider).post(
+      final apiClient = ref.read(apiClientProvider);
+      final position = await LocationService.getCurrentPosition();
+      final response = await apiClient.post(
         ApiEndpoints.sos,
         data: {
           'message': 'EMERGENCY SOS: Driver triggered panic alert from mobile app',
+          if (position != null) 'latitude': position.latitude,
+          if (position != null) 'longitude': position.longitude,
         },
       );
 
@@ -47,12 +52,9 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _loading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to transmit SOS: $e'),
-            backgroundColor: Colors.red.shade900,
-          ),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Failed to transmit SOS: $e'), backgroundColor: Colors.red.shade900));
       }
     }
   }
@@ -91,51 +93,54 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
             ),
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
               onPressed: submitting
                   ? null
                   : () async {
-                      if (titleController.text.trim().isEmpty || descController.text.trim().isEmpty) return;
+                      if (titleController.text.trim().isEmpty || descController.text.trim().isEmpty) {
+                        return;
+                      }
                       setDialogState(() => submitting = true);
                       try {
-                        final res = await ref.read(apiClientProvider).post(
-                          ApiEndpoints.assistance,
-                          data: {
-                            'title': titleController.text.trim(),
-                            'description': descController.text.trim(),
-                            'category': 'TECHNICAL',
-                            'priority': 'HIGH',
-                          },
+                        final res = await ref
+                            .read(apiClientProvider)
+                            .post(
+                              ApiEndpoints.assistance,
+                              data: {
+                                'title': titleController.text.trim(),
+                                'description': descController.text.trim(),
+                                'category': 'TECHNICAL',
+                                'priority': 'HIGH',
+                              },
+                            );
+                        if (!mounted || !ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        final ticketId = res.data['ticket_id'] ?? 'Assistance';
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Assistance Ticket Created ($ticketId). Support will respond shortly.'),
+                            backgroundColor: Colors.green.shade700,
+                          ),
                         );
-                        if (mounted) {
-                          Navigator.pop(ctx);
-                          final ticketId = res.data['ticket_id'] ?? 'Assistance';
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Assistance Ticket Created ($ticketId). Support will respond shortly.'),
-                              backgroundColor: Colors.green.shade700,
-                            ),
-                          );
-                        }
                       } catch (err) {
-                        setDialogState(() => submitting = false);
+                        if (ctx.mounted) {
+                          setDialogState(() => submitting = false);
+                        }
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Failed to submit: $err'),
-                              backgroundColor: Colors.red,
-                            ),
+                            SnackBar(content: Text('Failed to submit: $err'), backgroundColor: Colors.red),
                           );
                         }
                       }
                     },
               child: submitting
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
                   : const Text('Submit Request', style: TextStyle(color: Colors.white)),
             ),
           ],
@@ -146,32 +151,23 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
 
   Future<void> _resolveSos() async {
     try {
-      await ref.read(apiClientProvider).post(
-        ApiEndpoints.sosResolveActive,
-        data: {
-          if (_activeTicketId != null) 'ticket_id': _activeTicketId,
-        },
-      );
+      await ref
+          .read(apiClientProvider)
+          .post(ApiEndpoints.sosResolveActive, data: {if (_activeTicketId != null) 'ticket_id': _activeTicketId});
       if (mounted) {
         setState(() {
           _sosTriggered = false;
           _activeTicketId = null;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Emergency SOS marked as resolved.'),
-            backgroundColor: Colors.green,
-          ),
+          const SnackBar(content: Text('Emergency SOS marked as resolved.'), backgroundColor: Colors.green),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to resolve SOS: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Failed to resolve SOS: $e'), backgroundColor: Colors.red));
       }
     }
   }
@@ -208,10 +204,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
                   initialValue: severity,
-                  decoration: const InputDecoration(
-                    labelText: 'Severity',
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration: const InputDecoration(labelText: 'Severity', border: OutlineInputBorder()),
                   items: const [
                     DropdownMenuItem(value: 'LOW', child: Text('Low (Drivable)')),
                     DropdownMenuItem(value: 'MEDIUM', child: Text('Medium (Needs Attention)')),
@@ -236,10 +229,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
             ),
           ),
           actions: [
-            TextButton(
-              onPressed: submitting ? null : () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
+            TextButton(onPressed: submitting ? null : () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: Colors.orange.shade800),
               onPressed: submitting
@@ -248,33 +238,33 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                       if (issueController.text.trim().isEmpty) return;
                       setDialogState(() => submitting = true);
                       try {
-                        await ref.read(apiClientProvider).post(
-                          ApiEndpoints.breakdowns,
-                          data: {
-                            'title': issueController.text.trim(),
-                            'description': notesController.text.trim().isEmpty
-                                ? issueController.text.trim()
-                                : notesController.text.trim(),
-                            'severity': severity,
-                          },
+                        await ref
+                            .read(apiClientProvider)
+                            .post(
+                              ApiEndpoints.breakdowns,
+                              data: {
+                                'title': issueController.text.trim(),
+                                'description': notesController.text.trim().isEmpty
+                                    ? issueController.text.trim()
+                                    : notesController.text.trim(),
+                                'severity': severity,
+                              },
+                            );
+                        if (!mounted || !ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: const Text('Breakdown ticket reported to fleet maintenance.'),
+                            backgroundColor: Colors.green.shade700,
+                          ),
                         );
-                        if (mounted) {
-                          Navigator.pop(ctx);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: const Text('Breakdown ticket reported to fleet maintenance.'),
-                              backgroundColor: Colors.green.shade700,
-                            ),
-                          );
-                        }
                       } catch (err) {
-                        setDialogState(() => submitting = false);
+                        if (ctx.mounted) {
+                          setDialogState(() => submitting = false);
+                        }
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Failed to report breakdown: $err'),
-                              backgroundColor: Colors.red,
-                            ),
+                            SnackBar(content: Text('Failed to report breakdown: $err'), backgroundColor: Colors.red),
                           );
                         }
                       }
@@ -314,9 +304,9 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
             Text(
               _sosTriggered ? 'EMERGENCY ALERT ACTIVE' : 'Emergency SOS Button',
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: _sosTriggered ? Colors.red : null,
-                  ),
+                fontWeight: FontWeight.bold,
+                color: _sosTriggered ? Colors.red : null,
+              ),
             ),
             if (_activeTicketId != null) ...[
               const SizedBox(height: 4),
@@ -341,7 +331,9 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                     ? null
                     : () {
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Press and HOLD SOS button for 1 second to dispatch emergency alert')),
+                          const SnackBar(
+                            content: Text('Press and HOLD SOS button for 1 second to dispatch emergency alert'),
+                          ),
                         );
                       },
                 child: Container(
@@ -350,13 +342,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     gradient: AppColors.dangerGradient,
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.red.withValues(alpha: 0.4),
-                        blurRadius: 30,
-                        spreadRadius: 10,
-                      ),
-                    ],
+                    boxShadow: [BoxShadow(color: Colors.red.withValues(alpha: 0.4), blurRadius: 30, spreadRadius: 10)],
                   ),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,

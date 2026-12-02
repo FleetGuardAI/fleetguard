@@ -100,9 +100,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                   ),
                 );
               },
-              loading: () => const Center(
-                child: CircularProgressIndicator(color: Color(0xFF25845B)),
-              ),
+              loading: () => const Center(child: CircularProgressIndicator(color: Color(0xFF25845B))),
               error: (err, stack) => Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24.0),
@@ -111,9 +109,9 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                     children: [
                       const Icon(Icons.error_outline, size: 48, color: Colors.redAccent),
                       const SizedBox(height: 12),
-                      Text(
+                      const Text(
                         'Failed to load expenses',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                       ),
                       const SizedBox(height: 6),
                       Text(
@@ -130,7 +128,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                           backgroundColor: const Color(0xFF25845B),
                           foregroundColor: Colors.white,
                         ),
-                      )
+                      ),
                     ],
                   ),
                 ),
@@ -169,7 +167,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                     _selectedStatusFilter = f['key']!;
                   });
                 },
-                selectedColor: const Color(0xFF25845B).withOpacity(0.15),
+                selectedColor: const Color(0xFF25845B).withValues(alpha: 0.15),
                 checkmarkColor: const Color(0xFF25845B),
                 labelStyle: TextStyle(
                   color: isSelected ? const Color(0xFF25845B) : const Color(0xFF64748B),
@@ -179,10 +177,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                 backgroundColor: const Color(0xFFF1F5F9),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(20),
-                  side: BorderSide(
-                    color: isSelected ? const Color(0xFF25845B) : Colors.transparent,
-                    width: 1,
-                  ),
+                  side: BorderSide(color: isSelected ? const Color(0xFF25845B) : Colors.transparent, width: 1),
                 ),
               ),
             );
@@ -226,9 +221,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
     final formattedDate = DateFormat('dd MMM yyyy • hh:mm a').format(date);
 
     final amount = double.tryParse(exp['amount']?.toString() ?? '0') ?? 0.0;
-    final approvedAmount = exp['approved_amount'] != null
-        ? double.tryParse(exp['approved_amount'].toString())
-        : null;
+    final approvedAmount = exp['approved_amount'] != null ? double.tryParse(exp['approved_amount'].toString()) : null;
 
     final categoryConfig = _getCategoryConfig(category);
     final statusConfig = _getStatusConfig(status, isOffline: isOffline);
@@ -238,7 +231,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: const Color(0xFFE2E8F0), width: 1),
+        side: const BorderSide(color: Color(0xFFE2E8F0), width: 1),
       ),
       color: Colors.white,
       child: InkWell(
@@ -257,7 +250,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                     width: 44,
                     height: 44,
                     decoration: BoxDecoration(
-                      color: categoryConfig.color.withOpacity(0.12),
+                      color: categoryConfig.color.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Icon(categoryConfig.icon, color: categoryConfig.color, size: 22),
@@ -271,22 +264,12 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                           exp['title'] != null && exp['title'].toString().isNotEmpty
                               ? exp['title'].toString()
                               : '${categoryConfig.name} Claim',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15,
-                            color: Color(0xFF0F172A),
-                          ),
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF0F172A)),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 3),
-                        Text(
-                          formattedDate,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.grey.shade600,
-                          ),
-                        ),
+                        Text(formattedDate, style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
                       ],
                     ),
                   ),
@@ -317,10 +300,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                     Container(
                       margin: const EdgeInsets.only(right: 8),
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
+                      decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(6)),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -328,11 +308,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                           const SizedBox(width: 4),
                           Text(
                             exp['vehicle_plate'] ?? 'ID: ${exp['vehicle_id']}',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF334155),
-                            ),
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
                           ),
                         ],
                       ),
@@ -343,15 +319,15 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                       margin: const EdgeInsets.only(right: 8),
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: Colors.blue.withOpacity(0.08),
+                        color: Colors.blue.withValues(alpha: 0.08),
                         borderRadius: BorderRadius.circular(6),
                       ),
-                      child: Row(
+                      child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.receipt_outlined, size: 13, color: Colors.blue),
-                          const SizedBox(width: 4),
-                          const Text(
+                          Icon(Icons.receipt_outlined, size: 13, color: Colors.blue),
+                          SizedBox(width: 4),
+                          Text(
                             'Receipt',
                             style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.blue),
                           ),
@@ -363,13 +339,10 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                       margin: const EdgeInsets.only(right: 8),
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: Colors.grey.withOpacity(0.1),
+                        color: Colors.grey.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(6),
                       ),
-                      child: const Text(
-                        'No Receipt',
-                        style: TextStyle(fontSize: 11, color: Colors.grey),
-                      ),
+                      child: const Text('No Receipt', style: TextStyle(fontSize: 11, color: Colors.grey)),
                     ),
 
                   const Spacer(),
@@ -380,20 +353,12 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                     children: [
                       Text(
                         '₹${amount.toStringAsFixed(2)}',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF0F172A),
-                        ),
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
                       ),
                       if (approvedAmount != null && approvedAmount != amount && status == 'APPROVED')
                         Text(
                           'Approved: ₹${approvedAmount.toStringAsFixed(2)}',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF16A34A),
-                          ),
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF16A34A)),
                         ),
                     ],
                   ),
@@ -401,7 +366,9 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
               ),
 
               // CRITICAL REJECTION / REMARKS BANNER
-              if (rejectionReason != null && rejectionReason.toString().isNotEmpty && (status == 'REJECTED' || status == 'CORRECTION_REQUESTED' || status == 'UNDER_REVIEW')) ...[
+              if (rejectionReason != null &&
+                  rejectionReason.toString().isNotEmpty &&
+                  (status == 'REJECTED' || status == 'CORRECTION_REQUESTED' || status == 'UNDER_REVIEW')) ...[
                 const SizedBox(height: 12),
                 Container(
                   width: double.infinity,
@@ -484,11 +451,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
           const SizedBox(width: 4),
           Text(
             config.label,
-            style: TextStyle(
-              color: config.textColor,
-              fontWeight: FontWeight.bold,
-              fontSize: 11,
-            ),
+            style: TextStyle(color: config.textColor, fontWeight: FontWeight.bold, fontSize: 11),
           ),
         ],
       ),
@@ -509,9 +472,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (context) {
         return DraggableScrollableSheet(
           initialChildSize: 0.65,
@@ -530,19 +491,13 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                       width: 40,
                       height: 4,
                       margin: const EdgeInsets.only(bottom: 16),
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade300,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+                      decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2)),
                     ),
                   ),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Claim Details',
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                      ),
+                      const Text('Claim Details', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                       _buildStatusBadge(statConfig),
                     ],
                   ),
@@ -635,11 +590,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                   const Text('Receipt Image', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                   const SizedBox(height: 8),
                   if (receiptUrl != null && receiptUrl.toString().isNotEmpty)
-                    ImagePreview(
-                      source: receiptUrl.toString(),
-                      height: 220,
-                      width: double.infinity,
-                    )
+                    ImagePreview(source: receiptUrl.toString(), height: 220, width: double.infinity)
                   else
                     Container(
                       height: 80,
@@ -765,17 +716,17 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
 }
 
 class _CategoryConfig {
+  _CategoryConfig(this.name, this.icon, this.color);
   final String name;
   final IconData icon;
   final Color color;
-  _CategoryConfig(this.name, this.icon, this.color);
 }
 
 class _StatusConfig {
+  _StatusConfig(this.label, this.icon, this.textColor, this.backgroundColor, this.borderColor);
   final String label;
   final IconData icon;
   final Color textColor;
   final Color backgroundColor;
   final Color borderColor;
-  _StatusConfig(this.label, this.icon, this.textColor, this.backgroundColor, this.borderColor);
 }

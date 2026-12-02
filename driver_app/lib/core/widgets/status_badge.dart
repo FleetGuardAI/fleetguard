@@ -2,19 +2,6 @@ import 'package:flutter/material.dart';
 import '../config/theme/app_colors.dart';
 
 class StatusBadge extends StatelessWidget {
-  const StatusBadge({
-    super.key,
-    required this.label,
-    required this.color,
-    this.icon,
-    this.compact = false,
-  });
-
-  final String label;
-  final Color color;
-  final IconData? icon;
-  final bool compact;
-
   factory StatusBadge.fromStatus(String rawStatus, {bool compact = false}) {
     final upper = rawStatus.trim().toUpperCase();
     final pretty = upper.replaceAll('_', ' ');
@@ -50,9 +37,7 @@ class StatusBadge extends StatelessWidget {
       'IN_PROGRESS',
     ].contains(upper)) {
       color = upper == 'IN_PROGRESS' ? AppColors.info : AppColors.warning;
-      icon = upper == 'IN_PROGRESS'
-          ? Icons.play_circle_outline_rounded
-          : Icons.schedule_rounded;
+      icon = upper == 'IN_PROGRESS' ? Icons.play_circle_outline_rounded : Icons.schedule_rounded;
     } else if ([
       'REJECTED',
       'SUSPENDED',
@@ -63,9 +48,7 @@ class StatusBadge extends StatelessWidget {
       'INACTIVE',
       'CRITICAL',
     ].contains(upper)) {
-      color = upper == 'OFF_DUTY' || upper == 'INACTIVE'
-          ? AppColors.coolGray
-          : AppColors.error;
+      color = upper == 'OFF_DUTY' || upper == 'INACTIVE' ? AppColors.coolGray : AppColors.error;
       icon = upper == 'OFF_DUTY' || upper == 'INACTIVE'
           ? Icons.pause_circle_outline_rounded
           : Icons.error_outline_rounded;
@@ -74,21 +57,19 @@ class StatusBadge extends StatelessWidget {
       icon = Icons.assignment_turned_in_outlined;
     }
 
-    return StatusBadge(
-      label: pretty,
-      color: color,
-      icon: icon,
-      compact: compact,
-    );
+    return StatusBadge(label: pretty, color: color, icon: icon, compact: compact);
   }
+  const StatusBadge({super.key, required this.label, required this.color, this.icon, this.compact = false});
+
+  final String label;
+  final Color color;
+  final IconData? icon;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 8 : 10,
-        vertical: compact ? 3 : 5,
-      ),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: compact ? 3 : 5),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(20),
@@ -97,10 +78,7 @@ class StatusBadge extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (icon != null) ...[
-            Icon(icon, size: compact ? 12 : 14, color: color),
-            const SizedBox(width: 4),
-          ],
+          if (icon != null) ...[Icon(icon, size: compact ? 12 : 14, color: color), const SizedBox(width: 4)],
           Text(
             label,
             style: TextStyle(

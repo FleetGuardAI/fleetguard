@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fleetguard_driver/core/utils/polyline_decoder.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 void main() {
   group('Intelligent Routing and Polyline Decoder Tests', () {

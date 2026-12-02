@@ -51,15 +51,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       await sync.syncPendingRecords();
       await _loadState();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Offline records synced'), backgroundColor: AppColors.success),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Offline records synced'), backgroundColor: AppColors.success));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Sync failed: $e'), backgroundColor: AppColors.error),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Sync failed: $e'), backgroundColor: AppColors.error));
       }
     } finally {
       if (mounted) setState(() => _syncing = false);
@@ -105,17 +105,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ],
             ),
           ),
-          InformationCard(
+          const InformationCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Application & Server', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                const SizedBox(height: 10),
-                const Text('App Name: ${AppConfig.appName}', style: TextStyle(fontSize: 13, color: AppColors.slate)),
-                const SizedBox(height: 4),
-                const Text('Version: ${AppConfig.appVersion}', style: TextStyle(fontSize: 13, color: AppColors.slate)),
-                const SizedBox(height: 4),
-                const Text('Backend: ${AppConfig.apiBaseUrl}', style: TextStyle(fontSize: 12.5, color: AppColors.coolGray)),
+                Text('Application & Server', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                SizedBox(height: 10),
+                Text('App Name: ${AppConfig.appName}', style: TextStyle(fontSize: 13, color: AppColors.slate)),
+                SizedBox(height: 4),
+                Text('Version: ${AppConfig.appVersion}', style: TextStyle(fontSize: 13, color: AppColors.slate)),
+                SizedBox(height: 4),
+                Text('Backend: ${AppConfig.apiBaseUrl}', style: TextStyle(fontSize: 12.5, color: AppColors.coolGray)),
               ],
             ),
           ),

@@ -28,21 +28,14 @@ class EmptyState extends StatelessWidget {
           children: [
             Container(
               padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: AppColors.mutedGreen,
-                shape: BoxShape.circle,
-              ),
+              decoration: const BoxDecoration(color: AppColors.mutedGreen, shape: BoxShape.circle),
               child: Icon(icon, size: 42, color: AppColors.primaryDark),
             ),
             const SizedBox(height: 16),
             Text(
               title,
               textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-                color: AppColors.ink,
-              ),
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AppColors.ink),
             ),
             if (subtitle != null && subtitle!.isNotEmpty) ...[
               const SizedBox(height: 8),

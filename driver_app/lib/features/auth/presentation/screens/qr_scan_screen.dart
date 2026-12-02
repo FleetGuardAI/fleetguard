@@ -66,14 +66,13 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
         await SecureStorage.setCompanyId(companyId);
       }
 
+      if (!mounted) return;
+
       if (action == 'LOGIN') {
         // Case A: Driver is already registered, approved, and belongs to this fleet
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Welcome back to $companyName!'),
-            backgroundColor: AppColors.success,
-          ),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Welcome back to $companyName!'), backgroundColor: AppColors.success));
         context.go('/dashboard');
       } else if (action == 'CONFIRM_SWITCH') {
         // Case B: Driver belongs to Fleet A but scanned Fleet B
@@ -100,23 +99,14 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
         context.go('/auth/pending-approval');
       } else {
         // VERIFY_PHONE: Driver identity verification needed before account access
-        context.go(
-          '/auth/phone-verify',
-          extra: {
-            'company_name': companyName,
-            'invite_token': inviteToken,
-          },
-        );
+        context.go('/auth/phone-verify', extra: {'company_name': companyName, 'invite_token': inviteToken});
       }
     } catch (e) {
       if (!mounted) return;
       setState(() => _isProcessing = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error validating QR code: $e'),
-          backgroundColor: AppColors.error,
-        ),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Error validating QR code: $e'), backgroundColor: AppColors.error));
     }
   }
 
@@ -129,16 +119,10 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Scan Fleet QR'),
-        centerTitle: true,
-      ),
+      appBar: AppBar(title: const Text('Scan Fleet QR'), centerTitle: true),
       body: Stack(
         children: [
-          MobileScanner(
-            controller: _controller,
-            onDetect: _onDetect,
-          ),
+          MobileScanner(controller: _controller, onDetect: _onDetect),
           // Scanner Overlay Frame
           Center(
             child: Container(
@@ -160,28 +144,24 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                   decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.92),
+                    color: Colors.white.withValues(alpha: 0.92),
                     borderRadius: BorderRadius.circular(16),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.08),
+                        color: Colors.black.withValues(alpha: 0.08),
                         blurRadius: 12,
                         offset: const Offset(0, 4),
                       ),
                     ],
                   ),
-                  child: Row(
+                  child: const Row(
                     children: [
-                      const Icon(Icons.qr_code_2_rounded, color: AppColors.primary, size: 28),
-                      const SizedBox(width: 12),
-                      const Expanded(
+                      Icon(Icons.qr_code_2_rounded, color: AppColors.primary, size: 28),
+                      SizedBox(width: 12),
+                      Expanded(
                         child: Text(
                           'Point your camera at the official The Vahan Fleet QR Code',
-                          style: TextStyle(
-                            color: AppColors.deepGraphite,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
+                          style: TextStyle(color: AppColors.deepGraphite, fontSize: 13, fontWeight: FontWeight.w600),
                         ),
                       ),
                     ],
@@ -194,14 +174,11 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
           // Loading indicator overlay during server validation
           if (_isProcessing)
             Container(
-              color: Colors.black.withOpacity(0.55),
+              color: Colors.black.withValues(alpha: 0.55),
               child: Center(
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 22),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
+                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
                   child: const Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -209,11 +186,7 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
                       SizedBox(height: 16),
                       Text(
                         'Verifying Fleet QR...',
-                        style: TextStyle(
-                          color: AppColors.deepGraphite,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 15,
-                        ),
+                        style: TextStyle(color: AppColors.deepGraphite, fontWeight: FontWeight.w700, fontSize: 15),
                       ),
                     ],
                   ),

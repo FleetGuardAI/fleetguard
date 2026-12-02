@@ -21,36 +21,11 @@ class _DocumentUploadScreenState extends ConsumerState<DocumentUploadScreen> {
   bool _isLoading = true;
 
   final List<Map<String, dynamic>> _docSpecs = const [
-    {
-      'type': 'license_front',
-      'title': 'Driving License (Front)',
-      'required': true,
-      'needsExpiry': true,
-    },
-    {
-      'type': 'license_back',
-      'title': 'Driving License (Back)',
-      'required': true,
-      'needsExpiry': true,
-    },
-    {
-      'type': 'aadhaar_front',
-      'title': 'Aadhaar Card (Front)',
-      'required': true,
-      'needsExpiry': false,
-    },
-    {
-      'type': 'aadhaar_back',
-      'title': 'Aadhaar Card (Back)',
-      'required': true,
-      'needsExpiry': false,
-    },
-    {
-      'type': 'pan_card',
-      'title': 'PAN Card (Optional)',
-      'required': false,
-      'needsExpiry': false,
-    },
+    {'type': 'license_front', 'title': 'Driving License (Front)', 'required': true, 'needsExpiry': true},
+    {'type': 'license_back', 'title': 'Driving License (Back)', 'required': true, 'needsExpiry': true},
+    {'type': 'aadhaar_front', 'title': 'Aadhaar Card (Front)', 'required': true, 'needsExpiry': false},
+    {'type': 'aadhaar_back', 'title': 'Aadhaar Card (Back)', 'required': true, 'needsExpiry': false},
+    {'type': 'pan_card', 'title': 'PAN Card (Optional)', 'required': false, 'needsExpiry': false},
   ];
 
   @override
@@ -77,9 +52,7 @@ class _DocumentUploadScreenState extends ConsumerState<DocumentUploadScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to load documents: $e')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to load documents: $e')));
       }
     }
   }
@@ -129,10 +102,7 @@ class _DocumentUploadScreenState extends ConsumerState<DocumentUploadScreen> {
     bool isNonExpiring = false;
     String? docNumber;
 
-    final metadata = await _promptMetadata(
-      title: title,
-      needsExpiry: needsExpiry,
-    );
+    final metadata = await _promptMetadata(title: title, needsExpiry: needsExpiry);
     if (metadata == null || !mounted) return;
     expiryDateIso = metadata['expiryDate'] as String?;
     isNonExpiring = metadata['isNonExpiring'] == true;
@@ -154,23 +124,20 @@ class _DocumentUploadScreenState extends ConsumerState<DocumentUploadScreen> {
       );
       await _loadDocuments();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$title uploaded!'), backgroundColor: AppColors.success),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$title uploaded!'), backgroundColor: AppColors.success));
       }
     } catch (e) {
       if (!mounted) return;
       setState(() => _documents.remove(type));
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Upload failed: $e'), backgroundColor: AppColors.error),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Upload failed: $e'), backgroundColor: AppColors.error));
     }
   }
 
-  Future<Map<String, dynamic>?> _promptMetadata({
-    required String title,
-    required bool needsExpiry,
-  }) async {
+  Future<Map<String, dynamic>?> _promptMetadata({required String title, required bool needsExpiry}) async {
     DateTime? selectedExpiry;
     bool nonExpiring = !needsExpiry;
     final numController = TextEditingController();
@@ -217,12 +184,10 @@ class _DocumentUploadScreenState extends ConsumerState<DocumentUploadScreen> {
                     nonExpiring
                         ? 'Lifetime / Non-Expiring'
                         : (selectedExpiry != null
-                            ? DateFormat('yyyy-MM-dd').format(selectedExpiry!)
-                            : 'Tap to select expiry date'),
+                              ? DateFormat('yyyy-MM-dd').format(selectedExpiry!)
+                              : 'Tap to select expiry date'),
                     style: TextStyle(
-                      color: (needsExpiry && selectedExpiry == null)
-                          ? AppColors.coolGray
-                          : AppColors.ink,
+                      color: (needsExpiry && selectedExpiry == null) ? AppColors.coolGray : AppColors.ink,
                     ),
                   ),
                 ),
@@ -248,9 +213,7 @@ class _DocumentUploadScreenState extends ConsumerState<DocumentUploadScreen> {
                     return;
                   }
                   Navigator.pop(ctx, {
-                    'expiryDate': selectedExpiry != null
-                        ? DateFormat('yyyy-MM-dd').format(selectedExpiry!)
-                        : null,
+                    'expiryDate': selectedExpiry != null ? DateFormat('yyyy-MM-dd').format(selectedExpiry!) : null,
                     'isNonExpiring': nonExpiring,
                     'docNumber': numController.text.trim(),
                   });
@@ -279,11 +242,11 @@ class _DocumentUploadScreenState extends ConsumerState<DocumentUploadScreen> {
                   child: ListView(
                     padding: const EdgeInsets.all(16),
                     children: [
-                      InformationCard(
+                      const InformationCard(
                         gradient: AppColors.softGreenGradient,
                         borderColor: AppColors.mintBorder,
-                        margin: const EdgeInsets.only(bottom: 16),
-                        child: const Row(
+                        margin: EdgeInsets.only(bottom: 16),
+                        child: Row(
                           children: [
                             Icon(Icons.verified_user_outlined, color: AppColors.primaryDark, size: 28),
                             SizedBox(width: 12),
@@ -310,9 +273,7 @@ class _DocumentUploadScreenState extends ConsumerState<DocumentUploadScreen> {
                           expiryDate: docInfo?['expiry_date']?.toString(),
                           expiryStatus: docInfo?['expiry_status']?.toString(),
                           rejectionReason: docInfo?['rejection_reason']?.toString(),
-                          onUploadTap: isUploading || status == 'APPROVED'
-                              ? null
-                              : () => _startUploadFlow(spec),
+                          onUploadTap: isUploading || status == 'APPROVED' ? null : () => _startUploadFlow(spec),
                         );
                       }),
                     ],

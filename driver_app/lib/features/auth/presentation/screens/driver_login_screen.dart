@@ -10,8 +10,6 @@ class DriverLoginScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final size = MediaQuery.of(context).size;
-
     return Scaffold(
       backgroundColor: AppColors.lightBackground,
       body: Stack(
@@ -26,10 +24,7 @@ class DriverLoginScreen extends ConsumerWidget {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 gradient: RadialGradient(
-                  colors: [
-                    AppColors.primary.withOpacity(0.18),
-                    AppColors.primary.withOpacity(0.0),
-                  ],
+                  colors: [AppColors.primary.withValues(alpha: 0.18), AppColors.primary.withValues(alpha: 0.0)],
                 ),
               ),
             ),
@@ -44,8 +39,8 @@ class DriverLoginScreen extends ConsumerWidget {
                 shape: BoxShape.circle,
                 gradient: RadialGradient(
                   colors: [
-                    AppColors.primaryLight.withOpacity(0.12),
-                    AppColors.primaryLight.withOpacity(0.0),
+                    AppColors.primaryLight.withValues(alpha: 0.12),
+                    AppColors.primaryLight.withValues(alpha: 0.0),
                   ],
                 ),
               ),
@@ -66,24 +61,14 @@ class DriverLoginScreen extends ConsumerWidget {
                       padding: const EdgeInsets.all(18),
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
-                          colors: [
-                            AppColors.primaryLight.withOpacity(0.15),
-                            AppColors.mutedGreen,
-                          ],
+                          colors: [AppColors.primaryLight.withValues(alpha: 0.15), AppColors.mutedGreen],
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
                         ),
                         shape: BoxShape.circle,
-                        border: Border.all(
-                          color: AppColors.primary.withOpacity(0.2),
-                          width: 2,
-                        ),
+                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.2), width: 2),
                       ),
-                      child: const Icon(
-                        Icons.local_shipping_rounded,
-                        size: 56,
-                        color: AppColors.primary,
-                      ),
+                      child: const Icon(Icons.local_shipping_rounded, size: 56, color: AppColors.primary),
                     ),
                   ),
                   const SizedBox(height: 20),
@@ -106,9 +91,7 @@ class DriverLoginScreen extends ConsumerWidget {
                       decoration: BoxDecoration(
                         color: AppColors.mutedGreen,
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: AppColors.primary.withOpacity(0.2),
-                        ),
+                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.2)),
                       ),
                       child: Text(
                         'DRIVER PARTNER',
@@ -125,9 +108,7 @@ class DriverLoginScreen extends ConsumerWidget {
                   Center(
                     child: Text(
                       'Choose how you want to log in to your account',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: AppColors.coolGray,
-                      ),
+                      style: theme.textTheme.bodyMedium?.copyWith(color: AppColors.coolGray),
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -168,18 +149,14 @@ class DriverLoginScreen extends ConsumerWidget {
                   Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.7),
+                      color: Colors.white.withValues(alpha: 0.7),
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(color: AppColors.lightBorder),
                     ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(
-                          Icons.verified_user_rounded,
-                          size: 18,
-                          color: AppColors.primary,
-                        ),
+                        const Icon(Icons.verified_user_rounded, size: 18, color: AppColors.primary),
                         const SizedBox(width: 8),
                         Flexible(
                           child: Text(
@@ -223,19 +200,15 @@ class DriverLoginScreen extends ConsumerWidget {
         child: Container(
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: isPrimary ? Colors.white : Colors.white.withOpacity(0.9),
+            color: isPrimary ? Colors.white : Colors.white.withValues(alpha: 0.9),
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
-              color: isPrimary
-                  ? AppColors.primary.withOpacity(0.35)
-                  : AppColors.lightBorder,
+              color: isPrimary ? AppColors.primary.withValues(alpha: 0.35) : AppColors.lightBorder,
               width: isPrimary ? 1.8 : 1.2,
             ),
             boxShadow: [
               BoxShadow(
-                color: isPrimary
-                    ? AppColors.primary.withOpacity(0.08)
-                    : Colors.black.withOpacity(0.03),
+                color: isPrimary ? AppColors.primary.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.03),
                 blurRadius: 18,
                 offset: const Offset(0, 6),
               ),
@@ -254,19 +227,10 @@ class DriverLoginScreen extends ConsumerWidget {
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
                         )
-                      : LinearGradient(
-                          colors: [
-                            AppColors.mutedGreen,
-                            AppColors.mutedGreen.withOpacity(0.6),
-                          ],
-                        ),
+                      : LinearGradient(colors: [AppColors.mutedGreen, AppColors.mutedGreen.withValues(alpha: 0.6)]),
                   borderRadius: BorderRadius.circular(16),
                 ),
-                child: Icon(
-                  icon,
-                  size: 28,
-                  color: isPrimary ? Colors.white : AppColors.primaryDark,
-                ),
+                child: Icon(icon, size: 28, color: isPrimary ? Colors.white : AppColors.primaryDark),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -288,7 +252,7 @@ class DriverLoginScreen extends ConsumerWidget {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                             decoration: BoxDecoration(
-                              color: AppColors.primaryLight.withOpacity(0.15),
+                              color: AppColors.primaryLight.withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -303,13 +267,7 @@ class DriverLoginScreen extends ConsumerWidget {
                       ],
                     ),
                     const SizedBox(height: 6),
-                    Text(
-                      subtitle,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: AppColors.coolGray,
-                        height: 1.35,
-                      ),
-                    ),
+                    Text(subtitle, style: theme.textTheme.bodySmall?.copyWith(color: AppColors.coolGray, height: 1.35)),
                     const SizedBox(height: 12),
                     Row(
                       children: [
@@ -321,11 +279,7 @@ class DriverLoginScreen extends ConsumerWidget {
                           ),
                         ),
                         const SizedBox(width: 4),
-                        const Icon(
-                          Icons.arrow_forward_rounded,
-                          size: 16,
-                          color: AppColors.primary,
-                        ),
+                        const Icon(Icons.arrow_forward_rounded, size: 16, color: AppColors.primary),
                       ],
                     ),
                   ],

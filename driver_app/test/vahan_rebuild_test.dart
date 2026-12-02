@@ -37,10 +37,10 @@ void main() {
 
     testWidgets('ImagePreview handles empty and malformed data URIs safely', (tester) async {
       await tester.pumpWidget(
-        MaterialApp(
+        const MaterialApp(
           home: Scaffold(
             body: Column(
-              children: const [
+              children: [
                 ImagePreview(source: ''),
                 ImagePreview(source: 'data:image/jpeg;base64,NOT_VALID_BASE64!!!'),
               ],

@@ -32,10 +32,7 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
 
     try {
       final repo = ref.read(authRepositoryProvider);
-      final response = await repo.requestFleetTransfer(
-        widget.inviteToken,
-        widget.targetCompanyId,
-      );
+      final response = await repo.requestFleetTransfer(widget.inviteToken, widget.targetCompanyId);
 
       // Save pending target company info
       await SecureStorage.setVerificationStatus('PENDING_APPROVAL');
@@ -43,9 +40,7 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            response['message'] ?? 'Fleet transfer request submitted successfully!',
-          ),
+          content: Text(response['message'] ?? 'Fleet transfer request submitted successfully!'),
           backgroundColor: AppColors.success,
         ),
       );
@@ -55,12 +50,9 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _isSubmitting = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error initiating transfer: $e'),
-          backgroundColor: AppColors.error,
-        ),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Error initiating transfer: $e'), backgroundColor: AppColors.error));
     }
   }
 
@@ -85,10 +77,7 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
         centerTitle: true,
         backgroundColor: Colors.transparent,
         elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.close_rounded),
-          onPressed: _handleCancel,
-        ),
+        leading: IconButton(icon: const Icon(Icons.close_rounded), onPressed: _handleCancel),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -102,18 +91,11 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
                   width: 72,
                   height: 72,
                   decoration: BoxDecoration(
-                    color: AppColors.warning.withOpacity(0.12),
+                    color: AppColors.warning.withValues(alpha: 0.12),
                     shape: BoxShape.circle,
-                    border: Border.all(
-                      color: AppColors.warning.withOpacity(0.4),
-                      width: 2,
-                    ),
+                    border: Border.all(color: AppColors.warning.withValues(alpha: 0.4), width: 2),
                   ),
-                  child: const Icon(
-                    Icons.swap_horiz_rounded,
-                    size: 40,
-                    color: AppColors.warning,
-                  ),
+                  child: const Icon(Icons.swap_horiz_rounded, size: 40, color: AppColors.warning),
                 ),
               ),
               const SizedBox(height: 20),
@@ -138,11 +120,7 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(color: AppColors.lightBorder),
                   boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.04),
-                      blurRadius: 16,
-                      offset: const Offset(0, 4),
-                    ),
+                    BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 16, offset: const Offset(0, 4)),
                   ],
                 ),
                 child: Column(
@@ -165,34 +143,18 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 16.0),
                       child: Row(
                         children: [
-                          Expanded(
-                            child: Container(
-                              height: 1,
-                              color: AppColors.lightBorder,
-                            ),
-                          ),
+                          Expanded(child: Container(height: 1, color: AppColors.lightBorder)),
                           Container(
                             margin: const EdgeInsets.symmetric(horizontal: 12),
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
                               color: AppColors.mutedGreen,
                               shape: BoxShape.circle,
-                              border: Border.all(
-                                color: AppColors.primary.withOpacity(0.3),
-                              ),
+                              border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
                             ),
-                            child: const Icon(
-                              Icons.arrow_downward_rounded,
-                              size: 18,
-                              color: AppColors.primary,
-                            ),
+                            child: const Icon(Icons.arrow_downward_rounded, size: 18, color: AppColors.primary),
                           ),
-                          Expanded(
-                            child: Container(
-                              height: 1,
-                              color: AppColors.lightBorder,
-                            ),
-                          ),
+                          Expanded(child: Container(height: 1, color: AppColors.lightBorder)),
                         ],
                       ),
                     ),
@@ -201,9 +163,7 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
                     _buildFleetRow(
                       context: context,
                       label: 'NEW FLEET (SCANNED)',
-                      fleetName: widget.targetCompanyName.isNotEmpty
-                          ? widget.targetCompanyName
-                          : 'Target Fleet',
+                      fleetName: widget.targetCompanyName.isNotEmpty ? widget.targetCompanyName : 'Target Fleet',
                       icon: Icons.local_shipping_rounded,
                       color: AppColors.primary,
                       badge: 'Target Fleet',
@@ -224,11 +184,7 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(
-                      Icons.info_outline_rounded,
-                      color: Color(0xFFE65100),
-                      size: 22,
-                    ),
+                    const Icon(Icons.info_outline_rounded, color: Color(0xFFE65100), size: 22),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
@@ -260,7 +216,8 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
                     _buildBullet(
                       theme: theme,
                       icon: Icons.shield_outlined,
-                      text: 'Your historical trips, expenses, and documents in your current fleet are safely preserved.',
+                      text:
+                          'Your historical trips, expenses, and documents in your current fleet are safely preserved.',
                     ),
                     const SizedBox(height: 10),
                     _buildBullet(
@@ -272,7 +229,8 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
                     _buildBullet(
                       theme: theme,
                       icon: Icons.approval_outlined,
-                      text: 'You will remain active under your current fleet until the new fleet admin approves this request.',
+                      text:
+                          'You will remain active under your current fleet until the new fleet admin approves this request.',
                     ),
                   ],
                 ),
@@ -299,18 +257,12 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
                           valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
                         ),
                       )
-                    : Row(
+                    : const Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Text(
-                            'Continue Registration',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          const Icon(Icons.arrow_forward_rounded, size: 20),
+                          Text('Continue Registration', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                          SizedBox(width: 8),
+                          Icon(Icons.arrow_forward_rounded, size: 20),
                         ],
                       ),
               ),
@@ -323,17 +275,11 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 16),
                   side: BorderSide(color: AppColors.lightBorder, width: 1.5),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
-                child: Text(
+                child: const Text(
                   'Cancel & Stay in Current Fleet',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.coolGray,
-                  ),
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.coolGray),
                 ),
               ),
               const SizedBox(height: 24),
@@ -360,10 +306,7 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
         Container(
           width: 44,
           height: 44,
-          decoration: BoxDecoration(
-            color: color.withOpacity(0.12),
-            borderRadius: BorderRadius.circular(12),
-          ),
+          decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)),
           child: Icon(icon, color: color, size: 24),
         ),
         const SizedBox(width: 14),
@@ -392,41 +335,24 @@ class _FleetMismatchScreenState extends ConsumerState<FleetMismatchScreen> {
         ),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: badgeColor.withOpacity(0.12),
-            borderRadius: BorderRadius.circular(8),
-          ),
+          decoration: BoxDecoration(color: badgeColor.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(8)),
           child: Text(
             badge,
-            style: TextStyle(
-              color: badgeColor,
-              fontWeight: FontWeight.w700,
-              fontSize: 11,
-            ),
+            style: TextStyle(color: badgeColor, fontWeight: FontWeight.w700, fontSize: 11),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildBullet({
-    required ThemeData theme,
-    required IconData icon,
-    required String text,
-  }) {
+  Widget _buildBullet({required ThemeData theme, required IconData icon, required String text}) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Icon(icon, size: 18, color: AppColors.primary),
         const SizedBox(width: 10),
         Expanded(
-          child: Text(
-            text,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: AppColors.deepGraphite,
-              height: 1.35,
-            ),
-          ),
+          child: Text(text, style: theme.textTheme.bodySmall?.copyWith(color: AppColors.deepGraphite, height: 1.35)),
         ),
       ],
     );
