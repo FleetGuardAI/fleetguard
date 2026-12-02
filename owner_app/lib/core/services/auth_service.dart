@@ -42,7 +42,15 @@ final userProfileProvider = FutureProvider<UserProfile?>((ref) async {
   
   try {
     final response = await ref.read(apiClientProvider).dio.get('/api/v1/auth/me');
-    return UserProfile.fromJson(response.data);
+    final profile = UserProfile.fromJson(response.data);
+    final userType = response.data['user_type']?.toString().toUpperCase() ??
+        response.data['user']?['user_type']?.toString().toUpperCase();
+    if (profile.role.toUpperCase() == 'DRIVER' || userType == 'DRIVER') {
+      await SecureStorage.clearAll();
+      ref.read(authStateProvider.notifier).state = false;
+      return null;
+    }
+    return profile;
   } catch (e) {
     return null;
   }

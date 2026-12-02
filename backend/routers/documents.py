@@ -47,6 +47,7 @@ from services.document_expiry_service import (
 from services.file_upload_service import read_bounded_file, MAX_OCR_FILE_SIZE_BYTES
 from services.realtime_sync import emit_realtime_notification
 from routers.auth import get_current_user
+from services.auth_service import require_any_permission, require_permission
 from models.user import User, UserRole
 from sqlalchemy import select, desc, or_, and_, func
 from models.driver_domain import Driver, VerificationStatus
@@ -256,7 +257,7 @@ async def delete_permit_entity(
 @router.get("/expiry/summary", summary="Get company document expiry dashboard metrics")
 async def get_document_expiry_summary(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("documents.view")),
 ):
     company_id = current_user.company_id or 1
     svc = DocumentExpiryService(db)
@@ -268,7 +269,7 @@ async def get_document_expiry_summary(
 @router.get("/expiry/config", response_model=DocumentExpiryConfigResponse, summary="Get expiry reminder settings")
 async def get_document_expiry_config(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("documents.view")),
 ):
     company_id = current_user.company_id or 1
     svc = DocumentExpiryService(db)
@@ -281,7 +282,7 @@ async def get_document_expiry_config(
 async def update_document_expiry_config(
     payload: DocumentExpiryConfigUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_any_permission("documents.verify", "documents.approve")),
 ):
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Drivers cannot modify company expiry alert settings.")
@@ -299,7 +300,7 @@ async def update_document_expiry_config(
 @router.post("/expiry/sweep", summary="Evaluate expiring documents and send threshold alerts")
 async def trigger_document_expiry_sweep(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_any_permission("documents.verify", "documents.approve")),
 ):
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Only admins or managers can trigger expiry sweeps.")
@@ -1070,15 +1071,13 @@ async def verify_document(
     document_id: uuid.UUID,
     payload: DocumentVerifyRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_any_permission("documents.verify", "documents.approve")),
 ):
     """
     Approve or reject a document.
     """
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Drivers are not authorized to verify or reject documents.")
-    if current_user.role not in [UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN]:
-        raise HTTPException(status_code=403, detail="Only admins can verify documents")
 
     if payload.status == DocumentVerificationStatus.REJECTED and not payload.rejection_reason:
         raise HTTPException(status_code=400, detail="Rejection reason is required when rejecting")
@@ -1202,7 +1201,7 @@ async def verify_document(
 async def delete_document(
     document_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("documents.delete")),
 ):
     """Delete a document from storage and the central documents repository."""
     if current_user.role == UserRole.DRIVER:

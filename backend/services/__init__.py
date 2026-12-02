@@ -24,6 +24,8 @@ from services.auth_service import (
     resend_otp,
     verify_otp,
     requires_role,
+    require_permission,
+    require_any_permission,
 )
 
 from services.operational_event_service import (

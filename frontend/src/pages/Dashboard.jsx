@@ -4,6 +4,7 @@ import AppLayout from '../layouts/AppLayout';
 import DashboardOverview from './DashboardOverview';
 import { Loader } from '@/components/ui/Loader';
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
+import { PermissionGuard } from '@/components/shared/PermissionGuard';
 
 const Reports = lazy(() => import('./reports/Reports'));
 const Vehicles = lazy(() => import('./vehicles/Vehicles'));
@@ -41,28 +42,28 @@ export default function Dashboard() {
       <Suspense fallback={<RouteLoader />}>
         <Routes>
           <Route element={<AppLayout />}>
-            <Route index element={<DashboardOverview />} />
-            <Route path="chatbox" element={<ChatBox />} />
-            <Route path="opportunities" element={<OpportunityFeedPage />} />
-            <Route path="reports" element={<Reports />} />
-            <Route path="vehicles/*" element={<Vehicles />} />
-            <Route path="drivers/*" element={<Drivers />} />
-            <Route path="trips/*" element={<Trips />} />
-            <Route path="fuel/*" element={<Fuel />} />
-            <Route path="expenses/*" element={<Expenses />} />
-            <Route path="payments/*" element={<Payments />} />
-            <Route path="maintenance/*" element={<Maintenance />} />
+            <Route index element={<PermissionGuard anyOf={['dashboard.view']}><DashboardOverview /></PermissionGuard>} />
+            <Route path="chatbox" element={<PermissionGuard anyOf={['dashboard.view']}><ChatBox /></PermissionGuard>} />
+            <Route path="opportunities" element={<PermissionGuard anyOf={['dashboard.view', 'trips.view']}><OpportunityFeedPage /></PermissionGuard>} />
+            <Route path="reports" element={<PermissionGuard anyOf={['reports.view', 'reports.generate']}><Reports /></PermissionGuard>} />
+            <Route path="vehicles/*" element={<PermissionGuard anyOf={['vehicles.view']}><Vehicles /></PermissionGuard>} />
+            <Route path="drivers/*" element={<PermissionGuard anyOf={['drivers.view']}><Drivers /></PermissionGuard>} />
+            <Route path="trips/*" element={<PermissionGuard anyOf={['trips.view']}><Trips /></PermissionGuard>} />
+            <Route path="fuel/*" element={<PermissionGuard anyOf={['fuel.view']}><Fuel /></PermissionGuard>} />
+            <Route path="expenses/*" element={<PermissionGuard anyOf={['expenses.view']}><Expenses /></PermissionGuard>} />
+            <Route path="payments/*" element={<PermissionGuard anyOf={['payments.view', 'vendors.view']}><Payments /></PermissionGuard>} />
+            <Route path="maintenance/*" element={<PermissionGuard anyOf={['maintenance.view', 'spare_parts.view']}><Maintenance /></PermissionGuard>} />
 
-            <Route path="assets/*" element={<Assets />} />
-            <Route path="documents/*" element={<Documents />} />
-            <Route path="alerts/*" element={<Alerts />} />
+            <Route path="assets/*" element={<PermissionGuard anyOf={['hardware_assets.view']}><Assets /></PermissionGuard>} />
+            <Route path="documents/*" element={<PermissionGuard anyOf={['documents.view']}><Documents /></PermissionGuard>} />
+            <Route path="alerts/*" element={<PermissionGuard anyOf={['dashboard.view']}><Alerts /></PermissionGuard>} />
             <Route path="notifications/*" element={<Notifications />} />
             <Route path="profile/*" element={<Profile />} />
-            <Route path="support" element={<Support />} />
-            <Route path="settings/*" element={<Settings />} />
-            <Route path="admin/users/*" element={<UserManagement />} />
-            <Route path="admin/roles/*" element={<RolesPermissions />} />
-            <Route path="admin/audit/*" element={<AuditLogs />} />
+            <Route path="support" element={<PermissionGuard anyOf={['support.view', 'support.create', 'support.manage']}><Support /></PermissionGuard>} />
+            <Route path="settings/*" element={<PermissionGuard anyOf={['company_settings.view', 'company_settings.update']}><Settings /></PermissionGuard>} />
+            <Route path="admin/users/*" element={<PermissionGuard anyOf={['users.view', 'users.manage']}><UserManagement /></PermissionGuard>} />
+            <Route path="admin/roles/*" element={<PermissionGuard anyOf={['roles.view', 'roles.manage']}><RolesPermissions /></PermissionGuard>} />
+            <Route path="admin/audit/*" element={<PermissionGuard anyOf={['audit_logs.view', 'audit_logs.export']}><AuditLogs /></PermissionGuard>} />
           </Route>
         </Routes>
       </Suspense>

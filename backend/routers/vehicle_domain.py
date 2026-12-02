@@ -20,7 +20,7 @@ from schemas.vehicle_domain import VehicleResponse, VehicleCreate, VehicleUpdate
 from schemas.vehicle_economics import VehicleEconomicsResponse, FleetRollUpResponse
 from services.vehicle_economics_service import VehicleEconomicsService
 from services.telemetry_resolver import TelemetryResolver
-from services.auth_service import get_current_user, requires_role
+from services.auth_service import require_any_permission, require_permission
 
 router = APIRouter(prefix="/v1", tags=["Vehicle Domain"])
 
@@ -34,7 +34,7 @@ async def list_vehicles(
     offset: int = Query(0, ge=0),
     uow: AbstractUnitOfWork = Depends(get_read_uow),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("vehicles.view"))
 ) -> List[VehicleResponse]:
     """List all vehicles with optional active, search, and status filters, enriched with live telemetry."""
     service = VehicleService(uow)
@@ -54,7 +54,7 @@ async def get_vehicle(
     vehicle_id: int, 
     uow: AbstractUnitOfWork = Depends(get_read_uow),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("vehicles.view"))
 ) -> VehicleResponse:
     """Get a single vehicle by ID enriched with multi-source live telemetry."""
     service = VehicleService(uow)
@@ -70,7 +70,7 @@ async def update_manual_location(
     vehicle_id: int,
     payload: ManualLocationCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_any_permission("vehicles.update", "gps_tracking.view"))
 ) -> ManualLocationResponse:
     """
     Manually record or update a vehicle's location with explicit MANUAL source attribution.
@@ -178,7 +178,7 @@ async def update_manual_location(
 async def create_vehicle(
     payload: VehicleCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_permission("vehicles.create"))
 ) -> VehicleResponse:
     """Register a new vehicle in the database."""
     reg_num = payload.registration_number or payload.license_plate
@@ -226,7 +226,7 @@ async def update_vehicle(
     vehicle_id: int,
     payload: VehicleUpdated,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_permission("vehicles.update"))
 ) -> VehicleResponse:
     """Update vehicle details."""
     vehicle = await db.get(Vehicle, vehicle_id)
@@ -261,7 +261,7 @@ async def update_vehicle(
 async def delete_vehicle(
     vehicle_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_permission("vehicles.delete"))
 ):
     """Delete/archive a vehicle."""
     vehicle = await db.get(Vehicle, vehicle_id)
@@ -279,7 +279,7 @@ async def upload_vehicle_document(
     document_type: str = Form(..., description="rc, insurance, puc, fitness_certificate, permit"),
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_any_permission("vehicles.update", "documents.upload"))
 ):
     """
     Upload a vehicle document (RC, Insurance, PUC, Fitness, Permit).
@@ -332,7 +332,7 @@ async def assign_driver_to_vehicle(
     vehicle_id: int,
     driver_id: int = Query(..., description="Driver ID to assign to this vehicle"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_any_permission("vehicles.assign", "vehicles.update"))
 ) -> VehicleResponse:
     """Explicitly assign a driver to a vehicle, with fleet isolation checks."""
     vehicle = await db.get(Vehicle, vehicle_id)
@@ -366,7 +366,7 @@ async def assign_driver_to_vehicle(
 async def unassign_driver_from_vehicle(
     vehicle_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_any_permission("vehicles.assign", "vehicles.update"))
 ) -> VehicleResponse:
     """Remove driver assignment from a vehicle."""
     vehicle = await db.get(Vehicle, vehicle_id)
@@ -401,7 +401,7 @@ async def get_vehicle_economics(
     start_date: Optional[datetime] = Query(None, description="Start of accounting period"),
     end_date: Optional[datetime] = Query(None, description="End of accounting period"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.ACCOUNTANT))
+    current_user: User = Depends(require_any_permission("payments.view", "reports.view"))
 ) -> VehicleEconomicsResponse:
     """Fetch authoritative vehicle-level economic metrics."""
     service = VehicleEconomicsService(db)
@@ -422,7 +422,7 @@ async def get_fleet_economics(
     end_date: Optional[datetime] = Query(None, description="End of accounting period"),
     include_vehicles: bool = Query(True, description="Whether to include per-vehicle breakdown"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.ACCOUNTANT))
+    current_user: User = Depends(require_any_permission("payments.view", "reports.view"))
 ) -> FleetRollUpResponse:
     """Fetch authoritative fleet-level rolled-up financial and operational economics."""
     service = VehicleEconomicsService(db)

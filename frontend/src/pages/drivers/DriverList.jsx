@@ -442,10 +442,10 @@ export default function DriverList() {
           </div>
           <div className="text-center space-y-1">
             <p className="text-sm font-medium text-content">
-              {qrLoading ? 'Generating Invite...' : qrInvite ? `Fleet ID: FG-CORP-${qrInvite.company_id}` : 'Error'}
+              {qrLoading ? 'Generating Invite...' : qrInvite ? `Single-Use Driver Invite · Fleet #${qrInvite.company_id}` : 'Error'}
             </p>
-            <p className="text-xs text-content-muted max-w-[250px] mx-auto">
-              Scanning this code binds the driver to your fleet and syncs their telematics data.
+            <p className="text-xs text-content-muted max-w-[260px] mx-auto">
+              This cryptographically signed single-use QR binds one driver in the VAHAN Driver App to your fleet.
             </p>
           </div>
         </div>

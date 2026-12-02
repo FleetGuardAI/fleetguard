@@ -14,7 +14,7 @@ from models.driver_domain import Driver, DriverStatus
 from models.expense_domain import Expense, ExpenseStatus
 from models.trip_domain import Trip, TripStatus
 from models.user import User, UserRole
-from services.auth_service import get_current_user, requires_role
+from services.auth_service import get_current_user, requires_role, require_permission
 from services.file_upload_service import storage_service
 from typing import List, Optional
 from pydantic import BaseModel
@@ -27,6 +27,15 @@ _OWNER_DASHBOARD_ROLES = (
     UserRole.ADMIN,
     UserRole.SUPER_ADMIN,
 )
+
+
+def _require_owner_dashboard_role(current_user: User = Depends(require_permission("dashboard.view"))) -> User:
+    if current_user.role == UserRole.DRIVER or getattr(current_user, "user_type", None) == "DRIVER":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Drivers cannot access owner dashboard endpoints.",
+        )
+    return current_user
 
 router = APIRouter(
     prefix="/api/v1/owner/dashboard",

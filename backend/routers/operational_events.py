@@ -66,12 +66,13 @@ from services.operational_event_service import (
     EventWriteError,
     OperationalEventService,
 )
-from services.auth_service import get_current_user
+from services.auth_service import get_current_user, require_any_permission
 from models.user import User
 
 router = APIRouter(
     prefix="/api/v1/events",
     tags=["Operational Events"],
+    dependencies=[Depends(require_any_permission("dashboard.view", "vehicles.view", "drivers.view", "trips.view", "fuel.view", "expenses.view", "maintenance.view"))],
 )
 
 

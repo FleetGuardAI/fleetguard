@@ -27,7 +27,7 @@ from urllib.parse import urlparse, parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Header, status, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, update, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 from schemas.document import DocumentResponse
@@ -365,7 +365,7 @@ async def resolve_qr_code(
             message="The fleet associated with this QR code is inactive."
         )
 
-    # Only resolve sensitive fleet-membership status when caller is authenticated
+    # Resolve driver strictly from authenticated session (never via unauthenticated phone guessing)
     driver = auth_driver
 
     # Case 1: Driver is authenticated
@@ -498,6 +498,16 @@ async def verify_otp(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result.message or "Invalid or expired OTP access token."
             )
+        if result.verified_identifier:
+            from services.otp_service import normalize_identifier
+            ver_norm = normalize_identifier(result.verified_identifier)
+            req_norm = normalize_identifier(canonical_phone)
+            if len(ver_norm) >= 10 and len(req_norm) >= 10 and ver_norm[-10:] != req_norm[-10:]:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="OTP token identity mismatch.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
     else:
         if not payload.req_id or not payload.otp_code:
             raise HTTPException(
@@ -630,7 +640,23 @@ async def verify_otp(
             driver = await find_driver_by_phone(canonical_phone, db)
 
         if invite is not None:
-            invite.use_count += 1
+            claimed = (
+                await db.execute(
+                    update(FleetInvite)
+                    .where(
+                        FleetInvite.id == invite.id,
+                        FleetInvite.is_active == True,
+                        or_(FleetInvite.max_uses.is_(None), FleetInvite.use_count < FleetInvite.max_uses),
+                    )
+                    .values(use_count=FleetInvite.use_count + 1)
+                    .returning(FleetInvite.id)
+                )
+            ).scalar_one_or_none()
+            if claimed is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Fleet invite QR code has reached its usage limit or was revoked.",
+                )
 
         active_company_id = target_company_id
         is_mismatch = False
@@ -689,7 +715,23 @@ async def verify_otp(
             is_mismatch = False
             has_pending = False
             if target_company_id is not None and invite is not None:
-                invite.use_count += 1
+                claimed = (
+                    await db.execute(
+                        update(FleetInvite)
+                        .where(
+                            FleetInvite.id == invite.id,
+                            FleetInvite.is_active == True,
+                            or_(FleetInvite.max_uses.is_(None), FleetInvite.use_count < FleetInvite.max_uses),
+                        )
+                        .values(use_count=FleetInvite.use_count + 1)
+                        .returning(FleetInvite.id)
+                    )
+                ).scalar_one_or_none()
+                if claimed is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Fleet invite QR code has reached its usage limit or was revoked.",
+                    )
 
     if driver.status == DriverStatus.SUSPENDED:
         raise HTTPException(
@@ -759,12 +801,20 @@ async def refresh_driver_token(
     """Refresh an expired or expiring driver access token using a valid refresh token."""
     from services.auth_service import refresh_access_token
     token_resp = await refresh_access_token(payload.refresh_token, db)
+    decoded = decode_access_token(token_resp.access_token) or {}
+    sub = decoded.get("sub")
+    driver_id = None
+    if sub:
+        drv = (await db.execute(select(Driver).where(Driver.user_id == int(sub)))).scalar_one_or_none()
+        if drv:
+            driver_id = drv.id
     await db.commit()
     return {
         "access_token": token_resp.access_token,
         "refresh_token": token_resp.refresh_token,
         "token_type": token_resp.token_type,
         "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        "driver_id": driver_id,
     }
 
 

@@ -4,14 +4,17 @@ import { BrowserRouter, MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '@/components/ui/Toast';
 import { LanguageProvider } from '@/i18n/LanguageContext';
 import { ThemeProvider } from '@/theme/ThemeContext';
+import { AuthProvider } from '@/context/AuthContext';
 
 const AllTheProviders = ({ children }) => {
   return (
     <ThemeProvider>
       <LanguageProvider>
-        <ToastProvider>
-          {children}
-        </ToastProvider>
+        <AuthProvider>
+          <ToastProvider>
+            {children}
+          </ToastProvider>
+        </AuthProvider>
       </LanguageProvider>
     </ThemeProvider>
   );

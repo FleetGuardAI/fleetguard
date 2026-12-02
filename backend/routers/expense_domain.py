@@ -43,7 +43,20 @@ from schemas.expense_domain import (
     ExpenseAuditHistoryItem
 )
 from repositories.expense_repository import ExpenseRepository
-from services.auth_service import get_current_user, requires_role
+from services.auth_service import get_current_user, require_any_permission, require_permission
+from services.iam_service import get_user_permission_details
+
+
+async def _require_expense_viewer_or_driver(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    if current_user.role in (UserRole.DRIVER, UserRole.SUPER_ADMIN):
+        return current_user
+    details = await get_user_permission_details(current_user, db)
+    if "expenses.view" not in set(details["effective"]):
+        raise HTTPException(status_code=403, detail="Permission denied. Missing required permission: expenses.view")
+    return current_user
 from services.file_upload_service import storage_service, read_bounded_file, MAX_OCR_FILE_SIZE_BYTES
 
 logger = logging.getLogger("fleetguard.expense_domain")
@@ -181,7 +194,7 @@ async def list_expenses(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(_require_expense_viewer_or_driver)
 ) -> List[ExpenseResponse]:
     """
     Search and list expense claims with server-side pagination, joined vehicle/driver identities,
@@ -227,7 +240,7 @@ async def get_expense_analytics(
     end_date: Optional[datetime] = Query(None),
     status: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("expenses.view"))
 ) -> ExpenseAnalyticsResponse:
     """
     Get aggregated expense analytics with clear separation between claimed, pending,
@@ -332,7 +345,7 @@ async def list_expense_categories():
 async def get_expense_by_id(
     expense_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("expenses.view"))
 ) -> ExpenseResponse:
     """Get a single expense record with full details and verified entity relationships."""
     if current_user.role == UserRole.DRIVER:
@@ -640,7 +653,7 @@ async def approve_expense_claim(
     expense_id: int,
     payload: Optional[ExpenseApproveRequest] = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_permission("expenses.approve"))
 ) -> ExpenseResponse:
     """
     Approve an expense claim.
@@ -801,7 +814,7 @@ async def reject_expense_claim(
     expense_id: int,
     payload: ExpenseRejectRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_permission("expenses.reject"))
 ) -> ExpenseResponse:
     """
     Reject an expense claim.
@@ -857,7 +870,7 @@ async def request_expense_correction(
     expense_id: int,
     payload: ExpenseCorrectionRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_permission("expenses.reject"))
 ) -> ExpenseResponse:
     """Request driver/submitter to clarify details or re-upload blurry receipt."""
     expense = await _fetch_scoped_expense(db, expense_id, current_user, for_update=True)
@@ -905,7 +918,7 @@ async def record_expense_payment(
     expense_id: int,
     payload: ExpensePaymentRecordRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_any_permission("payments.create", "expenses.approve"))
 ) -> ExpenseResponse:
     """Record payment disbursement for an APPROVED expense claim."""
     expense = await _fetch_scoped_expense(db, expense_id, current_user, for_update=True)
@@ -953,7 +966,7 @@ async def record_expense_payment(
 async def cancel_expense_claim(
     expense_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
+    current_user: User = Depends(require_any_permission("expenses.update", "expenses.approve", "expenses.reject"))
 ) -> ExpenseResponse:
     """Cancel an expense claim and rollback linked fuel transaction + FuelState."""
     expense = await _fetch_scoped_expense(db, expense_id, current_user, for_update=True)
@@ -1179,7 +1192,7 @@ async def get_vehicle_expenses(
     limit: int = 100,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("expenses.view"))
 ) -> List[ExpenseResponse]:
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
@@ -1202,7 +1215,7 @@ async def get_driver_expenses_by_id(
     limit: int = 100,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("expenses.view"))
 ) -> List[ExpenseResponse]:
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
@@ -1222,7 +1235,7 @@ async def get_trip_expenses(
     limit: int = 100,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("expenses.view"))
 ) -> List[ExpenseResponse]:
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
@@ -1245,7 +1258,7 @@ async def get_maintenance_expenses(
     limit: int = 100,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("expenses.view"))
 ) -> List[ExpenseResponse]:
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Drivers are not authorized to view maintenance expenses")

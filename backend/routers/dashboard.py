@@ -15,7 +15,7 @@ from models.vehicle_domain import Vehicle
 from models.driver_domain import Driver
 from models.trip_domain import Trip, TripStatus
 from models.ticket import Ticket, TicketStatus, RiskLevel
-from services.auth_service import requires_role, get_current_user
+from services.auth_service import require_permission
 from models.user import User, UserRole
 from services.operations_engine_service import OperationsEngineService
 from schemas.operations_engine import OperationsEngineResponse
@@ -28,7 +28,7 @@ from services.cache_service import cache_service
 @router.get("/kpis")
 async def get_dashboard_kpis(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN)),
+    current_user: User = Depends(require_permission("dashboard.view")),
 ):
     """
     Get aggregate KPIs for the dashboard.
@@ -116,7 +116,7 @@ async def get_dashboard_kpis(
 async def get_recent_activity(
     limit: int = 10,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN)),
+    current_user: User = Depends(require_permission("dashboard.view")),
 ):
     """
     Get recent ticket activity for the dashboard.
@@ -152,7 +152,7 @@ async def get_recent_activity(
 @router.get("/operations-engine", response_model=OperationsEngineResponse)
 async def get_operations_engine(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("dashboard.view")),
 ) -> OperationsEngineResponse:
     """
     Centralized Operations Intelligence Engine API.

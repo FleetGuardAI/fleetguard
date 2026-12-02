@@ -50,13 +50,14 @@ class FleetRepository {
 
   FleetRepository(this._dio);
 
-  Future<String> generateInviteQR(String label) async {
+  Future<String> generateInviteQR(String label, {int maxUses = 1, int expiresInDays = 7}) async {
     try {
       final response = await _dio.post('/api/v1/fleet/invite', data: {
         'label': label,
-        'expires_in_days': 30,
+        'max_uses': maxUses,
+        'expires_in_days': expiresInDays,
       });
-      return response.data['qr_data']; // This is the the vahan://invite?token=... URL
+      return response.data['qr_data']; // This is the fleetguard://invite?token=... URL
     } catch (e) {
       throw Exception('Failed to generate invite: $e');
     }

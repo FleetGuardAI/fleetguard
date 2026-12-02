@@ -98,6 +98,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         if (userId != null) {
           await SecureStorage.setUserId(userId is int ? userId : int.tryParse(userId.toString()) ?? 0);
         }
+        final meResp = await api.dio.get('/api/v1/auth/me');
+        final meRole = (meResp.data?['role'] ?? meResp.data?['user']?['role'] ?? '').toString().toUpperCase();
+        final meType = (meResp.data?['user_type'] ?? meResp.data?['user']?['user_type'] ?? '').toString().toUpperCase();
+        if (meRole == 'DRIVER' || meType == 'DRIVER') {
+          await SecureStorage.clearAuth();
+          setState(() {
+            _error = 'Drivers must use the VAHAN Driver Mobile App.';
+            _hasScanned = false;
+          });
+          return;
+        }
         ref.read(authStateProvider.notifier).state = true;
         if (mounted) {
           context.go('/dashboard');
@@ -308,6 +319,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         }
         if (userId != null) {
           await SecureStorage.setUserId(userId is int ? userId : int.tryParse(userId.toString()) ?? 0);
+        }
+        final meResp = await api.dio.get('/api/v1/auth/me');
+        final meRole = (meResp.data?['role'] ?? meResp.data?['user']?['role'] ?? '').toString().toUpperCase();
+        final meType = (meResp.data?['user_type'] ?? meResp.data?['user']?['user_type'] ?? '').toString().toUpperCase();
+        if (meRole == 'DRIVER' || meType == 'DRIVER') {
+          await SecureStorage.clearAuth();
+          setState(() {
+            _error = 'Drivers must use the VAHAN Driver Mobile App.';
+          });
+          return;
         }
         ref.read(authStateProvider.notifier).state = true;
         if (mounted) {

@@ -274,6 +274,7 @@ from routers.notifications import router as notifications_router
 from routers.location import router as location_router
 from routers.route_intelligence import router as route_intelligence_router
 from routers.telematics import router as telematics_router
+from routers.iam_domain import router as iam_domain_router
 
 # Import Driver Mobile App routers
 from routers.driver_mobile import router as driver_mobile_router
@@ -321,13 +322,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("PRODUCTION CORS ORIGINS: %s", settings.CORS_ORIGINS)
     logger.info("CORS SUPER ADMIN ALLOWED: %s", "https://super-admin-seven-sepia.vercel.app" in settings.CORS_ORIGINS)
 
-    logger.info("✅ PostgreSQL database detected. Alembic manages the schema exclusively.")
-    try:
-        from infrastructure.database_patcher import apply_schema_patches
-        async with async_session_factory() as session:
-            await apply_schema_patches(session)
-    except Exception as patch_e:
-        logger.warning(f"Notice applying schema patches during startup: {patch_e}")
+    if "sqlite" not in settings.DATABASE_URL.lower():
+        logger.info("✅ PostgreSQL database detected. Applying idempotent safety schema patches.")
+        try:
+            from infrastructure.database_patcher import apply_schema_patches
+            async with async_session_factory() as session:
+                await apply_schema_patches(session)
+        except Exception as patch_e:
+            logger.warning(f"Notice applying schema patches during startup: {patch_e}")
 
     # Database Migrations (Alembic) are now handled exclusively by the CI/CD pipeline
     # (see .github/workflows/backend-migrations.yml) to ensure safe, controlled schema updates.
@@ -558,6 +560,7 @@ app.include_router(fuel_router, prefix="/api/v1")  # Mount for /api/v1/fuel
 app.include_router(fuel_router)  # Direct /fuel mount
 app.include_router(fuel_domain_ops_router, prefix=API_PREFIX)
 app.include_router(auth_router)                   # carries its own /api/v1/auth prefix
+app.include_router(iam_domain_router)             # carries its own /api/v1/iam prefix
 app.include_router(operational_events_router)     # carries its own /api/v1/events prefix
 app.include_router(documents_router)              # carries its own /api/v1/documents prefix
 app.include_router(evidence_router)               # carries its own /api/v1/events/{event_id}/evidence prefix

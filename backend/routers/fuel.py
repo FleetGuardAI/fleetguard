@@ -44,12 +44,16 @@ from schemas.fuel_domain import (
     FuelSensorCalibrationRequest,
     FuelTheftAlertItem
 )
-from services.auth_service import get_current_user, requires_role
+from services.auth_service import get_current_user, requires_role, require_permission
 from services.odometer_service import OdometerService
 
 logger = logging.getLogger("fleetguard.fuel")
 
-router = APIRouter(prefix="/fuel", tags=["Fuel Intelligence & Telematics"])
+router = APIRouter(
+    prefix="/fuel",
+    tags=["Fuel Intelligence & Telematics"],
+    dependencies=[Depends(require_permission("fuel.view"))],
+)
 
 _FUEL_ADMIN_ROLES = (
     UserRole.COMPANY_ADMIN,

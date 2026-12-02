@@ -43,6 +43,8 @@ from services import (
     resend_otp,
     _oauth2_scheme,
     requires_role,
+    require_permission,
+    require_any_permission,
 )
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
@@ -89,16 +91,24 @@ async def login(
     """
     # Guaranteed by schemas/auth.py validation that at least one is present
     login_identifier = payload.email if payload.email is not None else payload.mobile_number
-    
+    ip_address = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+
     user = await authenticate_user(
         login_identifier=login_identifier,
         password=payload.password,
         db=db,
+        platform=payload.platform,
+        ip_address=ip_address,
+        user_agent=user_agent,
     )
     return await create_token_for_user(
         user=user,
         db=db,
         remember_me=payload.remember_me,
+        platform=payload.platform or "OWNER_WEB",
+        ip_address=ip_address,
+        user_agent=user_agent,
     )
 
 
@@ -153,6 +163,39 @@ async def forgot_password_reset(
     return await reset_password_with_token(payload=payload, db=db)
 
 
+async def _build_me_response(current_user: User, db: AsyncSession) -> MeResponse:
+    from models.iam_domain import Department
+    from services.iam_service import get_user_permission_details
+    from services.auth_service import _user_to_out
+
+    perm_details = await get_user_permission_details(current_user, db)
+    dept_name = None
+    if getattr(current_user, "department_id", None):
+        dept = await db.get(Department, current_user.department_id)
+        if dept:
+            dept_name = dept.name
+
+    user_out = _user_to_out(
+        current_user,
+        department_name=dept_name,
+        role_name=perm_details.get("role_name"),
+    )
+    await db.commit()
+    return MeResponse(
+        user=user_out,
+        company=CompanyOut.model_validate(current_user.company),
+        role=current_user.role,
+        user_type=user_out.user_type,
+        department_id=user_out.department_id,
+        department_name=dept_name,
+        primary_role_id=user_out.primary_role_id,
+        role_name=perm_details.get("role_name"),
+        allowed_platforms=user_out.allowed_platforms,
+        account_status=user_out.account_status,
+        permissions=perm_details.get("effective", []),
+    )
+
+
 @router.get(
     "/me",
     response_model=MeResponse,
@@ -161,17 +204,14 @@ async def forgot_password_reset(
 )
 async def get_me(
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> MeResponse:
     """
-    Retrieve profile details, role, and company details for the active session.
+    Retrieve profile details, role, effective permissions, and company details for the active session.
 
     Requires a valid Bearer JWT token in the Authorization header.
     """
-    return MeResponse(
-        user=UserOut.model_validate(current_user),
-        company=CompanyOut.model_validate(current_user.company),
-        role=current_user.role,
-    )
+    return await _build_me_response(current_user, db)
 
 
 @router.patch(
@@ -181,8 +221,9 @@ async def get_me(
     summary="Update details of the company for the active session",
 )
 async def update_company(
+    request: Request,
     payload: CompanyUpdateRequest,
-    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN)),
+    current_user: User = Depends(require_permission("company_settings.update")),
     db: AsyncSession = Depends(get_db),
 ) -> MeResponse:
     """
@@ -210,12 +251,20 @@ async def update_company(
     await db.flush()
     await db.refresh(company)
     await db.refresh(current_user)
-
-    return MeResponse(
-        user=UserOut.model_validate(current_user),
-        company=CompanyOut.model_validate(current_user.company),
-        role=current_user.role,
+    from services.iam_service import write_audit_log
+    await write_audit_log(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="COMPANY_SETTINGS_UPDATED",
+        resource_type="COMPANY",
+        resource_id=str(company.id),
+        new_value={k: str(v) for k, v in update_data.items()},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
     )
+
+    return await _build_me_response(current_user, db)
 
 
 from models.auth_session import AuthSession
@@ -323,7 +372,9 @@ async def generate_owner_qr(
     status_code=status.HTTP_200_OK,
     summary="Verify QR token and return access token for Owner App",
 )
+@limiter.limit("10/10minute")
 async def verify_owner_qr(
+    request: Request,
     payload: OwnerQRLoginRequest,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:

@@ -4,20 +4,21 @@ FleetGuard — Fleet Invite Router (Dashboard API)
 Allows fleet managers / admins to generate and manage QR code invites for driver onboarding.
 """
 
-import uuid
+import secrets
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
 from models.user import User, UserRole
 from models.fleet_invite import FleetInvite
-from services.auth_service import requires_role
+from services.auth_service import require_any_permission, require_permission
+from services.iam_service import write_audit_log
 
 logger = logging.getLogger("fleetguard.fleet_invite")
 
@@ -32,8 +33,8 @@ _INVITE_ADMIN_ROLES = (
 
 class CreateInviteRequest(BaseModel):
     label: Optional[str] = "Fleet Join Invite"
-    max_uses: Optional[int] = None
-    expires_in_days: Optional[int] = 30
+    max_uses: Optional[int] = Field(default=1, ge=1, le=50)
+    expires_in_days: Optional[int] = Field(default=7, ge=1, le=90)
 
 
 class FleetInviteResponse(BaseModel):
@@ -53,8 +54,9 @@ class FleetInviteResponse(BaseModel):
 
 @router.post("/invite", response_model=FleetInviteResponse, status_code=status.HTTP_201_CREATED)
 async def create_fleet_invite(
+    request: Request,
     payload: CreateInviteRequest,
-    current_user: User = Depends(requires_role(*_INVITE_ADMIN_ROLES)),
+    current_user: User = Depends(require_any_permission("drivers.create", "drivers.update")),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -62,11 +64,12 @@ async def create_fleet_invite(
     """
     if not current_user.company_id:
         raise HTTPException(status_code=403, detail="User is not associated with a company")
-    token = f"fg_invite_{uuid.uuid4().hex}"
+    token = f"fg_invite_{secrets.token_urlsafe(32)}"
+    effective_max_uses = payload.max_uses if payload.max_uses is not None else 1
     expires_at = (
         datetime.now(timezone.utc) + timedelta(days=payload.expires_in_days)
         if payload.expires_in_days
-        else None
+        else datetime.now(timezone.utc) + timedelta(days=7)
     )
 
     invite = FleetInvite(
@@ -74,16 +77,27 @@ async def create_fleet_invite(
         invite_token=token,
         label=payload.label,
         is_active=True,
-        max_uses=payload.max_uses,
+        max_uses=effective_max_uses,
         use_count=0,
         expires_at=expires_at,
     )
 
     db.add(invite)
+    await db.flush()
+    await write_audit_log(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="DRIVER_INVITE_QR_CREATED",
+        resource_type="FLEET_INVITE",
+        resource_id=str(invite.id),
+        new_value={"max_uses": effective_max_uses, "label": payload.label},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await db.commit()
     await db.refresh(invite)
 
-    # QR payload string format
     qr_data = f"fleetguard://invite?token={token}&company={current_user.company_id}"
 
     return FleetInviteResponse(
@@ -102,12 +116,14 @@ async def create_fleet_invite(
 
 @router.get("/invites", response_model=List[FleetInviteResponse])
 async def list_fleet_invites(
-    current_user: User = Depends(requires_role(*_INVITE_ADMIN_ROLES)),
+    current_user: User = Depends(require_permission("drivers.view")),
     db: AsyncSession = Depends(get_db),
 ):
     """List all invite QR codes for the active company."""
     result = await db.execute(
-        select(FleetInvite).where(FleetInvite.company_id == current_user.company_id)
+        select(FleetInvite)
+        .where(FleetInvite.company_id == current_user.company_id)
+        .order_by(FleetInvite.created_at.desc())
     )
     invites = result.scalars().all()
 
@@ -126,3 +142,30 @@ async def list_fleet_invites(
         )
         for inv in invites
     ]
+
+
+@router.post("/invites/{invite_id}/revoke", status_code=status.HTTP_200_OK)
+async def revoke_fleet_invite(
+    request: Request,
+    invite_id: int,
+    current_user: User = Depends(require_any_permission("drivers.create", "drivers.update")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Revoke an active driver onboarding invite QR code."""
+    invite = await db.get(FleetInvite, invite_id)
+    if not invite or invite.company_id != current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fleet invite not found.")
+
+    invite.is_active = False
+    await write_audit_log(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="DRIVER_INVITE_QR_REVOKED",
+        resource_type="FLEET_INVITE",
+        resource_id=str(invite.id),
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await db.commit()
+    return {"message": "Fleet invite QR revoked.", "invite_id": invite.id, "is_active": False}

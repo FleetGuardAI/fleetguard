@@ -1,238 +1,148 @@
-import React, { useState, useEffect } from 'react';
-import { ShieldCheck, Search, Calendar, FileText, Filter, Laptop, User } from 'lucide-react';
-import { getAuditLogs } from '@/api/settingsApi';
-import { Table } from '@/components/ui/Table';
+import React, { useCallback, useEffect, useState } from 'react';
+import { ShieldCheck, Download } from 'lucide-react';
+import iamApi from '@/api/iamApi';
 import { Button } from '@/components/ui/Button';
-import { Card, CardHeader, CardTitle } from '@/components/ui/Card';
-import { SearchBox } from '@/components/shared/SearchBox';
-import { Pagination } from '@/components/ui/Pagination';
-import { SkeletonTable } from '@/components/ui/Skeleton';
-import { ErrorState } from '@/components/shared/ErrorState';
-import { EmptyState } from '@/components/shared/EmptyState';
+import { Input } from '@/components/ui/Input';
+import { Loader } from '@/components/ui/Loader';
 import { useToast } from '@/components/ui/Toast';
-import { usePagination } from '@/hooks/usePagination';
+import { cn } from '@/utils/cn';
 
 export default function AuditLogs() {
-  const { success, error } = useToast();
-
+  const { error } = useToast();
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState(null);
-
-  // Filters
   const [search, setSearch] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [resourceType, setResourceType] = useState('');
 
-  const loadAuditLogs = async () => {
+  const loadLogs = useCallback(async () => {
     setLoading(true);
-    setErr(null);
     try {
-      const data = await getAuditLogs();
-      let filtered = [...data];
-
-      if (search) {
-        const q = search.toLowerCase();
-        filtered = filtered.filter(l =>
-          l.user.toLowerCase().includes(q) ||
-          l.action.toLowerCase().includes(q) ||
-          l.details.toLowerCase().includes(q)
-        );
-      }
-
-      if (startDate) {
-        const start = new Date(startDate);
-        filtered = filtered.filter(l => new Date(l.timestamp) >= start);
-      }
-
-      if (endDate) {
-        const end = new Date(endDate);
-        end.setHours(23, 59, 59, 999);
-        filtered = filtered.filter(l => new Date(l.timestamp) <= end);
-      }
-
-      setLogs(filtered);
+      const res = await iamApi.listAuditLogs({
+        action: search,
+        resource_type: resourceType,
+        limit: 200,
+      });
+      setLogs(res?.logs || []);
     } catch (e) {
-      setErr(e);
-      error('Load Error', 'Failed to retrieve audit trail.');
+      error('Load Error', e.message || 'Failed to load IAM audit trail.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [search, resourceType, error]);
 
   useEffect(() => {
-    loadAuditLogs();
-  }, [search, startDate, endDate]);
-
-  // Pagination
-  const {
-    page,
-    pageSize,
-    totalPages,
-    startIndex,
-    endIndex,
-    goToPage,
-    changePageSize
-  } = usePagination({ totalItems: logs.length, initialPageSize: 10 });
-
-  const paginatedLogs = logs.slice(startIndex, endIndex);
+    loadLogs();
+  }, [loadLogs]);
 
   const handleExportCSV = () => {
-    try {
-      const headers = ['Log ID', 'User', 'Action', 'Details', 'Timestamp', 'IP Address'];
-      const rows = logs.map(l => [
-        l.id,
-        l.user,
-        l.action,
-        l.details,
-        new Date(l.timestamp).toLocaleString(),
-        l.ip
-      ]);
-      const csvContent = [headers.join(','), ...rows.map(r => r.map(cell => `"${cell}"`).join(','))].join('\n');
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `fleetguard_audit_logs_${new Date().toISOString().split('T')[0]}.csv`;
-      a.click();
-      success('Export Completed', 'Audit logs successfully saved as CSV.');
-    } catch (e) {
-      error('Export Failed', 'An error occurred during compilation.');
-    }
+    const header = ['Timestamp', 'Actor', 'Action', 'Resource Type', 'Resource ID', 'Result', 'IP Address'];
+    const rows = logs.map((l) => [
+      l.created_at || '',
+      l.actor_email || 'System',
+      l.action,
+      l.resource_type,
+      l.resource_id || '',
+      l.result,
+      l.ip_address || '',
+    ]);
+    const csv = [header, ...rows]
+      .map((row) => row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vahan_iam_audit_${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
-  const columns = [
-    {
-      key: 'id',
-      label: 'Log ID',
-      render: (item) => <span className="font-mono text-xs text-content-secondary">{item.id}</span>
-    },
-    {
-      key: 'user',
-      label: 'Operator / Administrator',
-      render: (item) => (
-        <span className="font-semibold text-content flex items-center gap-1.5">
-          <User className="h-3.5 w-3.5 text-content-muted" />
-          {item.user}
-        </span>
-      )
-    },
-    {
-      key: 'action',
-      label: 'System Action',
-      render: (item) => <span className="font-semibold text-brand-600">{item.action}</span>
-    },
-    {
-      key: 'details',
-      label: 'Operation Details',
-      className: 'w-[40%]',
-      render: (item) => <span className="text-xs text-content-secondary leading-relaxed block">{item.details}</span>
-    },
-    {
-      key: 'timestamp',
-      label: 'Execution Time',
-      render: (item) => <span className="text-xs text-content-secondary">{new Date(item.timestamp).toLocaleString()}</span>
-    },
-    {
-      key: 'ip',
-      label: 'IP Address',
-      render: (item) => (
-        <span className="text-xs text-content-secondary flex items-center gap-1">
-          <Laptop className="h-3 w-3 text-content-muted" />
-          {item.ip}
-        </span>
-      )
-    }
-  ];
-
   return (
-    <div className="space-y-6">
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-6 max-w-[1440px] mx-auto">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content flex items-center gap-2">
-            <ShieldCheck className="h-6 w-6 text-brand-600" />
-            Security Audit Trail
+          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+            <ShieldCheck className="w-6 h-6 text-[#0F9D58]" />
+            Access &amp; Security Audit Logs
           </h1>
-          <p className="text-sm text-content-secondary mt-0.5">Audit system events, configuration changes, and settings history.</p>
+          <p className="text-sm text-slate-500 mt-1">
+            Immutable tenant-scoped record of authentication events, invitations, role edits, permission overrides, and session revocations.
+          </p>
         </div>
-        <Button
-          variant="outline"
-          icon={<FileText className="h-4 w-4 text-emerald-600" />}
-          onClick={handleExportCSV}
-          disabled={logs.length === 0}
-        >
+        <Button variant="outline" onClick={handleExportCSV} disabled={logs.length === 0} className="gap-2">
+          <Download className="w-4 h-4" />
           Export CSV
         </Button>
       </div>
 
-      {/* Customizable Filters */}
-      <Card className="p-4 flex flex-col md:flex-row gap-4 items-center justify-between">
-        <SearchBox
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap gap-3">
+        <Input
           value={search}
-          onChange={setSearch}
-          placeholder="Search user, action, detail logs..."
-          className="w-full md:max-w-xs"
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search action (e.g. INVITED, ROLE, LOCKED)..."
+          className="max-w-xs"
         />
+        <select
+          value={resourceType}
+          onChange={(e) => setResourceType(e.target.value)}
+          className="rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white text-slate-700"
+        >
+          <option value="">All Resource Types</option>
+          <option value="USER">User</option>
+          <option value="INVITATION">Invitation</option>
+          <option value="ROLE">Role</option>
+          <option value="DEPARTMENT">Department</option>
+          <option value="SESSION">Session</option>
+          <option value="USER_AUTH">Authentication</option>
+          <option value="FLEET_INVITE">Driver QR Invite</option>
+        </select>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
-          <div className="flex items-center gap-1.5 text-content-secondary text-sm font-semibold">
-            <Filter className="h-4 w-4 text-brand-600" />
-            Time Bounds:
-          </div>
-          <input
-            type="date"
-            value={startDate}
-            onChange={(e) => setStartDate(e.target.value)}
-            className="h-10 px-3 border border-border bg-surface text-content text-sm rounded-lg focus:outline-none"
-          />
-          <span className="text-xs text-content-muted">to</span>
-          <input
-            type="date"
-            value={endDate}
-            onChange={(e) => setEndDate(e.target.value)}
-            className="h-10 px-3 border border-border bg-surface text-content text-sm rounded-lg focus:outline-none"
-          />
-        </div>
-      </Card>
-
-      {/* Table grid */}
-      <Card padding="none" className="overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         {loading ? (
-          <div className="p-6">
-            <SkeletonTable rows={5} cols={6} />
-          </div>
-        ) : err ? (
-          <ErrorState
-            title="Failed to Load Audit Logs"
-            message={err.message || 'An error occurred.'}
-            onRetry={loadAuditLogs}
-          />
-        ) : logs.length === 0 ? (
-          <EmptyState
-            title="Audit Trail is Empty"
-            description="No system security logs match current filters."
-          />
+          <div className="py-16 flex justify-center"><Loader size="lg" /></div>
         ) : (
-          <>
-            <Table
-              columns={columns}
-              data={paginatedLogs}
-              keyExtractor={(item) => item.id}
-            />
-            <div className="border-t border-border px-6">
-              <Pagination
-                page={page}
-                totalPages={totalPages}
-                pageSize={pageSize}
-                totalItems={logs.length}
-                onPageChange={goToPage}
-                onPageSizeChange={changePageSize}
-              />
-            </div>
-          </>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-500 uppercase border-b border-slate-200">
+                <tr>
+                  <th className="py-3 px-4">Timestamp</th>
+                  <th className="py-3 px-4">Actor</th>
+                  <th className="py-3 px-4">Action</th>
+                  <th className="py-3 px-4">Resource</th>
+                  <th className="py-3 px-4">Result</th>
+                  <th className="py-3 px-4">IP Address</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {logs.map((l) => (
+                  <tr key={l.id} className="hover:bg-slate-50">
+                    <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
+                      {l.created_at ? new Date(l.created_at).toLocaleString() : '—'}
+                    </td>
+                    <td className="py-3 px-4 font-semibold text-slate-800">{l.actor_email || 'System'}</td>
+                    <td className="py-3 px-4 font-mono font-semibold text-[#087540]">{l.action}</td>
+                    <td className="py-3 px-4 text-slate-600">{l.resource_type} {l.resource_id ? `#${l.resource_id}` : ''}</td>
+                    <td className="py-3 px-4">
+                      <span className={cn('px-2 py-0.5 rounded font-semibold', l.result === 'FAILURE' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700')}>
+                        {l.result}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 font-mono text-slate-500">{l.ip_address || '—'}</td>
+                  </tr>
+                ))}
+                {logs.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                      No audit events matched your filter.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         )}
-      </Card>
+      </div>
     </div>
   );
 }

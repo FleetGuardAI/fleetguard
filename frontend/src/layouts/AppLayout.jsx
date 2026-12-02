@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { Menu } from 'lucide-react';
-import { getCurrentUser } from '@/api/authApi';
+import { useAuth } from '@/context/AuthContext';
 import { Sidebar } from '@/components/shared/Sidebar';
 import { Loader } from '@/components/ui/Loader';
 import { useIsMobile } from '@/hooks/useMediaQuery';
@@ -14,30 +14,18 @@ const SIDEBAR_WIDTH = 240;
 
 export default function AppLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [authChecking, setAuthChecking] = useState(true);
-  const [user, setUser] = useState(null);
-  
+  const { user, loading: authChecking } = useAuth();
+
   const isMobile = useIsMobile();
   const navigate = useNavigate();
 
   useEffect(() => {
-    let active = true;
-    async function checkSession() {
-      try {
-        const u = await getCurrentUser();
-        if (active) {
-          if (!u) navigate('/login', { replace: true });
-          else setUser(u);
-        }
-      } catch {
-        if (active) navigate('/login', { replace: true });
-      } finally {
-        if (active) setAuthChecking(false);
+    if (!authChecking) {
+      if (!user || user.role === 'DRIVER' || user.user_type === 'DRIVER') {
+        navigate('/login', { replace: true });
       }
     }
-    checkSession();
-    return () => { active = false; };
-  }, [navigate]);
+  }, [authChecking, user, navigate]);
 
   if (authChecking) {
     return (
@@ -71,10 +59,11 @@ export default function AppLayout() {
             aria-label="View profile"
           >
             <div className="w-7 h-7 rounded-full bg-brand-50 flex items-center justify-center text-[10px] font-bold text-brand-600 border border-brand-200">
-              {getInitials(user?.name || 'Dev1')}
+              {getInitials(user?.name || 'Team Member')}
             </div>
             <div className="hidden lg:block text-left">
-              <p className="text-xs font-medium text-content leading-tight">{user?.name || 'Dev1'}</p>
+              <p className="text-xs font-medium text-content leading-tight">{user?.name || 'Team Member'}</p>
+              <p className="text-[10px] text-emerald-700 font-medium leading-tight">{user?.role_name || user?.role || ''}</p>
             </div>
           </button>
         </div>

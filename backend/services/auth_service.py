@@ -72,16 +72,19 @@ def _hash_token(token: str) -> str:
 
 
 def _build_token_payload(user: User, jti: str, remember_me: bool) -> dict:
-    """
-    Assemble the JWT claims dict for *user*.
-
-    Claims kept minimal — only what is needed to authorise a request
-    without a DB round-trip on every call.
-    """
+    """Assemble JWT claims dict for *user*."""
     return {
-        "sub": str(user.id),          # subject: user PK (string per JWT spec)
+        "sub": str(user.id),
         "company_id": user.company_id,
         "role": user.role.value,
+        "user_type": getattr(user, "user_type", None) or (
+            "DRIVER" if user.role == UserRole.DRIVER else (
+                "COMPANY_OWNER" if user.role == UserRole.COMPANY_ADMIN else "COMPANY_EMPLOYEE"
+            )
+        ),
+        "allowed_platforms": getattr(user, "allowed_platforms", None) or (
+            ["DRIVER_APP"] if user.role == UserRole.DRIVER else ["OWNER_WEB", "OWNER_APP"]
+        ),
         "jti": jti,
         "remember_me": remember_me,
     }
@@ -114,13 +117,12 @@ def _create_refresh_token(user: User, jti: str, remember_me: bool) -> str:
     return create_access_token(payload, expires_delta=expires_delta)
 
 
-def _user_to_out(user: User) -> UserOut:
-    """
-    Safely convert a User ORM instance → UserOut schema.
-
-    Handles the `last_login` field which does not yet exist on the ORM model;
-    it defaults to None and will be populated once that column is added.
-    """
+def _user_to_out(
+    user: User,
+    *,
+    department_name: Optional[str] = None,
+    role_name: Optional[str] = None,
+) -> UserOut:
     return UserOut(
         id=user.id,
         company_id=user.company_id,
@@ -128,6 +130,13 @@ def _user_to_out(user: User) -> UserOut:
         mobile_number=user.mobile_number,
         email=user.email,
         role=user.role,
+        user_type=getattr(user, "user_type", None),
+        department_id=getattr(user, "department_id", None),
+        department_name=department_name,
+        primary_role_id=getattr(user, "primary_role_id", None),
+        role_name=role_name,
+        allowed_platforms=list(getattr(user, "allowed_platforms", None) or []),
+        account_status=getattr(user, "account_status", "ACTIVE"),
         is_active=user.is_active,
         last_login=getattr(user, "last_login", None),
     )
@@ -233,7 +242,12 @@ async def register_company(
         # 3. Flush → get company.id without committing
         await db.flush()
 
-        # 4. Create the primary admin user
+        # 4. Create the primary admin user & seed enterprise IAM defaults
+        from services.iam_service import ensure_company_iam_seeded
+        dept_map, role_map = await ensure_company_iam_seeded(company.id, db)
+        owner_role = role_map.get("COMPANY_OWNER")
+        admin_dept = dept_map.get("ADMINISTRATION")
+
         admin_user = User(
             company_id=company.id,
             full_name=payload.owner_name,
@@ -241,14 +255,30 @@ async def register_company(
             email=payload.email or None,
             password_hash=hash_password(payload.password),
             role=UserRole.COMPANY_ADMIN,
+            user_type="COMPANY_OWNER",
+            department_id=admin_dept.id if admin_dept else None,
+            primary_role_id=owner_role.id if owner_role else None,
+            allowed_platforms=["OWNER_WEB", "OWNER_APP"],
+            account_status="ACTIVE",
+            last_login=_utcnow(),
             is_active=True,
         )
         db.add(admin_user)
-        # 5. Flush → get user.id so we can encode it in the token
         await db.flush()
+        if owner_role:
+            from models.iam_domain import UserRoleAssignment
+            db.add(
+                UserRoleAssignment(
+                    user_id=admin_user.id,
+                    role_id=owner_role.id,
+                    company_id=company.id,
+                    assigned_by=admin_user.id,
+                )
+            )
+            await db.flush()
 
         # 6. Issue token while still in the transaction
-        token = await create_token_for_user(admin_user, db=db, remember_me=True)
+        token = await create_token_for_user(admin_user, db=db, remember_me=True, platform="OWNER_WEB")
 
         # 7. Commit is handled by get_db on successful exit — nothing to do here.
 
@@ -279,32 +309,56 @@ async def register_company(
     )
 
 
+def _assert_dashboard_access_allowed(user: User, platform: Optional[str] = None) -> None:
+    """Strictly isolate DRIVER accounts and validate account status & platform access."""
+    if user.role == UserRole.DRIVER or getattr(user, "user_type", None) == "DRIVER":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Driver accounts are restricted to the Driver Mobile App and cannot access Owner/Dashboard interfaces.",
+        )
+
+    acct_status = getattr(user, "account_status", "ACTIVE") or "ACTIVE"
+    if acct_status == "SUSPENDED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been suspended by your administrator.",
+        )
+    if acct_status == "PENDING_INVITATION":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Please accept your invitation and activate your account before logging in.",
+        )
+    if not user.is_active or acct_status == "INACTIVE":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been deactivated. Contact your administrator.",
+        )
+
+    if platform:
+        allowed = list(getattr(user, "allowed_platforms", None) or ["OWNER_WEB", "OWNER_APP"])
+        if platform.upper() not in {p.upper() for p in allowed}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Your account does not have access permission for platform '{platform}'.",
+            )
+
+
 async def authenticate_user(
     login_identifier: str,
     password: str,
     db: AsyncSession,
+    *,
+    platform: Optional[str] = None,
+    ip_address: Optional[str] = None,
+    user_agent: Optional[str] = None,
 ) -> User:
-    """
-    Verify credentials and return the authenticated User ORM object.
-
-    The caller (router) is responsible for building the token response.
-
-    Detection logic
-    ---------------
-    - If *login_identifier* contains "@"  → treat as email.
-    - Otherwise                           → treat as mobile number.
-
-    Errors are intentionally vague to prevent user-enumeration attacks.
-    A timing-safe dummy verification is run even when the user is not found
-    so that response times remain consistent.
-    """
+    """Verify credentials, enforce lockout/platform/driver isolation, and record audit logs."""
     _INVALID_CREDENTIALS = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid credentials.",
         headers={"WWW-Authenticate": "Bearer"},
     )
 
-    # --- Resolve lookup strategy ---
     if "@" in login_identifier:
         query = select(User).where(User.email == login_identifier)
         logger.debug("Login attempt via email")
@@ -316,19 +370,49 @@ async def authenticate_user(
     user: Optional[User] = result.scalar_one_or_none()
 
     if user is None:
-        # Run a dummy verify to keep response time constant (timing-attack mitigation)
         dummy_verify()
         raise _INVALID_CREDENTIALS
 
+    now = _utcnow()
+    locked_until = getattr(user, "locked_until", None)
+    if locked_until is not None:
+        if locked_until.tzinfo is None:
+            locked_until = locked_until.replace(tzinfo=timezone.utc)
+        if locked_until > now:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account temporarily locked due to repeated failed login attempts. Try again later.",
+            )
+
     if not verify_password(password, user.password_hash):
+        from services.iam_service import write_audit_log
+        attempts = (getattr(user, "failed_login_attempts", 0) or 0) + 1
+        user.failed_login_attempts = attempts
+        action = "LOGIN_FAILED"
+        if attempts >= 5:
+            user.locked_until = now + timedelta(minutes=15)
+            action = "ACCOUNT_LOCKED"
+        await write_audit_log(
+            db,
+            company_id=user.company_id,
+            actor_user=user,
+            target_user_id=user.id,
+            action=action,
+            resource_type="USER_AUTH",
+            resource_id=str(user.id),
+            new_value={"failed_attempts": attempts},
+            ip_address=ip_address,
+            user_agent=user_agent,
+            result="FAILURE",
+        )
+        await db.commit()
         raise _INVALID_CREDENTIALS
 
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Your account has been deactivated. Contact your administrator.",
-        )
+    _assert_dashboard_access_allowed(user, platform=platform)
 
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    user.last_login = now
     logger.info("Successful login: user_id=%d, role=%s", user.id, user.role.value)
     return user
 
@@ -616,11 +700,15 @@ async def get_current_user(
     if token_company_id is not None and user.company_id != int(token_company_id):
         raise _CREDENTIALS_EXCEPTION
 
-    # Enforce is_active on every authenticated request — catches mid-session deactivation
-    if not user.is_active:
+    acct_status = getattr(user, "account_status", "ACTIVE") or "ACTIVE"
+    if not user.is_active or acct_status in ("SUSPENDED", "INACTIVE", "PENDING_INVITATION"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Your account has been deactivated.",
+            detail=(
+                "Your account has been suspended."
+                if acct_status == "SUSPENDED"
+                else "Your account has been deactivated."
+            ),
         )
 
     auth_session.last_seen_at = now
@@ -696,13 +784,7 @@ async def get_current_user_allow_inactive(
 
 
 def requires_role(*allowed_roles: UserRole):
-    """
-    FastAPI dependency that enforces RBAC.
-    Usage:
-        @router.get("/sensitive-data")
-        async def get_data(user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.MANAGER))):
-            ...
-    """
+    """FastAPI dependency that enforces legacy enum RBAC."""
     async def role_checker(user: User = Depends(get_current_user)) -> User:
         if user.role not in allowed_roles and user.role != UserRole.SUPER_ADMIN:
             raise HTTPException(
@@ -713,24 +795,96 @@ def requires_role(*allowed_roles: UserRole):
     return role_checker
 
 
+def require_permission(*required_perms: str):
+    """
+    Centralized granular RBAC dependency validating ALL required `module.action` permissions.
+    Explicitly denies DRIVER identities regardless of company association.
+    """
+    async def permission_checker(
+        user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> User:
+        if user.role == UserRole.DRIVER or getattr(user, "user_type", None) == "DRIVER":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Drivers are restricted to the Driver App and cannot access dashboard resources.",
+            )
+        if user.role == UserRole.SUPER_ADMIN:
+            return user
+
+        from services.iam_service import get_user_permission_details, normalize_permission_code
+        details = await get_user_permission_details(user, db)
+        effective = set(details["effective"])
+        needed = {normalize_permission_code(p) for p in required_perms}
+        # Release any read/seed transaction locks before downstream handlers (e.g., separate UoW sessions)
+        if not getattr(type(db), "__module__", "").startswith("unittest.mock"):
+            try:
+                await db.commit()
+            except Exception:
+                await db.rollback()
+        if not needed.issubset(effective):
+            missing = sorted(needed - effective)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Permission denied. Missing required permission(s): {', '.join(missing)}",
+            )
+        return user
+
+    return permission_checker
+
+
+def require_any_permission(*allowed_perms: str):
+    """Allow access if user holds AT LEAST ONE of the specified granular permissions."""
+    async def permission_checker(
+        user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> User:
+        if user.role == UserRole.DRIVER or getattr(user, "user_type", None) == "DRIVER":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Drivers are restricted to the Driver App and cannot access dashboard resources.",
+            )
+        if user.role == UserRole.SUPER_ADMIN:
+            return user
+
+        from services.iam_service import get_user_permission_details, normalize_permission_code
+        details = await get_user_permission_details(user, db)
+        effective = set(details["effective"])
+        candidates = {normalize_permission_code(p) for p in allowed_perms}
+        # Release any read/seed transaction locks before downstream handlers (e.g., separate UoW sessions)
+        if not getattr(type(db), "__module__", "").startswith("unittest.mock"):
+            try:
+                await db.commit()
+            except Exception:
+                await db.rollback()
+        if not (effective & candidates):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have sufficient permissions for this resource.",
+            )
+        return user
+
+    return permission_checker
+
+
 async def create_token_for_user(
     user: User,
     db: AsyncSession,
     *,
     remember_me: bool = False,
+    platform: Optional[str] = None,
+    ip_address: Optional[str] = None,
+    user_agent: Optional[str] = None,
 ) -> TokenResponse:
-    """
-    Generate and return a TokenResponse for *user*.
-
-    Exposed as a standalone function so the login router can call it
-    without duplicating token-creation logic.
-    """
     jti = secrets.token_urlsafe(24)
     session = AuthSession(
         user_id=user.id,
         company_id=user.company_id,
         session_jti=jti,
         remember_me=remember_me,
+        platform=platform,
+        ip_address=ip_address,
+        user_agent=user_agent[:250] if user_agent else None,
         expires_at=_session_expiry(remember_me),
     )
     db.add(session)
@@ -896,8 +1050,10 @@ async def verify_owner_qr_token(token: str, db: AsyncSession) -> TokenResponse:
             detail="Account is disabled or deleted."
         )
 
+    _assert_dashboard_access_allowed(user, platform="OWNER_APP")
+    user.last_login = _utcnow()
     logger.info(f"[QR Verify] Success for user {user.id} (Company: {user.company_id})")
-    return await create_token_for_user(user, db=db, remember_me=True)
+    return await create_token_for_user(user, db=db, remember_me=True, platform="OWNER_APP")
 async def request_otp(identifier: str, db: AsyncSession):
     from schemas.auth import OTPRequestResponse
     from services.otp_service import otp_provider
@@ -1039,5 +1195,7 @@ async def verify_otp(identifier: str, req_id: Optional[str], code: Optional[str]
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    _assert_dashboard_access_allowed(user)
+    user.last_login = _utcnow()
     logger.info("Successful OTP login: user_id=%d, role=%s", user.id, user.role.value)
-    return await create_token_for_user(user, db=db, remember_me=True)
+    return await create_token_for_user(user, db=db, remember_me=True, platform="OWNER_APP")

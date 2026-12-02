@@ -37,7 +37,7 @@ from schemas.payment_domain import (
     PaymentAnalyticsResponse
 )
 from repositories.payment_repository import PaymentRepository, _enum_val
-from services.auth_service import get_current_user, requires_role
+from services.auth_service import require_any_permission, require_permission
 from services.file_upload_service import storage_service, read_bounded_file
 
 logger = logging.getLogger("fleetguard.payment_domain")
@@ -62,7 +62,7 @@ def _require_non_driver(user: User) -> User:
 @router.get("/analytics", response_model=PaymentAnalyticsResponse)
 async def get_payment_analytics(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("payments.view"))
 ) -> PaymentAnalyticsResponse:
     """
     Retrieve real-time financial metrics: Disbursed today/month, pending approvals,
@@ -89,7 +89,7 @@ async def list_transactions(
     vendor_id: Optional[int] = Query(None),
     search: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("payments.view"))
 ) -> PaginatedPaymentTransactions:
     """Query authoritative transaction ledger with multi-criteria search and pagination."""
     _require_non_driver(current_user)
@@ -119,7 +119,7 @@ async def list_transactions(
 async def get_transaction(
     transaction_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("payments.view"))
 ) -> PaymentTransactionResponse:
     """Fetch single transaction by ID with joined proofs and relations."""
     repo = PaymentRepository(db)
@@ -134,7 +134,7 @@ async def get_transaction(
 async def create_transaction(
     payload: PaymentTransactionCreateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("payments.create"))
 ) -> PaymentTransactionResponse:
     """Disburse payout / create authoritative transaction record with double-entry ledger entry."""
     cid = current_user.company_id
@@ -194,7 +194,7 @@ async def upload_transaction_proof(
     file: Optional[UploadFile] = File(None),
     proof_url: Optional[str] = Form(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("payments.create"))
 ) -> PaymentProofDocumentResponse:
     """Upload Proof of Payment (PoP) file or attach verified URL."""
     _require_non_driver(current_user)
@@ -265,7 +265,7 @@ async def list_payout_requests(
     request_type: Optional[str] = Query(None),
     priority: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("payments.view"))
 ) -> PaginatedPayoutRequests:
     """Fetch pending or historical payout requests in the centralized approval queue."""
     _require_non_driver(current_user)
@@ -291,7 +291,7 @@ async def list_payout_requests(
 async def create_payout_request(
     payload: PayoutRequestCreateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("payments.create"))
 ) -> PayoutRequestResponse:
     """Submit a new payment or settlement request for management review."""
     _require_non_driver(current_user)
@@ -312,7 +312,7 @@ async def review_payout_request(
     payout_id: int,
     payload: PayoutApprovalDecisionRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_any_permission("payments.approve", "payments.reject"))
 ) -> PayoutRequestResponse:
     """Approve or reject a payout request with segregation of duties."""
     repo = PaymentRepository(db)
@@ -341,7 +341,7 @@ async def approve_payout_request(
     payment_reference: Optional[str] = Query(None),
     remarks: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("payments.approve"))
 ) -> PayoutRequestResponse:
     """Shortcut endpoint to approve a payout request."""
     repo = PaymentRepository(db)
@@ -366,7 +366,7 @@ async def reject_payout_request(
     payout_id: int,
     rejection_reason: str = Query("Rejected by manager"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("payments.reject"))
 ) -> PayoutRequestResponse:
     """Shortcut endpoint to reject a payout request."""
     repo = PaymentRepository(db)
@@ -394,7 +394,7 @@ async def list_driver_advances(
     driver_id: Optional[int] = Query(None),
     status: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("payments.view"))
 ) -> PaginatedDriverAdvances:
     """List driver cash/fuel advances, disbursed amounts, and remaining balances."""
     repo = PaymentRepository(db)
@@ -418,7 +418,7 @@ async def list_driver_advances(
 async def issue_driver_advance(
     payload: DriverAdvanceCreateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("payments.create"))
 ) -> DriverAdvanceResponse:
     """Issue a cash/fuel advance to a driver with automatic ledger and transaction recording."""
     cid = current_user.company_id
@@ -463,7 +463,7 @@ async def settle_driver_advance(
     advance_id: int,
     payload: DriverAdvanceSettleRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("payments.create"))
 ) -> DriverAdvanceResponse:
     """Settle an advance against approved expenses or cash recovery."""
     repo = PaymentRepository(db)
@@ -518,7 +518,7 @@ async def list_vendors(
     kyc_status: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_any_permission("vendors.view", "payments.view"))
 ) -> PaginatedVendors:
     """List fleet vendors, fuel stations, workshops with verified KYC status."""
     repo = PaymentRepository(db)
@@ -543,7 +543,7 @@ async def list_vendors(
 async def get_vendor(
     vendor_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_any_permission("vendors.view", "payments.view"))
 ) -> VendorResponse:
     """Fetch vendor details with masked bank account."""
     repo = PaymentRepository(db)
@@ -558,7 +558,7 @@ async def get_vendor(
 async def create_vendor(
     payload: VendorCreateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("vendors.create"))
 ) -> VendorResponse:
     """Register a new vendor in the fleet directory with duplicate prevention."""
     cid = current_user.company_id
@@ -618,7 +618,7 @@ async def update_vendor(
     vendor_id: int,
     payload: VendorUpdateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("vendors.update"))
 ) -> VendorResponse:
     """Update vendor master data and banking coordinates."""
     repo = PaymentRepository(db)
@@ -680,7 +680,7 @@ async def verify_vendor_kyc(
     vendor_id: int,
     payload: VendorKycVerifyRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("vendors.approve"))
 ) -> VendorResponse:
     """Approve or reject vendor KYC verification."""
     repo = PaymentRepository(db)
@@ -740,7 +740,7 @@ async def suspend_vendor(
     vendor_id: int,
     reason: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("vendors.deactivate"))
 ) -> VendorResponse:
     """Suspend vendor and deactivate active profile."""
     repo = PaymentRepository(db)
@@ -795,7 +795,7 @@ async def list_reconciliation_records(
     batch_id: Optional[str] = Query(None),
     match_status: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("payments.view"))
 ) -> List[ReconciliationRecordResponse]:
     """List bank statement line records and match statuses."""
     _require_non_driver(current_user)
@@ -809,7 +809,7 @@ async def list_reconciliation_records(
 async def import_reconciliation_statement(
     payload: ReconciliationImportRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
+    current_user: User = Depends(require_permission("payments.create"))
 ) -> Dict[str, Any]:
     """Import statement batch and perform automated transaction matching."""
     cid = current_user.company_id
@@ -832,7 +832,7 @@ async def import_reconciliation_statement(
 async def get_trip_settlements(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_any_permission("payments.view", "trips.view"))
 ) -> Dict[str, Any]:
     """Aggregate all advances, fuel payments, and settlements for a specific trip."""
     _require_non_driver(current_user)

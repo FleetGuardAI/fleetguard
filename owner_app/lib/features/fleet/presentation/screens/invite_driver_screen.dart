@@ -101,7 +101,7 @@ class _InviteDriverScreenState extends ConsumerState<InviteDriverScreen> {
                 ),
                 const SizedBox(height: 32),
                 const Text(
-                  'QR Code is valid for 30 days',
+                  'Single-use Driver Onboarding QR (valid 7 days)',
                   style: TextStyle(
                     color: AppColors.statusGreen,
                     fontWeight: FontWeight.w600,

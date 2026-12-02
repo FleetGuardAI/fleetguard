@@ -89,6 +89,7 @@ class LoginRequest(BaseModel):
     mobile_number: Optional[str] = Field(None, description="User's registered mobile number")
     password: str = Field(..., description="User's password")
     remember_me: bool = Field(False, description="Keep session active for longer duration")
+    platform: Optional[str] = Field(None, description="Client platform: OWNER_WEB or OWNER_APP")
 
     @model_validator(mode="after")
     def verify_identifier_supplied(self) -> "LoginRequest":
@@ -204,6 +205,13 @@ class UserOut(BaseModel):
     mobile_number: str
     email: Optional[str]
     role: UserRole
+    user_type: Optional[str] = None
+    department_id: Optional[int] = None
+    department_name: Optional[str] = None
+    primary_role_id: Optional[int] = None
+    role_name: Optional[str] = None
+    allowed_platforms: list[str] = []
+    account_status: Optional[str] = None
     is_active: bool
     last_login: Optional[datetime] = None
 
@@ -226,6 +234,14 @@ class MeResponse(BaseModel):
     user: UserOut
     company: CompanyOut
     role: UserRole
+    permissions: list[str] = []
+    user_type: Optional[str] = None
+    department_id: Optional[int] = None
+    department_name: Optional[str] = None
+    primary_role_id: Optional[int] = None
+    role_name: Optional[str] = None
+    allowed_platforms: list[str] = []
+    account_status: Optional[str] = None
 
     model_config = {"from_attributes": True}
 

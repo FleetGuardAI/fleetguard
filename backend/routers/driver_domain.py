@@ -20,7 +20,7 @@ from models.operational_event import OperationalEvent, EventType, EntityType, Ca
 from models.driver_fleet_transfer import DriverFleetTransfer, TransferStatus
 from models.notification import Notification, NotificationCategory
 from schemas.driver_domain import DriverResponse, DriverCreate, DriverUpdated
-from services.auth_service import get_current_user
+from services.auth_service import require_any_permission, require_permission
 from models.user import User, UserRole
 
 DRIVER_MANAGEMENT_ROLES = [
@@ -46,7 +46,7 @@ async def list_drivers(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     uow: AbstractUnitOfWork = Depends(get_read_uow),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("drivers.view"))
 ) -> List[DriverResponse]:
     """List all drivers with optional active filter."""
     service = DriverService(uow)
@@ -92,12 +92,10 @@ class AdminFleetTransferResponse(BaseModel):
 
 @router.get("/drivers/fleet-transfers", response_model=List[AdminFleetTransferResponse])
 async def list_incoming_transfers(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("drivers.view")),
     db: AsyncSession = Depends(get_db),
 ) -> List[AdminFleetTransferResponse]:
-    """List pending fleet transfer requests to the current admin's company."""
-    if current_user.role not in [UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN]:
-        raise HTTPException(status_code=403, detail="Only admins can view fleet transfer requests")
+    """List pending fleet transfer requests to the current company."""
 
     query = (
         select(DriverFleetTransfer)
@@ -132,7 +130,7 @@ async def list_incoming_transfers(
 @router.post("/drivers/fleet-transfers/{transfer_id}/approve")
 async def approve_fleet_transfer(
     transfer_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("drivers.update")),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -143,8 +141,6 @@ async def approve_fleet_transfer(
     - Activates driver and linked user
     - Preserves historical records under their original company
     """
-    if current_user.role not in [UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN]:
-        raise HTTPException(status_code=403, detail="Only admins can approve fleet transfers")
 
     transfer = await db.get(DriverFleetTransfer, transfer_id)
     if not transfer or transfer.to_company_id != current_user.company_id:
@@ -200,15 +196,13 @@ async def approve_fleet_transfer(
 async def reject_fleet_transfer(
     transfer_id: int,
     payload: RejectTransferRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("drivers.update")),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Reject an incoming driver fleet transfer with reason.
     Driver remains in their original fleet without interruption.
     """
-    if current_user.role not in [UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN]:
-        raise HTTPException(status_code=403, detail="Only admins can reject fleet transfers")
 
     transfer = await db.get(DriverFleetTransfer, transfer_id)
     if not transfer or transfer.to_company_id != current_user.company_id:
@@ -241,7 +235,7 @@ async def reject_fleet_transfer(
 async def get_driver(
     driver_id: int, 
     uow: AbstractUnitOfWork = Depends(get_read_uow),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("drivers.view"))
 ) -> DriverResponse:
     """Get a single driver by ID."""
     service = DriverService(uow)
@@ -262,14 +256,9 @@ async def get_driver(
 async def create_driver(
     payload: DriverCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("drivers.create"))
 ) -> DriverResponse:
     """Register a new driver in the database."""
-    if current_user.role not in DRIVER_MANAGEMENT_ROLES:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only fleet managers or administrators can register new drivers."
-        )
 
     # Normalize phone to E.164 when 10/12 Indian digits and check all variants
     raw_phone = payload.phone_number.strip()
@@ -327,14 +316,9 @@ async def update_driver(
     driver_id: int,
     payload: DriverUpdated,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("drivers.update"))
 ) -> DriverResponse:
     """Update driver profile details."""
-    if current_user.role not in DRIVER_MANAGEMENT_ROLES:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only fleet managers or administrators can update driver profiles."
-        )
 
     driver = await db.get(Driver, driver_id)
     if not driver or (driver.company_id != current_user.company_id and current_user.role != UserRole.SUPER_ADMIN):
@@ -381,14 +365,9 @@ async def update_driver_status(
     driver_id: int,
     payload: DriverStatusUpdateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_any_permission("drivers.deactivate", "drivers.update")),
 ) -> DriverResponse:
     """Explicitly activate, deactivate, or suspend a driver and sync linked User & sessions."""
-    if current_user.role not in DRIVER_MANAGEMENT_ROLES:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only fleet managers or administrators can update driver status.",
-        )
 
     driver = await db.get(Driver, driver_id)
     if not driver or (current_user.role != UserRole.SUPER_ADMIN and driver.company_id != current_user.company_id):
@@ -436,14 +415,9 @@ async def update_driver_status(
 async def delete_driver(
     driver_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_any_permission("drivers.deactivate", "drivers.update"))
 ):
     """Archive/delete a driver."""
-    if current_user.role not in DRIVER_ADMIN_ROLES:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only company administrators can delete driver profiles."
-        )
 
     driver = await db.get(Driver, driver_id)
     if not driver or (driver.company_id != current_user.company_id and current_user.role != UserRole.SUPER_ADMIN):
@@ -464,7 +438,7 @@ async def approve_driver(
     driver_id: int,
     payload: DriverApprovalRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("drivers.update")),
 ) -> DriverResponse:
     """
     Approve or reject a driver's account after document verification.
@@ -486,10 +460,6 @@ async def approve_driver(
     from models.document import Document, DocumentVerificationStatus
     from models.notification import Notification, NotificationCategory
     from pydantic import BaseModel as PydanticBaseModel
-
-    # Role check
-    if current_user.role not in [UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN]:
-        raise HTTPException(status_code=403, detail="Only admins can approve or reject drivers")
 
     if payload.action not in ("APPROVED", "REJECTED"):
         raise HTTPException(status_code=400, detail="Action must be 'APPROVED' or 'REJECTED'")

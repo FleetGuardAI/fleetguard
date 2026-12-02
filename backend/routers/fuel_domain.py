@@ -16,7 +16,7 @@ from config import settings
 from models.vehicle_domain import Vehicle
 from repositories.fuel_repository import FuelRepository
 from schemas.fuel_domain import FuelTransactionResponse, FuelStateResponse, FuelHistoryResponse
-from services.auth_service import get_current_user
+from services.auth_service import get_current_user, require_permission
 from services.admin_auth_service import get_current_admin, get_admin_jwt_secret
 from models.user import User, UserRole
 from models.admin_domain import AdminUser
@@ -72,6 +72,8 @@ async def get_fuel_caller(
 
     # 2. Standard tenant User authentication (verified against SECRET_KEY and auth_sessions)
     user = await get_current_user(token=token, db=db)
+    if user.role == UserRole.DRIVER or getattr(user, "user_type", None) == "DRIVER":
+        raise HTTPException(status_code=403, detail="Drivers cannot access fleet fuel monitoring APIs.")
     return user
 
 
@@ -123,7 +125,7 @@ async def get_admin_fuel_transaction(
 async def get_vehicle_fuel_state(
     vehicle_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("fuel.view"))
 ) -> FuelStateResponse:
     """Get the current known fuel state for a vehicle."""
     vehicle = await db.get(Vehicle, vehicle_id)
@@ -144,7 +146,7 @@ async def get_vehicle_fuel_history(
     vehicle_id: int,
     limit: int = 100,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_permission("fuel.view"))
 ) -> FuelHistoryResponse:
     """Get the fuel transaction history for a vehicle."""
     vehicle = await db.get(Vehicle, vehicle_id)

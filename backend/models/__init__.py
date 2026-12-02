@@ -11,6 +11,16 @@ Import ORDER matters:
 from models.company import Company
 from models.company_intelligence_config import CompanyIntelligenceConfig
 from models.user import User
+from models.iam_domain import (
+    Department,
+    RbacPermission,
+    TenantRole,
+    TenantRolePermission,
+    UserRoleAssignment,
+    UserPermissionOverride,
+    UserInvitation,
+    IamAuditLog,
+)
 from models.auth_session import AuthSession
 from models.password_reset_token import PasswordResetToken
 from models.owner_pairing_token import OwnerPairingToken

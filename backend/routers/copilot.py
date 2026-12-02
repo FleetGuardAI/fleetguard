@@ -8,7 +8,7 @@ import logging
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from services.auth_service import get_current_user, requires_role
+from services.auth_service import get_current_user, requires_role, require_any_permission
 from models.user import User, UserRole
 from database import get_read_uow
 from infrastructure.uow import AbstractUnitOfWork
@@ -26,7 +26,11 @@ from infrastructure.llm.provider import LLMValidationError, LLMServiceUnavailabl
 from services.copilot_service import CopilotService
 
 
-router = APIRouter(prefix="/copilot", tags=["Copilot"])
+router = APIRouter(
+    prefix="/copilot",
+    tags=["Copilot"],
+    dependencies=[Depends(require_any_permission("dashboard.view", "vehicles.view", "drivers.view", "trips.view", "expenses.view", "maintenance.view"))],
+)
 logger = logging.getLogger("fleetguard.routers.copilot")
 _COPILOT_ROLES = (
     UserRole.COMPANY_ADMIN,

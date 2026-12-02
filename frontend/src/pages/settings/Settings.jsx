@@ -162,18 +162,25 @@ export default function Settings() {
 
   const [restoring, setRestoring] = useState(false);
   const handleRestore = async () => {
-    setRestoring(false);
-    // Simulating file trigger
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json';
-    input.onchange = async () => {
+    input.onchange = async (event) => {
+      const file = event.target?.files?.[0];
+      if (!file) return;
       setRestoring(true);
       try {
-        await new Promise(resolve => setTimeout(resolve, 1200));
-        success('Restore Successful', 'Database settings imported and configurations synced.');
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        if (!parsed?.settings) {
+          throw new Error('Missing settings payload in backup file.');
+        }
+        const restoredCompany = parsed.settings.companyName || companyName;
+        await saveSettings({ companyName: restoredCompany, primaryContact });
+        setCompanyName(restoredCompany);
+        success('Restore Successful', 'Backup settings validated and synced with backend.');
       } catch (e) {
-        error('Import Failed', 'Invalid JSON backup schema.');
+        error('Import Failed', e.message || 'Invalid JSON backup schema.');
       } finally {
         setRestoring(false);
       }

@@ -52,9 +52,21 @@ function persistAuth(accessToken, tokenType = 'bearer', rememberMe = true) {
   storage.setItem('fleetguard_token_type', tokenType);
 }
 
+function notifyAuthChanged() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('fleetguard:auth-changed'));
+  }
+}
+
+export function persistSessionToken(accessToken, tokenType = 'bearer', rememberMe = true) {
+  clearAuth();
+  persistAuth(accessToken, tokenType, rememberMe);
+}
+
 function persistUser(user, rememberMe = true) {
   const storage = getAuthStorage(rememberMe);
   storage.setItem('fleetguard_user', JSON.stringify(user));
+  notifyAuthChanged();
 }
 
 function getCachedUser() {
@@ -65,7 +77,7 @@ function getCachedUser() {
   return session ? JSON.parse(session) : null;
 }
 
-function clearAuth() {
+export function clearAuth() {
   localStorage.removeItem('fleetguard_token');
   localStorage.removeItem('fleetguard_token_type');
   localStorage.removeItem('fleetguard_user');
@@ -73,6 +85,7 @@ function clearAuth() {
   sessionStorage.removeItem('fleetguard_token');
   sessionStorage.removeItem('fleetguard_token_type');
   sessionStorage.removeItem('fleetguard_user');
+  notifyAuthChanged();
 }
 
 /**
@@ -94,6 +107,7 @@ export async function login(identifier, password, options = {}) {
     email: isEmail ? identifier : null,
     mobile_number: !isEmail ? identifier : null,
     remember_me: rememberMe,
+    platform: 'OWNER_WEB',
   };
 
   const response = await fetch(`${API_BASE}/v1/auth/login`, {
@@ -116,7 +130,7 @@ export async function login(identifier, password, options = {}) {
   // Retrieve details of the authenticated user
   const user = await getCurrentUser(rememberMe);
   if (!user) {
-    throw new Error('Authentication succeeded but user profile could not be retrieved.');
+    throw new Error('Access denied: this portal is for Fleet Owners and Staff. Drivers must use the VAHAN Driver App.');
   }
 
   return { success: true, user };
@@ -246,6 +260,9 @@ export async function logout() {
 function mapAuthUser(data) {
   const backendUser = data?.user || {};
   const backendCompany = data?.company || null;
+  const permissions = Array.isArray(data?.permissions)
+    ? data.permissions
+    : (Array.isArray(backendUser.permissions) ? backendUser.permissions : []);
 
   return {
     ...backendUser,
@@ -256,6 +273,14 @@ function mapAuthUser(data) {
     is_active: backendUser.is_active,
     last_login: backendUser.last_login,
     role: data?.role || backendUser.role,
+    user_type: data?.user_type || backendUser.user_type || 'DASHBOARD_USER',
+    department_id: data?.department_id ?? backendUser.department_id ?? null,
+    department_name: data?.department_name || backendUser.department_name || null,
+    primary_role_id: data?.primary_role_id ?? backendUser.primary_role_id ?? null,
+    role_name: data?.role_name || backendUser.role_name || null,
+    allowed_platforms: data?.allowed_platforms || backendUser.allowed_platforms || ['OWNER_WEB'],
+    account_status: data?.account_status || backendUser.account_status || 'ACTIVE',
+    permissions,
     company: backendCompany,
   };
 }
@@ -288,6 +313,11 @@ export async function getCurrentUser(preferredRememberMe = true) {
 
     const data = await response.json();
     const user = mapAuthUser(data);
+
+    if (user.role === 'DRIVER' || user.user_type === 'DRIVER') {
+      clearAuth();
+      return null;
+    }
 
     persistUser(user, rememberMe ?? preferredRememberMe);
     return user;
@@ -407,7 +437,7 @@ export async function verifyOtp(identifier, req_id, code, options = {}) {
 
   const user = await getCurrentUser(rememberMe);
   if (!user) {
-    throw new Error('Authentication succeeded but user profile could not be retrieved.');
+    throw new Error('Access denied: this portal is for Fleet Owners and Staff. Drivers must use the VAHAN Driver App.');
   }
 
   return { success: true, user };

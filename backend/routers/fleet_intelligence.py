@@ -16,7 +16,7 @@ from schemas.fleet_intelligence import (
     TripPerformanceAnalysis, DataQualityResponse
 )
 from models.user import User
-from services.auth_service import get_current_user
+from services.auth_service import get_current_user, require_any_permission
 from pydantic import BaseModel
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
@@ -31,7 +31,11 @@ class OwnerScores(BaseModel):
     maintenance_score: int
 
 
-router = APIRouter(prefix="/intelligence", tags=["Fleet Intelligence"])
+router = APIRouter(
+    prefix="/intelligence",
+    tags=["Fleet Intelligence"],
+    dependencies=[Depends(require_any_permission("dashboard.view", "vehicles.view", "drivers.view", "fuel.view", "maintenance.view"))],
+)
 
 
 @router.get("/fleet-health", response_model=FleetHealthResponse)

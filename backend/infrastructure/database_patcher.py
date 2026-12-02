@@ -106,6 +106,22 @@ async def apply_schema_patches(session: AsyncSession):
         ],
         "users": [
             ("fcm_token", "VARCHAR(500)"),
+            ("user_type", "VARCHAR(30) DEFAULT 'COMPANY_OWNER'"),
+            ("department_id", "INTEGER"),
+            ("primary_role_id", "INTEGER"),
+            ("allowed_platforms", "JSONB DEFAULT '[\"OWNER_WEB\", \"OWNER_APP\"]'::jsonb"),
+            ("account_status", "VARCHAR(30) DEFAULT 'ACTIVE'"),
+            ("reporting_manager_id", "INTEGER"),
+            ("account_start_date", "DATE"),
+            ("invited_by", "INTEGER"),
+            ("last_login", "TIMESTAMP WITH TIME ZONE"),
+            ("failed_login_attempts", "INTEGER DEFAULT 0"),
+            ("locked_until", "TIMESTAMP WITH TIME ZONE"),
+        ],
+        "auth_sessions": [
+            ("platform", "VARCHAR(30)"),
+            ("ip_address", "VARCHAR(64)"),
+            ("user_agent", "VARCHAR(255)"),
         ],
         "maintenance_records": [
             ("company_id", "INTEGER"),
@@ -138,6 +154,121 @@ async def apply_schema_patches(session: AsyncSession):
     from sqlalchemy.exc import ProgrammingError
     
     try:
+        # Ensure IAM RBAC tables exist safely on Render startup before column patches
+        iam_ddls = [
+            """CREATE TABLE IF NOT EXISTS departments (
+                id SERIAL PRIMARY KEY,
+                company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                name VARCHAR(120) NOT NULL,
+                code VARCHAR(60) NOT NULL,
+                description TEXT,
+                is_system BOOLEAN NOT NULL DEFAULT FALSE,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                CONSTRAINT uq_departments_company_code UNIQUE (company_id, code)
+            )""",
+            """CREATE TABLE IF NOT EXISTS rbac_permissions (
+                id SERIAL PRIMARY KEY,
+                code VARCHAR(100) NOT NULL UNIQUE,
+                module VARCHAR(60) NOT NULL,
+                action VARCHAR(40) NOT NULL,
+                label VARCHAR(120) NOT NULL,
+                description TEXT,
+                is_sensitive BOOLEAN NOT NULL DEFAULT FALSE
+            )""",
+            """CREATE TABLE IF NOT EXISTS tenant_roles (
+                id SERIAL PRIMARY KEY,
+                company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                name VARCHAR(120) NOT NULL,
+                code VARCHAR(80) NOT NULL,
+                description TEXT,
+                department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
+                is_system BOOLEAN NOT NULL DEFAULT FALSE,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                hierarchy_level INTEGER NOT NULL DEFAULT 50,
+                created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                CONSTRAINT uq_tenant_roles_company_code UNIQUE (company_id, code)
+            )""",
+            """CREATE TABLE IF NOT EXISTS tenant_role_permissions (
+                role_id INTEGER NOT NULL REFERENCES tenant_roles(id) ON DELETE CASCADE,
+                permission_id INTEGER NOT NULL REFERENCES rbac_permissions(id) ON DELETE CASCADE,
+                granted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                granted_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (role_id, permission_id)
+            )""",
+            """CREATE TABLE IF NOT EXISTS user_role_assignments (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                role_id INTEGER NOT NULL REFERENCES tenant_roles(id) ON DELETE CASCADE,
+                company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                assigned_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                CONSTRAINT uq_user_role_assignments UNIQUE (user_id, role_id)
+            )""",
+            """CREATE TABLE IF NOT EXISTS user_permission_overrides (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                permission_id INTEGER NOT NULL REFERENCES rbac_permissions(id) ON DELETE CASCADE,
+                company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                effect VARCHAR(10) NOT NULL,
+                reason VARCHAR(255),
+                updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                CONSTRAINT uq_user_permission_override UNIQUE (user_id, permission_id)
+            )""",
+            """CREATE TABLE IF NOT EXISTS user_invitations (
+                id SERIAL PRIMARY KEY,
+                company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                full_name VARCHAR(255) NOT NULL,
+                email VARCHAR(255) NOT NULL,
+                phone_number VARCHAR(20) NOT NULL,
+                department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
+                role_id INTEGER REFERENCES tenant_roles(id) ON DELETE SET NULL,
+                allowed_platforms JSONB NOT NULL DEFAULT '["OWNER_WEB"]'::jsonb,
+                reporting_manager_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                account_start_date DATE,
+                token_hash VARCHAR(128) NOT NULL UNIQUE,
+                qr_token_hash VARCHAR(128),
+                qr_expires_at TIMESTAMP WITH TIME ZONE,
+                status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
+                expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                used_at TIMESTAMP WITH TIME ZONE,
+                revoked_at TIMESTAMP WITH TIME ZONE,
+                created_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                invited_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                resend_count INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+            )""",
+            """CREATE TABLE IF NOT EXISTS iam_audit_logs (
+                id SERIAL PRIMARY KEY,
+                company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                actor_email VARCHAR(255),
+                target_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                action VARCHAR(100) NOT NULL,
+                resource_type VARCHAR(80) NOT NULL,
+                resource_id VARCHAR(80),
+                previous_value JSONB,
+                new_value JSONB,
+                ip_address VARCHAR(64),
+                user_agent VARCHAR(255),
+                result VARCHAR(20) NOT NULL DEFAULT 'SUCCESS',
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+            )""",
+        ]
+        for ddl in iam_ddls:
+            try:
+                await session.execute(text(ddl))
+                await session.commit()
+            except Exception as iam_err:
+                await session.rollback()
+                logger.warning(f"Notice on IAM table check: {iam_err}")
+
         # Ensure permit_entities table exists (execute each statement individually)
         try:
             await session.execute(text("""

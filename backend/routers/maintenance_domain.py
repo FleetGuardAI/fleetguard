@@ -77,14 +77,18 @@ from schemas.maintenance_domain import (
     SparePartStockOperation,
     SparePartUpdate,
 )
-from services.auth_service import get_current_user
+from services.auth_service import get_current_user, require_any_permission
 from services.file_upload_service import storage_service
 from services.maintenance_due_service import MaintenanceDueService
 from services.maintenance_finance import ensure_maintenance_expense
 from services.odometer_service import OdometerService
 from services.realtime_sync import emit_realtime_notification
 
-router = APIRouter(prefix="/v1", tags=["Maintenance Domain"])
+router = APIRouter(
+    prefix="/v1",
+    tags=["Maintenance Domain"],
+    dependencies=[Depends(require_any_permission("maintenance.view", "spare_parts.view"))],
+)
 
 
 def _actor_label(user: User) -> str:

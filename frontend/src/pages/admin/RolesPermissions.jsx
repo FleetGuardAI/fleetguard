@@ -1,207 +1,284 @@
-import React, { useState, useEffect } from 'react';
-import { ShieldAlert, Save, Shield, Settings, Key, HelpCircle } from 'lucide-react';
-import { getRolesMatrix, updateRolePermissions } from '@/api/settingsApi';
-import { Card, CardHeader, CardTitle } from '@/components/ui/Card';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Shield, Save, CopyPlus, Trash2, Plus } from 'lucide-react';
+import iamApi from '@/api/iamApi';
+import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/Button';
-import { Badge } from '@/components/ui/Badge';
+import { Input } from '@/components/ui/Input';
+import { Modal } from '@/components/ui/Modal';
 import { Loader } from '@/components/ui/Loader';
 import { useToast } from '@/components/ui/Toast';
 import { cn } from '@/utils/cn';
 
 export default function RolesPermissions() {
+  const { canAny } = useAuth();
   const { success, error } = useToast();
 
   const [roles, setRoles] = useState([]);
-  const [selectedRoleName, setSelectedRoleName] = useState('');
+  const [modulesMap, setModulesMap] = useState({});
+  const [selectedRoleId, setSelectedRoleId] = useState(null);
+  const [permDraft, setPermDraft] = useState(new Set());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // Current selected role permissions state
-  const [permissions, setPermissions] = useState({});
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newDesc, setNewDesc] = useState('');
 
-  const loadMatrix = async () => {
+  const canManage = canAny(['roles.create', 'roles.update', 'roles.manage']);
+
+  const loadMatrix = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await getRolesMatrix();
-      setRoles(data);
-      if (data.length > 0) {
-        setSelectedRoleName(data[0].role);
-        setPermissions(data[0].permissions);
+      const [rolesRes, catRes] = await Promise.all([
+        iamApi.listRoles(),
+        iamApi.getPermissionsCatalog(),
+      ]);
+      const roleList = rolesRes?.roles || [];
+      setRoles(roleList);
+      setModulesMap(catRes?.modules || {});
+      if (roleList.length > 0) {
+        const target = roleList.find((r) => r.id === selectedRoleId) || roleList[0];
+        setSelectedRoleId(target.id);
+        setPermDraft(new Set(target.permissions || []));
       }
     } catch (e) {
-      error('Load Error', 'Failed to retrieve permissions matrix.');
+      error('Load Error', e.message || 'Failed to load permissions matrix.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedRoleId, error]);
 
   useEffect(() => {
     loadMatrix();
-  }, []);
+  }, [loadMatrix]);
 
-  const handleRoleSelect = (roleName) => {
-    setSelectedRoleName(roleName);
-    const target = roles.find(r => r.role === roleName);
-    if (target) {
-      setPermissions(target.permissions);
-    }
-  };
+  const selectedRole = useMemo(
+    () => roles.find((r) => r.id === selectedRoleId) || null,
+    [roles, selectedRoleId]
+  );
 
-  const handlePermissionChange = (module, action, checked) => {
-    setPermissions(prev => {
-      const currentActions = prev[module] || [];
-      const updatedActions = checked
-        ? [...currentActions, action]
-        : currentActions.filter(a => a !== action);
-      
-      return {
-        ...prev,
-        [module]: updatedActions
-      };
-    });
+  const handleSelectRole = (role) => {
+    setSelectedRoleId(role.id);
+    setPermDraft(new Set(role.permissions || []));
   };
 
   const handleSaveMatrix = async () => {
+    if (!selectedRole) return;
     setSaving(true);
     try {
-      await updateRolePermissions(selectedRoleName, permissions);
-      // Update local state roles
-      setRoles(prev => prev.map(r => r.role === selectedRoleName ? { ...r, permissions } : r));
-      success('Matrix Updated', `Permissions for role ${selectedRoleName} saved successfully.`);
+      const updated = await iamApi.updateRole(selectedRole.id, {
+        permission_codes: Array.from(permDraft),
+      });
+      setRoles((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      success('Matrix Updated', `Permissions saved for "${selectedRole.name}".`);
     } catch (e) {
-      error('Save Failed', 'Failed to update permissions matrix.');
+      error('Save Failed', e.message || 'Could not save role permissions.');
     } finally {
       setSaving(false);
     }
   };
 
-  const modules = [
-    { key: 'dashboard', label: 'Overview Dashboard' },
-    { key: 'vehicles', label: 'Vehicles Module' },
-    { key: 'drivers', label: 'Drivers Registry' },
-    { key: 'trips', label: 'Trips & Dispatch' },
-    { key: 'fuel', label: 'Fuel Logs & Telematics' },
-    { key: 'expenses', label: 'Expenses Claims' },
-    { key: 'payments', label: 'Payments & Vendors' },
-    { key: 'maintenance', label: 'Maintenance Logs' },
-    { key: 'documents', label: 'Documents Repository' },
-    { key: 'system', label: 'System Settings' }
-  ];
-
-  const actions = [
-    { key: 'view', label: 'Read / View' },
-    { key: 'create', label: 'Write / Create' },
-    { key: 'edit', label: 'Modify / Edit' },
-    { key: 'delete', label: 'Archive / Delete' }
-  ];
+  const handleCreateRole = async (e) => {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    try {
+      const created = await iamApi.createRole({
+        name: newName.trim(),
+        description: newDesc.trim() || null,
+        permission_codes: ['dashboard.view'],
+      });
+      setCreateOpen(false);
+      setNewName('');
+      setNewDesc('');
+      setSelectedRoleId(created.id);
+      setPermDraft(new Set(created.permissions || []));
+      success('Custom Role Created', `Role "${created.name}" created.`);
+      loadMatrix();
+    } catch (e) {
+      error('Create Failed', e.message || 'Could not create custom role.');
+    }
+  };
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center py-24">
-        <Loader size="lg" />
-      </div>
-    );
+    return <div className="flex items-center justify-center py-24"><Loader size="lg" /></div>;
   }
 
-  const selectedRole = roles.find(r => r.role === selectedRoleName);
-
   return (
-    <div className="space-y-6">
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-6 max-w-[1440px] mx-auto">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content flex items-center gap-2">
-            <Shield className="h-6 w-6" />
-            Roles & Permissions Matrix
+          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+            <Shield className="w-6 h-6 text-[#0F9D58]" />
+            Roles &amp; 20-Module Permission Matrix
           </h1>
-          <p className="text-sm text-content-secondary mt-0.5">Customize operational capabilities, disable actions, and secure company assets.</p>
+          <p className="text-sm text-slate-500 mt-1">
+            Configure least-privilege access templates for Fleet, Finance, Maintenance, Compliance, and Dispatch teams.
+          </p>
+        </div>
+        {canManage && (
+          <Button onClick={() => setCreateOpen(true)} className="bg-[#0F9D58] hover:bg-[#087540] text-white gap-2">
+            <Plus className="w-4 h-4" /> Create Custom Role
+          </Button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-4 space-y-2.5">
+          {roles.map((r) => {
+            const active = r.id === selectedRoleId;
+            return (
+              <button
+                key={r.id}
+                onClick={() => handleSelectRole(r)}
+                className={cn(
+                  'w-full text-left p-4 rounded-2xl border transition-all bg-white',
+                  active ? 'border-[#0F9D58] ring-2 ring-emerald-500/15 shadow-sm' : 'border-slate-200 hover:border-emerald-200'
+                )}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900">{r.name}</span>
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-50 text-[#087540] font-semibold">
+                    {r.permissions?.length || 0} perms
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-1">{r.description}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-5">
+          {selectedRole && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">{selectedRole.name}</h2>
+                  <p className="text-xs text-slate-500">
+                    Code: <code className="font-mono">{selectedRole.code}</code> · {selectedRole.user_count} assigned user(s)
+                  </p>
+                </div>
+                {canManage && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        try {
+                          const dup = await iamApi.duplicateRole(selectedRole.id);
+                          setSelectedRoleId(dup.id);
+                          success('Duplicated', `Created "${dup.name}".`);
+                          loadMatrix();
+                        } catch (e) {
+                          error('Duplicate Error', e.message);
+                        }
+                      }}
+                      className="gap-1.5"
+                    >
+                      <CopyPlus className="w-3.5 h-3.5" /> Duplicate
+                    </Button>
+                    {!selectedRole.is_system && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-red-600"
+                        onClick={async () => {
+                          try {
+                            await iamApi.deleteRole(selectedRole.id);
+                            setSelectedRoleId(null);
+                            success('Deleted', 'Role removed.');
+                            loadMatrix();
+                          } catch (e) {
+                            error('Delete Blocked', e.message);
+                          }
+                        }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Delete
+                      </Button>
+                    )}
+                    {selectedRole.code !== 'COMPANY_OWNER' && (
+                      <Button size="sm" loading={saving} onClick={handleSaveMatrix} className="bg-[#0F9D58] hover:bg-[#087540] text-white gap-1.5">
+                        <Save className="w-3.5 h-3.5" /> Save Permissions
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {Object.entries(modulesMap).map(([modName, perms]) => {
+                  const disabled = !canManage || selectedRole.code === 'COMPANY_OWNER';
+                  const allOn = perms.every((p) => permDraft.has(p.code));
+                  return (
+                    <div key={modName} className="rounded-xl border border-slate-200 p-3.5 bg-slate-50/60 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                          {modName.replace('_', ' ')}
+                        </span>
+                        {!disabled && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPermDraft((prev) => {
+                                const next = new Set(prev);
+                                perms.forEach((p) => (allOn ? next.delete(p.code) : next.add(p.code)));
+                                return next;
+                              });
+                            }}
+                            className="text-[11px] font-semibold text-[#0F9D58] hover:underline"
+                          >
+                            {allOn ? 'Clear' : 'Select All'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        {perms.map((p) => {
+                          const checked = permDraft.has(p.code);
+                          return (
+                            <label key={p.code} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer py-0.5">
+                              <input
+                                type="checkbox"
+                                disabled={disabled}
+                                checked={checked}
+                                onChange={() => {
+                                  setPermDraft((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(p.code)) next.delete(p.code);
+                                    else next.add(p.code);
+                                    return next;
+                                  });
+                                }}
+                                className="rounded text-[#0F9D58]"
+                              />
+                              <span>{p.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        {/* Role list sidebar */}
-        <div className="lg:col-span-1 space-y-3">
-          <span className="text-xs font-bold text-content-secondary uppercase tracking-wider block">System Roles</span>
-          {roles.map((r) => (
-            <button
-              key={r.role}
-              onClick={() => handleRoleSelect(r.role)}
-              className={cn(
-                "w-full text-left p-4 rounded-xl border transition-all duration-200",
-                selectedRoleName === r.role
-                  ? "border-brand-600 bg-brand-50/20 text-brand-600"
-                  : "border-border text-content hover:bg-slate-50:bg-slate-800/40"
-              )}
-            >
-              <span className="font-semibold block">{r.role}</span>
-              <span className="text-xs text-content-secondary mt-1 block leading-normal">{r.description}</span>
-            </button>
-          ))}
-        </div>
-
-        {/* Matrix Grid */}
-        <Card className="lg:col-span-3 space-y-6">
-          <div className="flex justify-between items-center border-b border-border pb-3">
-            <div>
-              <h2 className="text-lg font-bold text-content">{selectedRoleName} Permissions</h2>
-              <p className="text-xs text-content-secondary mt-0.5">Fine-tune read/write controls for operational modules.</p>
-            </div>
-            <Button
-              variant="primary"
-              icon={<Save className="h-4 w-4" />}
-              loading={saving}
-              onClick={handleSaveMatrix}
-            >
-              Save Matrix Changes
-            </Button>
+      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Create Custom Role">
+        <form onSubmit={handleCreateRole} className="p-6 space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Role Name *</label>
+            <Input required value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Yard Supervisor" />
           </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-border">
-                  <th className="pb-3 text-xs font-bold text-content-secondary uppercase w-1/3">Module / Feature Section</th>
-                  {actions.map(act => (
-                    <th key={act.key} className="pb-3 text-xs font-bold text-content-secondary uppercase text-center w-1/6">
-                      {act.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {modules.map((mod) => (
-                  <tr key={mod.key} className="border-b border-border hover:bg-slate-50/50:bg-slate-800/10">
-                    <td className="py-4">
-                      <span className="text-sm font-semibold text-content block">{mod.label}</span>
-                      <span className="text-[10px] text-content-muted font-mono block mt-0.5">{mod.key}</span>
-                    </td>
-                    {actions.map((act) => {
-                      const hasPerm = (permissions[mod.key] || []).includes(act.key);
-                      return (
-                        <td key={act.key} className="py-4 text-center">
-                          <input
-                            type="checkbox"
-                            checked={hasPerm}
-                            onChange={(e) => handlePermissionChange(mod.key, act.key, e.target.checked)}
-                            className="rounded border-border text-brand-600 focus:ring-brand-500/20 h-4 w-4 cursor-pointer"
-                          />
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
+            <Input value={newDesc} onChange={(e) => setNewDesc(e.target.value)} placeholder="Scope of responsibilities" />
           </div>
-
-          <div className="p-4 bg-slate-50 border border-border rounded-xl flex gap-3 text-xs text-content-secondary">
-            <HelpCircle className="h-5 w-5 text-brand-600 flex-shrink-0" />
-            <p className="leading-relaxed">
-              Permissions modifications apply instantly to all co-users assigned to this role. Revoking view permissions will hide sidebar navigation items.
-            </p>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Button type="submit" className="bg-[#0F9D58] hover:bg-[#087540] text-white">Create</Button>
           </div>
-        </Card>
-      </div>
+        </form>
+      </Modal>
     </div>
   );
 }

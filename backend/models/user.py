@@ -7,9 +7,9 @@ company registration. All other users are created by the admin later.
 """
 
 import enum
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, func
+from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Integer, JSON, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import Optional, TYPE_CHECKING
 
@@ -76,11 +76,58 @@ class User(Base):
     )
 
     role: Mapped[UserRole] = mapped_column(
-        Enum(UserRole, native_enum=False, length=20),
+        Enum(UserRole, native_enum=False, length=50),
         nullable=False,
         default=UserRole.COMPANY_ADMIN,
         comment="Access level / permission role"
     )
+
+    user_type: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="COMPANY_OWNER",
+        index=True,
+        comment="Identity classification: PLATFORM_ADMIN, COMPANY_OWNER, COMPANY_EMPLOYEE, DRIVER",
+    )
+    department_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("departments.id", ondelete="SET NULL", use_alter=True, name="fk_users_department_id"),
+        nullable=True,
+        index=True,
+    )
+    primary_role_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("tenant_roles.id", ondelete="SET NULL", use_alter=True, name="fk_users_primary_role_id"),
+        nullable=True,
+        index=True,
+    )
+    allowed_platforms: Mapped[list[str]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=lambda: ["OWNER_WEB", "OWNER_APP"],
+        comment="Authorized platforms: OWNER_WEB, OWNER_APP, DRIVER_APP, API_SERVICE",
+    )
+    account_status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="ACTIVE",
+        index=True,
+        comment="ACTIVE, INACTIVE, SUSPENDED, PENDING_INVITATION",
+    )
+    reporting_manager_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", use_alter=True, name="fk_users_reporting_manager_id"),
+        nullable=True,
+    )
+    account_start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    invited_by: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", use_alter=True, name="fk_users_invited_by"),
+        nullable=True,
+    )
+    last_login: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    failed_login_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True,

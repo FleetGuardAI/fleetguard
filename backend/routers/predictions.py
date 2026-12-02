@@ -3,7 +3,9 @@ FleetGuard — Predictions & AI/ML Router
 API endpoints for executing real-time breakdown risk, RUL, fuel fraud, driver safety, and tyre wear calculations.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from models.user import User
+from services.auth_service import require_any_permission
 from services.prediction_service import (
     BreakdownRiskRequest, BreakdownRiskResponse, calculate_breakdown_risk,
     RULRequest, RULResponse, calculate_component_rul,
@@ -12,7 +14,11 @@ from services.prediction_service import (
     TyreWearRequest, TyreWearResponse, predict_tyre_wear
 )
 
-router = APIRouter(prefix="/predictions", tags=["Predictive Analytics & AI Engine"])
+router = APIRouter(
+    prefix="/predictions",
+    tags=["Predictive Analytics & AI Engine"],
+    dependencies=[Depends(require_any_permission("dashboard.view", "vehicles.view", "drivers.view", "fuel.view", "maintenance.view"))],
+)
 
 
 @router.post("/breakdown-risk", response_model=BreakdownRiskResponse)

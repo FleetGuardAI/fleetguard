@@ -63,7 +63,7 @@ class _AuthInterceptor extends Interceptor {
 
   @override
   Future<void> onError(DioException err, ErrorInterceptorHandler handler) async {
-    if (err.response?.statusCode == 401 || err.response?.statusCode == 403) {
+    if (err.response?.statusCode == 401) {
       if (err.requestOptions.path.contains('/auth/refresh')) {
         await _logout();
         return handler.next(err);

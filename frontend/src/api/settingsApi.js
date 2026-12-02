@@ -46,70 +46,46 @@ export async function saveSettings(data) {
   return { success: true, updatedSettings: updated };
 }
 
-// Admin: Users from Driver Domain / Auth
-export async function getAdminUsers() {
-  try {
-    const drivers = await api.drivers.list() || [];
-    return drivers.map(d => ({
-      id: d.id,
-      name: d.name,
-      email: d.email || `${d.name.toLowerCase().replace(/\s+/g, '.')}@fleetguard.com`,
-      role: 'Fleet Manager',
-      status: (d.status || 'ACTIVE').toLowerCase(),
-      platform: ['Mobile User', 'PC User', 'Both'][Math.floor(Math.random() * 3)],
-    }));
-  } catch {
-    return [];
-  }
+import iamApi from './iamApi';
+
+// Admin: System Users from Enterprise IAM API
+export async function getAdminUsers(params = {}) {
+  const res = await iamApi.listUsers(params);
+  return res?.users || [];
 }
 
 export async function addAdminUser(data) {
-  return { id: Date.now(), status: 'active', ...data };
+  return iamApi.createInvitation(data);
 }
 
 export async function toggleAdminUserStatus(id, newStatus) {
-  return { id, status: newStatus || 'inactive' };
+  const st = (newStatus || 'INACTIVE').toUpperCase();
+  return iamApi.updateUserStatus(id, { account_status: st });
 }
 
 // Admin: Roles & Permissions Matrix
 export async function getRolesMatrix() {
-  return [
-    { role: 'COMPANY_ADMIN', description: 'Full access to all fleet, operational, and financial controls.', permissions: ['all'] },
-    { role: 'FLEET_MANAGER', description: 'Access to vehicle tracking, driver dispatches, and maintenance logs.', permissions: ['vehicles', 'drivers', 'trips', 'maintenance'] },
-    { role: 'DISPATCHER', description: 'Access to trip dispatches and driver communications.', permissions: ['trips', 'drivers'] },
-  ];
+  const [rolesRes, catalogRes] = await Promise.all([
+    iamApi.listRoles(),
+    iamApi.getPermissionsCatalog(),
+  ]);
+  return {
+    roles: rolesRes?.roles || [],
+    modules: catalogRes?.modules || {},
+    catalog: catalogRes?.catalog || [],
+  };
 }
 
-export async function updateRolePermissions(roleName, permissions) {
-  return { role: roleName, permissions };
+export async function updateRolePermissions(roleId, permissions) {
+  return iamApi.updateRole(roleId, { permission_codes: permissions });
 }
 
-// Admin: Audit Logs from Operational Events
-export async function getAuditLogs() {
-  try {
-    const events = await api.events.list({ limit: 50 }) || [];
-    return events.map(e => ({
-      id: `AUD-${e.id}`,
-      user: e.actor_id || 'System Admin',
-      action: e.event_type,
-      details: e.payload?.description || `Entity ${e.entity_type} ${e.entity_id}`,
-      timestamp: e.timestamp || e.created_at || new Date().toISOString(),
-      ip: '127.0.0.1',
-    }));
-  } catch {
-    return [];
-  }
+// Admin: Audit Logs from IAM Audit API
+export async function getAuditLogs(params = {}) {
+  const res = await iamApi.listAuditLogs(params);
+  return res?.logs || [];
 }
 
-export async function addAuditLog(action, details) {
-  try {
-    await api.events.create({
-      event_type: action.toLowerCase().replace(/\s+/g, '.'),
-      domain: 'system',
-      payload: { details },
-    });
-  } catch {
-    // Ignore
-  }
-  return { id: `AUD-${Date.now()}`, action, details, timestamp: new Date().toISOString() };
+export async function addAuditLog() {
+  return null;
 }

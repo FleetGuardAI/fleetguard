@@ -659,9 +659,21 @@ const api = {
   
   // ── Generic REST Methods ───────────────────────────────
   get: (url, options = {}) => request(url, { ...options, method: 'GET' }),
-  post: (url, body, options = {}) => request(url, { ...options, method: 'POST', body: body ? JSON.stringify(body) : undefined }),
-  put: (url, body, options = {}) => request(url, { ...options, method: 'PUT', body: body ? JSON.stringify(body) : undefined }),
-  patch: (url, body, options = {}) => request(url, { ...options, method: 'PATCH', body: body ? JSON.stringify(body) : undefined }),
+  post: (url, body, options = {}) => request(url, {
+    ...options,
+    method: 'POST',
+    body: body === undefined || body === null ? undefined : (body instanceof FormData ? body : JSON.stringify(body)),
+  }),
+  put: (url, body, options = {}) => request(url, {
+    ...options,
+    method: 'PUT',
+    body: body === undefined || body === null ? undefined : (body instanceof FormData ? body : JSON.stringify(body)),
+  }),
+  patch: (url, body, options = {}) => request(url, {
+    ...options,
+    method: 'PATCH',
+    body: body === undefined || body === null ? undefined : (body instanceof FormData ? body : JSON.stringify(body)),
+  }),
   delete: (url, options = {}) => request(url, { ...options, method: 'DELETE' }),
 };
 

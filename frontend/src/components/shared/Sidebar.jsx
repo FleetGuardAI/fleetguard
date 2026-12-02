@@ -3,13 +3,14 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, Truck, Users, Route, Fuel, Receipt, Bell, Settings,
   LogOut, CreditCard, Wrench, FileText, AlertTriangle, BarChart3, User,
-  Cpu, MessageSquare, X, QrCode, Navigation
+  Cpu, MessageSquare, X, QrCode, Navigation, Shield
 } from 'lucide-react';
 import { useIsMobile } from '@/hooks/useMediaQuery';
 import { cn } from '@/utils/cn';
 import { getInitials } from '@/utils/formatters';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { logout } from '@/api/authApi';
+import { useAuth } from '@/context/AuthContext';
 
 const SIDEBAR_WIDTH = 240;
 
@@ -32,50 +33,57 @@ const iconMap = {
   User: <User className="h-[18px] w-[18px]" />,
   Settings: <Settings className="h-[18px] w-[18px]" />,
   QrCode: <QrCode className="h-[18px] w-[18px]" />,
+  Shield: <Shield className="h-[18px] w-[18px]" />,
 };
 
 const navSections = [
   {
     section: 'OVERVIEW',
     items: [
-      { label: 'Dashboard', path: '/dashboard', icon: 'LayoutDashboard' },
-      { label: 'Reports & Analytics', path: '/dashboard/reports', icon: 'BarChart3' },
+      { label: 'Dashboard', path: '/dashboard', icon: 'LayoutDashboard', permissions: ['dashboard.view'] },
+      { label: 'Reports & Analytics', path: '/dashboard/reports', icon: 'BarChart3', permissions: ['reports.view', 'reports.generate'] },
     ],
   },
   {
     section: 'FLEET',
     items: [
-      { label: 'Vehicles', path: '/dashboard/vehicles', icon: 'Truck' },
-      { label: 'Drivers', path: '/dashboard/drivers', icon: 'Users' },
-      { label: 'Hardware Assets', path: '/dashboard/assets', icon: 'Cpu' },
-      { label: 'Documents', path: '/dashboard/documents', icon: 'FileText' },
+      { label: 'Vehicles', path: '/dashboard/vehicles', icon: 'Truck', permissions: ['vehicles.view'] },
+      { label: 'Drivers', path: '/dashboard/drivers', icon: 'Users', permissions: ['drivers.view'] },
+      { label: 'Hardware Assets', path: '/dashboard/assets', icon: 'Cpu', permissions: ['hardware_assets.view'] },
+      { label: 'Documents', path: '/dashboard/documents', icon: 'FileText', permissions: ['documents.view'] },
     ],
   },
   {
     section: 'OPERATIONS',
     items: [
-      { label: 'Trips', path: '/dashboard/trips', icon: 'Route' },
-      { label: 'Fuel Management', path: '/dashboard/fuel', icon: 'Fuel' },
-      { label: 'Expense Management', path: '/dashboard/expenses', icon: 'Receipt' },
-      { label: 'Payments', path: '/dashboard/payments', icon: 'CreditCard' },
-      { label: 'Maintenance', path: '/dashboard/maintenance', icon: 'Wrench' },
+      { label: 'Trips', path: '/dashboard/trips', icon: 'Route', permissions: ['trips.view'] },
+      { label: 'Fuel Management', path: '/dashboard/fuel', icon: 'Fuel', permissions: ['fuel.view'] },
+      { label: 'Expense Management', path: '/dashboard/expenses', icon: 'Receipt', permissions: ['expenses.view'] },
+      { label: 'Payments', path: '/dashboard/payments', icon: 'CreditCard', permissions: ['payments.view', 'vendors.view'] },
+      { label: 'Maintenance', path: '/dashboard/maintenance', icon: 'Wrench', permissions: ['maintenance.view', 'spare_parts.view'] },
     ],
   },
   {
     section: 'SYSTEM',
     items: [
-      { label: 'System Users', path: '/dashboard/admin/users', icon: 'Users' },
-      { label: 'Audit Logs', path: '/dashboard/admin/audit', icon: 'FileText' },
-      { label: 'Settings', path: '/dashboard/settings', icon: 'Settings' },
+      { label: 'System Users', path: '/dashboard/admin/users', icon: 'Users', permissions: ['users.view', 'users.manage'] },
+      { label: 'Roles & Permissions', path: '/dashboard/admin/roles', icon: 'Shield', permissions: ['roles.view', 'roles.manage'] },
+      { label: 'Audit Logs', path: '/dashboard/admin/audit', icon: 'FileText', permissions: ['audit_logs.view', 'audit_logs.export'] },
+      { label: 'Settings', path: '/dashboard/settings', icon: 'Settings', permissions: ['company_settings.view', 'company_settings.update'] },
     ],
   },
 ];
 
 export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }) {
   const { t } = useLanguage();
-  const [user, setUser] = useState({ name: 'Dev1', role: 'Company Admin' });
+  const { user: authUser, canAny, logout: authLogout } = useAuth();
+  const [user, setUser] = useState({ name: 'Team Member', role: 'User' });
 
   useEffect(() => {
+    if (authUser) {
+      setUser(authUser);
+      return;
+    }
     const handleUserUpdate = () => {
       try {
         const cached = (typeof localStorage !== 'undefined' && typeof localStorage?.getItem === 'function' ? localStorage.getItem('fleetguard_user') : null) ||
@@ -90,16 +98,23 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }) {
     handleUserUpdate();
     window.addEventListener('storage', handleUserUpdate);
     return () => window.removeEventListener('storage', handleUserUpdate);
-  }, []);
+  }, [authUser]);
 
   const location = useLocation();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
 
   const handleLogout = async () => {
-    await logout();
+    await (authLogout ? authLogout() : logout());
     navigate('/login');
   };
+
+  const visibleSections = navSections
+    .map((sec) => ({
+      ...sec,
+      items: sec.items.filter((item) => !item.permissions || canAny(item.permissions)),
+    }))
+    .filter((sec) => sec.items.length > 0);
 
   const sidebarContent = (
     <div className="flex flex-col h-full overflow-hidden select-none">
@@ -119,7 +134,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }) {
 
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto py-5 px-3 space-y-6 fg-scrollbar" role="navigation" aria-label="Main navigation">
-        {navSections.map(section => (
+        {visibleSections.map(section => (
           <div key={section.section} className="space-y-0.5">
             <p className="px-3 mb-2 text-[10px] font-semibold uppercase tracking-[0.15em] text-content-muted">
               {t(section.section)}
@@ -157,15 +172,30 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }) {
 
       {/* Support & Logout Action */}
       <div className="p-4 mt-auto border-t border-border space-y-2">
-        <button
-          type="button"
-          onClick={() => navigate('/dashboard/support')}
-          className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-surface-tertiary hover:bg-brand-50 border border-border text-sm font-medium text-content-secondary hover:text-brand-600 transition-all duration-200 group"
-          aria-label="Open support"
-        >
-          <Settings className="w-4 h-4 group-hover:rotate-45 transition-transform duration-300" />
-          {t("Support")}
-        </button>
+        {user?.name && (
+          <div className="px-2.5 py-2 rounded-xl bg-emerald-50/70 border border-emerald-100 flex items-center gap-2.5 mb-1">
+            <div className="w-7 h-7 rounded-lg bg-[#0F9D58] text-white text-[11px] font-bold flex items-center justify-center flex-shrink-0">
+              {getInitials(user.name)}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-800 truncate">{user.name}</p>
+              <p className="text-[10px] font-medium text-emerald-700 truncate">
+                {user.role_name || user.role || 'Staff'}
+              </p>
+            </div>
+          </div>
+        )}
+        {canAny(['support.view', 'support.create', 'support.manage']) && (
+          <button
+            type="button"
+            onClick={() => navigate('/dashboard/support')}
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-surface-tertiary hover:bg-brand-50 border border-border text-sm font-medium text-content-secondary hover:text-brand-600 transition-all duration-200 group"
+            aria-label="Open support"
+          >
+            <Settings className="w-4 h-4 group-hover:rotate-45 transition-transform duration-300" />
+            {t("Support")}
+          </button>
+        )}
         <button
           type="button"
           onClick={handleLogout}
