@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -139,26 +140,27 @@ class ApiClient {
   }
 }
 
-/// Attaches JWT Bearer token to every request
+/// Attaches JWT Bearer token and automatically refreshes expired tokens once.
 class _AuthInterceptor extends Interceptor {
-
   _AuthInterceptor(this._ref);
-  // ignore: unused_field
   final Ref _ref;
+  static Completer<String?>? _refreshCompleter;
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
-    // Skip auth for public endpoints
     final publicPaths = [
       ApiEndpoints.verifyInvite,
       ApiEndpoints.sendOtp,
+      ApiEndpoints.resendOtp,
       ApiEndpoints.verifyOtp,
+      ApiEndpoints.refreshToken,
+      ApiEndpoints.resolveQr,
     ];
 
     final isPublic = publicPaths.any((p) => options.path.contains(p));
     if (!isPublic) {
       final token = await SecureStorage.getAccessToken();
-      if (token != null) {
+      if (token != null && token.isNotEmpty) {
         options.headers['Authorization'] = 'Bearer $token';
       }
     }
@@ -166,22 +168,94 @@ class _AuthInterceptor extends Interceptor {
     handler.next(options);
   }
 
+  Future<String?> _attemptRefreshToken() async {
+    if (_refreshCompleter != null) {
+      return _refreshCompleter!.future;
+    }
+    final completer = Completer<String?>();
+    _refreshCompleter = completer;
+
+    try {
+      final refreshToken = await SecureStorage.getRefreshToken();
+      if (refreshToken == null || refreshToken.isEmpty) {
+        completer.complete(null);
+        return null;
+      }
+
+      final refreshDio = Dio(
+        BaseOptions(
+          baseUrl: AppConfig.apiBaseUrl,
+          connectTimeout: const Duration(seconds: 20),
+          receiveTimeout: const Duration(seconds: 20),
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+        ),
+      );
+
+      final res = await refreshDio.post(
+        ApiEndpoints.refreshToken,
+        data: {'refresh_token': refreshToken},
+      );
+      final data = res.data;
+      if (data is Map && data['access_token'] != null) {
+        final newAccess = data['access_token'].toString();
+        await SecureStorage.setAccessToken(newAccess);
+        if (data['refresh_token'] != null) {
+          await SecureStorage.setRefreshToken(data['refresh_token'].toString());
+        }
+        completer.complete(newAccess);
+        return newAccess;
+      }
+      completer.complete(null);
+      return null;
+    } catch (e) {
+      AppLogger.warning('Token refresh failed: $e');
+      completer.complete(null);
+      return null;
+    } finally {
+      _refreshCompleter = null;
+    }
+  }
+
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
-    AppLogger.error('API Error: ${err.response?.statusCode} on ${err.requestOptions.path}');
-    AppLogger.error('Response: ${err.response?.data}');
-    
-    if (err.response?.statusCode == 401) {
-      // Only logout if the token is truly invalid or expired.
-      // E.g., backend detail message is "Could not validate credentials."
-      final detail = err.response?.data?['detail']?.toString() ?? '';
-      final isAuthPath = err.requestOptions.path.contains('/auth');
-      
-      if (isAuthPath || detail.contains('validate credentials') || detail.contains('expired')) {
-        AppLogger.warning('Auth token expired or invalid, clearing credentials');
-        _ref.read(authServiceProvider).logout();
-      } else {
-        AppLogger.warning('Received 401 on ${err.requestOptions.path}, but it may not be a token expiration. Not logging out.');
+    final statusCode = err.response?.statusCode;
+    final path = err.requestOptions.path;
+    AppLogger.error('API Error: $statusCode on $path');
+
+    final isAuthMutation = path.contains('/send-otp') ||
+        path.contains('/verify-otp') ||
+        path.contains('/refresh-token') ||
+        path.contains('/auth/logout');
+
+    if (statusCode == 401 && !isAuthMutation && err.requestOptions.extra['_retried'] != true) {
+      final newAccess = await _attemptRefreshToken();
+      if (newAccess != null && newAccess.isNotEmpty) {
+        try {
+          final opts = err.requestOptions;
+          opts.extra['_retried'] = true;
+          opts.headers['Authorization'] = 'Bearer $newAccess';
+          final retryRes = await _ref.read(apiClientProvider).dio.fetch(opts);
+          return handler.resolve(retryRes);
+        } catch (retryErr) {
+          if (retryErr is DioException) {
+            return handler.next(retryErr);
+          }
+        }
+      }
+
+      final detail = err.response?.data is Map
+          ? (err.response?.data['detail']?.toString() ?? '')
+          : '';
+      if (path.contains('/auth') ||
+          detail.contains('validate credentials') ||
+          detail.contains('expired') ||
+          detail.contains('Inactive') ||
+          detail.contains('revoked')) {
+        AppLogger.warning('Session expired or revoked, signing out');
+        await _ref.read(authServiceProvider).logout();
       }
     }
     handler.next(err);

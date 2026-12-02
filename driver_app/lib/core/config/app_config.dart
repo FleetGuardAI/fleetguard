@@ -5,6 +5,9 @@
 class AppConfig {
   AppConfig._();
 
+  static const String appName = 'THE VAHAN Driver';
+  static const String appVersion = '1.0.0';
+
   /// Backend API base URL
   static const String apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
@@ -15,7 +18,9 @@ class AppConfig {
   static String get wsBaseUrl {
     final uri = Uri.parse(apiBaseUrl);
     final scheme = uri.scheme == 'https' ? 'wss' : 'ws';
-    return '$scheme://${uri.host}:${uri.port}';
+    return uri.hasPort
+        ? '$scheme://${uri.host}:${uri.port}'
+        : '$scheme://${uri.host}';
   }
 
   /// API version prefix

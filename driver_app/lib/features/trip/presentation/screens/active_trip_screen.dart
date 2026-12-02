@@ -1,12 +1,15 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
-import 'package:geolocator/geolocator.dart';
+import 'dart:math' as math;
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../../../core/config/theme/app_colors.dart';
 import '../../../../core/utils/polyline_decoder.dart';
-import '../../data/tracking_service.dart';
+import '../../../../core/widgets/vahan_widgets.dart';
 import '../../data/trip_repository.dart';
 import '../providers/trip_providers.dart';
 
@@ -24,6 +27,8 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
   String _distanceLeft = '-- km';
   String _eta = '-- min';
   List<LatLng> _routePoints = [];
+  List<LatLng> _stops = [];
+  int? _loadedRouteVersion;
 
   GoogleMapController? _mapController;
   Position? _currentPosition;
@@ -33,45 +38,79 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
   StreamSubscription<Position>? _positionSubscription;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   bool _isOffline = false;
-  late final TrackingService _trackingService;
 
   @override
   void initState() {
     super.initState();
-    _trackingService = ref.read(trackingServiceProvider);
-    _setupMapAndTracking();
+    _setupPositionStream();
     _checkConnectivity();
   }
 
   void _checkConnectivity() {
     _connectivitySubscription = Connectivity().onConnectivityChanged.listen((results) {
-      if (mounted) {
-        final isConnected = results.any((r) => r != ConnectivityResult.none);
-        setState(() {
-          _isOffline = !isConnected;
-        });
-      }
+      if (!mounted) return;
+      final isConnected = results.any((r) => r != ConnectivityResult.none);
+      setState(() => _isOffline = !isConnected);
     });
   }
 
-  Future<void> _setupMapAndTracking() async {
+  Future<void> _setupPositionStream() async {
     try {
-      await _trackingService.startTracking();
+      final lastKnown = await Geolocator.getLastKnownPosition();
+      if (lastKnown != null && mounted) {
+        setState(() {
+          _currentPosition = lastKnown;
+          _recomputeLiveEtaAndMarkers();
+        });
+      }
 
-      _positionSubscription = Geolocator.getPositionStream().listen((Position position) {
-        if (mounted) {
-          setState(() {
-            _currentPosition = position;
-            _updateMarkers();
-          });
-          _mapController?.animateCamera(
-            CameraUpdate.newLatLng(LatLng(position.latitude, position.longitude)),
-          );
-        }
+      _positionSubscription = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 15,
+        ),
+      ).listen((Position position) {
+        if (!mounted) return;
+        setState(() {
+          _currentPosition = position;
+          _recomputeLiveEtaAndMarkers();
+        });
+        _mapController?.animateCamera(
+          CameraUpdate.newLatLng(LatLng(position.latitude, position.longitude)),
+        );
       });
     } catch (e) {
-      debugPrint('Error starting tracking: $e');
+      debugPrint('Position stream setup skipped: $e');
     }
+  }
+
+  double _haversineKm(double lat1, double lon1, double lat2, double lon2) {
+    const r = 6371.0;
+    final dLat = (lat2 - lat1) * math.pi / 180.0;
+    final dLon = (lon2 - lon1) * math.pi / 180.0;
+    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(lat1 * math.pi / 180.0) *
+            math.cos(lat2 * math.pi / 180.0) *
+            math.sin(dLon / 2) *
+            math.sin(dLon / 2);
+    final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+    return r * c;
+  }
+
+  void _recomputeLiveEtaAndMarkers() {
+    if (_currentPosition != null && _destination != null) {
+      final remainingKm = _haversineKm(
+        _currentPosition!.latitude,
+        _currentPosition!.longitude,
+        _destination!.latitude,
+        _destination!.longitude,
+      );
+      _distanceLeft = '${remainingKm.toStringAsFixed(1)} km';
+      final speedKmh = (_currentPosition!.speed > 3.0) ? _currentPosition!.speed * 3.6 : 40.0;
+      final mins = (remainingKm / speedKmh * 60).round();
+      _eta = '$mins min';
+    }
+    _updateMarkers();
   }
 
   void _updateMarkers() {
@@ -82,6 +121,13 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
           position: _origin!,
           icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
           infoWindow: const InfoWindow(title: 'Pickup Location'),
+        ),
+      for (int i = 0; i < _stops.length; i++)
+        Marker(
+          markerId: MarkerId('stop_$i'),
+          position: _stops[i],
+          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
+          infoWindow: InfoWindow(title: 'Waypoint ${i + 1}'),
         ),
       if (_destination != null)
         Marker(
@@ -95,7 +141,7 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
           markerId: const MarkerId('current'),
           position: LatLng(_currentPosition!.latitude, _currentPosition!.longitude),
           icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
-          infoWindow: const InfoWindow(title: 'Current Vehicle Position'),
+          infoWindow: const InfoWindow(title: 'Live Driver Position'),
         ),
     };
 
@@ -104,7 +150,7 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
         Polyline(
           polylineId: const PolylineId('approved_route'),
           points: _routePoints,
-          color: const Color(0xFF1B5E20), // Rich forest green approved corridor
+          color: AppColors.primaryDark,
           width: 5,
         ),
       };
@@ -112,11 +158,69 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
       _polylines = {
         Polyline(
           polylineId: const PolylineId('route_direct'),
-          points: [_origin!, _destination!],
-          color: Colors.blueAccent,
-          width: 3,
+          points: [
+            if (_currentPosition != null)
+              LatLng(_currentPosition!.latitude, _currentPosition!.longitude)
+            else
+              _origin!,
+            ..._stops,
+            _destination!,
+          ],
+          color: AppColors.info,
+          width: 4,
         ),
       };
+    }
+  }
+
+  Future<void> _hydrateRouteData(Map<String, dynamic> trip) async {
+    final routeVersion = trip['approved_route_version_id'] as int?;
+    if (_loadedRouteVersion == routeVersion && _origin != null) return;
+    _loadedRouteVersion = routeVersion;
+
+    final oLat = (trip['origin_lat'] as num?)?.toDouble();
+    final oLng = (trip['origin_lng'] as num?)?.toDouble();
+    final dLat = (trip['destination_lat'] as num?)?.toDouble();
+    final dLng = (trip['destination_lng'] as num?)?.toDouble();
+
+    _origin = (oLat != null && oLng != null) ? LatLng(oLat, oLng) : null;
+    _destination = (dLat != null && dLng != null) ? LatLng(dLat, dLng) : null;
+
+    if (trip['distance_remaining_km'] != null) {
+      _distanceLeft = '${trip['distance_remaining_km']} km';
+    } else if (trip['route_distance_km'] != null) {
+      _distanceLeft = '${trip['route_distance_km']} km';
+    }
+    if (trip['eta_minutes'] != null) {
+      _eta = '${trip['eta_minutes']} min';
+    } else if (trip['route_duration_hours'] != null) {
+      _eta = '${((trip['route_duration_hours'] as num) * 60).round()} min';
+    }
+
+    String? polylineStr = trip['route_polyline']?.toString();
+    final stopsList = <LatLng>[];
+    if (trip['stops'] is List) {
+      for (final s in (trip['stops'] as List)) {
+        if (s is Map && s['lat'] != null && s['lng'] != null) {
+          stopsList.add(LatLng((s['lat'] as num).toDouble(), (s['lng'] as num).toDouble()));
+        }
+      }
+    }
+
+    final activeRoute = await ref.read(tripRepositoryProvider).getActiveRoute(widget.tripId);
+    if (activeRoute != null && activeRoute['route_polyline'] != null) {
+      polylineStr = activeRoute['route_polyline'].toString();
+    }
+
+    if (polylineStr != null && polylineStr.isNotEmpty) {
+      try {
+        _routePoints = decodePolyline(polylineStr);
+      } catch (_) {}
+    }
+    _stops = stopsList;
+
+    if (mounted) {
+      setState(() => _recomputeLiveEtaAndMarkers());
     }
   }
 
@@ -124,23 +228,32 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
   void dispose() {
     _positionSubscription?.cancel();
     _connectivitySubscription?.cancel();
-    _trackingService.stopTracking();
     super.dispose();
   }
 
-  void _launchExternalGoogleMaps() async {
-    if (_origin == null || _destination == null) return;
+  Future<void> _launchExternalGoogleMaps() async {
+    if (_destination == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Destination coordinates unavailable for this trip.'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+      return;
+    }
+
+    final originParam = _currentPosition != null
+        ? '&origin=${_currentPosition!.latitude},${_currentPosition!.longitude}'
+        : '';
     final googleMapsUrl = Uri.parse(
-      'https://www.google.com/maps/dir/?api=1&origin=${_origin!.latitude},${_origin!.longitude}&destination=${_destination!.latitude},${_destination!.longitude}&travelmode=driving',
+      'https://www.google.com/maps/dir/?api=1$originParam&destination=${_destination!.latitude},${_destination!.longitude}&travelmode=driving',
     );
     if (await canLaunchUrl(googleMapsUrl)) {
       await launchUrl(googleMapsUrl, mode: LaunchMode.externalApplication);
-    } else {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not launch external Google Maps navigation')),
-        );
-      }
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not launch external Google Maps navigation')),
+      );
     }
   }
 
@@ -149,13 +262,12 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
     final notesController = TextEditingController();
     bool isSubmitting = false;
 
-    final reasons = [
+    const reasons = [
       {'value': 'ROAD_CLOSED', 'label': 'Road Closed / Construction'},
-      {'value': 'TRAFFIC_DIVERSION', 'label': 'Traffic Police Diversion'},
-      {'value': 'ACCIDENT', 'label': 'Accident Ahead'},
-      {'value': 'VEHICLE_BREAKDOWN', 'label': 'Vehicle Issue / Breakdown'},
-      {'value': 'CUSTOMER_INSTRUCTION', 'label': 'Customer Route Request'},
-      {'value': 'NAVIGATION_ERROR', 'label': 'Navigation Reroute Needed'},
+      {'value': 'TRAFFIC_CONGESTION', 'label': 'Heavy Traffic / Checkpoint'},
+      {'value': 'POLICE_DIVERSION', 'label': 'Traffic Police Diversion'},
+      {'value': 'ACCIDENT_AHEAD', 'label': 'Accident Ahead'},
+      {'value': 'VEHICLE_ISSUE', 'label': 'Vehicle Issue / Breakdown'},
       {'value': 'OTHER', 'label': 'Other Operational Reason'},
     ];
 
@@ -164,12 +276,11 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
       barrierDismissible: !isSubmitting,
       builder: (dialogCtx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Row(
             children: [
-              Icon(Icons.report_problem, color: Colors.amber),
+              Icon(Icons.report_problem, color: AppColors.warning),
               SizedBox(width: 8),
-              Text('Report Obstruction / Detour', style: TextStyle(fontSize: 16)),
+              Expanded(child: Text('Report Obstruction / Detour', style: TextStyle(fontSize: 16))),
             ],
           ),
           content: SingleChildScrollView(
@@ -178,41 +289,28 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Select the reason for taking an alternate path. This updates fleet dispatch and prevents unwarranted deviation alerts.',
-                  style: TextStyle(fontSize: 13, color: Colors.grey),
+                  'Select the reason for an alternate path to notify dispatch and recalculate route.',
+                  style: TextStyle(fontSize: 13, color: AppColors.coolGray),
                 ),
-                const SizedBox(height: 16),
-                const Text('Reason', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                const SizedBox(height: 8),
+                const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
                   initialValue: selectedReason,
                   isExpanded: true,
-                  decoration: InputDecoration(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  items: reasons.map((r) {
-                    return DropdownMenuItem<String>(
-                      value: r['value'],
-                      child: Text(r['label']!, style: const TextStyle(fontSize: 13)),
-                    );
-                  }).toList(),
+                  decoration: const InputDecoration(labelText: 'Reason Category'),
+                  items: reasons
+                      .map((r) => DropdownMenuItem(value: r['value'], child: Text(r['label']!)))
+                      .toList(),
                   onChanged: (val) {
-                    if (val != null) {
-                      setDialogState(() => selectedReason = val);
-                    }
+                    if (val != null) setDialogState(() => selectedReason = val);
                   },
                 ),
-                const SizedBox(height: 16),
-                const Text('Additional Notes (Optional)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                const SizedBox(height: 8),
+                const SizedBox(height: 12),
                 TextField(
                   controller: notesController,
                   maxLines: 2,
-                  decoration: InputDecoration(
-                    hintText: 'e.g., Highway bridge blocked, diverted via state toll road',
-                    hintStyle: const TextStyle(fontSize: 12),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  decoration: const InputDecoration(
+                    labelText: 'Notes (Optional)',
+                    hintText: 'e.g. Bridge closed, taking bypass road',
                   ),
                 ),
               ],
@@ -224,48 +322,41 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1B5E20),
-                foregroundColor: Colors.white,
-              ),
               onPressed: isSubmitting
                   ? null
                   : () async {
                       setDialogState(() => isSubmitting = true);
                       try {
-                        final tripRepo = ref.read(tripRepositoryProvider);
-                        await tripRepo.reportDeviationExplanation(
+                        await ref.read(tripRepositoryProvider).reportDeviationExplanation(
                           widget.tripId,
                           reason: selectedReason,
                           notes: notesController.text.trim(),
+                          currentLat: _currentPosition?.latitude,
+                          currentLng: _currentPosition?.longitude,
                         );
-                        if (dialogCtx.mounted) {
-                          Navigator.pop(dialogCtx);
-                        }
+                        if (dialogCtx.mounted) Navigator.pop(dialogCtx);
                         if (mounted) {
+                          _loadedRouteVersion = null;
+                          ref.invalidate(singleTripProvider(widget.tripId.toString()));
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              backgroundColor: Colors.green,
-                              content: Text('Reason recorded. Fleet manager notified of detour.'),
+                              backgroundColor: AppColors.success,
+                              content: Text('Obstruction reported & dispatch notified.'),
                             ),
                           );
-                          ref.invalidate(singleTripProvider(widget.tripId.toString()));
                         }
                       } catch (err) {
                         setDialogState(() => isSubmitting = false);
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              backgroundColor: Colors.red,
-                              content: Text('Failed to submit report: $err'),
-                            ),
+                            SnackBar(backgroundColor: AppColors.error, content: Text('Failed: $err')),
                           );
                         }
                       }
                     },
               child: isSubmitting
                   ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : const Text('Submit Report'),
+                  : const Text('Submit'),
             ),
           ],
         ),
@@ -279,235 +370,172 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
 
     return tripAsync.when(
       loading: () => Scaffold(
-        appBar: AppBar(title: Text('Live Navigation — Trip #${widget.tripId}')),
-        body: const Center(child: CircularProgressIndicator()),
+        appBar: VahanAppHeader(title: 'Live Navigation — #${widget.tripId}', showBack: true),
+        body: const LoadingState(message: 'Loading approved route...'),
       ),
-      error: (err, stack) => Scaffold(
-        appBar: AppBar(title: Text('Live Navigation — Trip #${widget.tripId}')),
-        body: Center(child: Text('Error: $err')),
+      error: (err, _) => Scaffold(
+        appBar: VahanAppHeader(title: 'Live Navigation — #${widget.tripId}', showBack: true),
+        body: ErrorState(
+          message: err.toString().replaceFirst('Exception: ', ''),
+          onRetry: () => ref.invalidate(singleTripProvider(widget.tripId.toString())),
+        ),
       ),
       data: (trip) {
-        if (_origin == null && trip['origin_lat'] != null && trip['origin_lng'] != null) {
-          _origin = LatLng(trip['origin_lat'], trip['origin_lng']);
-          _destination = LatLng(
-            trip['destination_lat'] ?? _origin!.latitude,
-            trip['destination_lng'] ?? _origin!.longitude,
-          );
-          _distanceLeft = trip['route_distance_km'] != null
-              ? '${trip['route_distance_km']} km'
-              : (trip['total_distance_km'] != null ? '${trip['total_distance_km']} km' : '-- km');
-          _eta = trip['route_duration_hours'] != null
-              ? '${(trip['route_duration_hours'] * 60).round()} min'
-              : (trip['eta_minutes'] != null ? '${trip['eta_minutes']} min' : '-- min');
+        WidgetsBinding.instance.addPostFrameCallback((_) => _hydrateRouteData(trip));
 
-          final polylineStr = trip['route_polyline'] as String?;
-          if (polylineStr != null && polylineStr.isNotEmpty) {
-            try {
-              _routePoints = decodePolyline(polylineStr);
-            } catch (e) {
-              debugPrint('Error decoding polyline: $e');
-            }
-          }
-
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) setState(() => _updateMarkers());
-          });
-        }
-
-        final routeStatus = trip['route_status'] as String? ?? 'APPROVED';
+        final routeStatus = trip['route_status']?.toString() ?? 'APPROVED';
         final isDeviated = routeStatus == 'DEVIATION_SUSPECTED' || routeStatus == 'DEVIATION_CONFIRMED';
+        final mapTarget = _currentPosition != null
+            ? LatLng(_currentPosition!.latitude, _currentPosition!.longitude)
+            : (_destination ?? _origin);
 
         return Scaffold(
-          appBar: AppBar(
-            title: Text('Trip #${widget.tripId} Navigation'),
+          appBar: VahanAppHeader(
+            title: 'Trip #${widget.tripId} Navigation',
+            showBack: true,
             actions: [
               IconButton(
-                icon: const Icon(Icons.directions),
-                tooltip: 'Turn-by-Turn Guidance in Google Maps',
-                onPressed: _origin != null && _destination != null ? _launchExternalGoogleMaps : null,
+                icon: const Icon(Icons.directions_rounded),
+                tooltip: 'Turn-by-Turn in Google Maps',
+                onPressed: _destination != null ? _launchExternalGoogleMaps : null,
               ),
             ],
           ),
           body: Stack(
             children: [
-              // --- Google Map ---
-              if (_origin != null)
+              if (mapTarget != null)
                 GoogleMap(
-                  initialCameraPosition: CameraPosition(
-                    target: _currentPosition != null
-                        ? LatLng(_currentPosition!.latitude, _currentPosition!.longitude)
-                        : _origin!,
-                    zoom: 12.0,
-                  ),
+                  initialCameraPosition: CameraPosition(target: mapTarget, zoom: 11.5),
                   markers: _markers,
                   polylines: _polylines,
                   myLocationEnabled: true,
                   myLocationButtonEnabled: true,
                   compassEnabled: true,
                   mapToolbarEnabled: false,
-                  onMapCreated: (GoogleMapController controller) {
+                  onMapCreated: (controller) {
                     _mapController = controller;
                     _updateMarkers();
                   },
                 )
               else
-                const Center(
-                  child: Text('No coordinates available for this trip.', style: TextStyle(color: Colors.grey)),
+                const EmptyState(
+                  icon: Icons.location_off_rounded,
+                  title: 'Coordinates Unavailable',
+                  subtitle: 'Route coordinates have not been set by dispatch for this trip.',
                 ),
-
-              // --- Top Alerts: Offline / Deviation Status Banner ---
               Positioned(
-                top: 8,
+                top: 10,
                 left: 12,
                 right: 12,
                 child: Column(
                   children: [
                     if (_isOffline)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 6),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: Colors.black87,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
+                      InformationCard(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        borderColor: AppColors.warning,
                         child: const Row(
                           children: [
-                            Icon(Icons.cloud_off, color: Colors.orangeAccent, size: 18),
+                            Icon(Icons.cloud_off, color: AppColors.warning, size: 18),
                             SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'Offline Mode: Showing cached route. Live updates queued.',
-                                style: TextStyle(color: Colors.white, fontSize: 12),
+                                'Offline Mode: Cached route shown. GPS points will sync later.',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (_destination == null)
+                      InformationCard(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        borderColor: AppColors.error,
+                        child: const Row(
+                          children: [
+                            Icon(Icons.warning_rounded, color: AppColors.error, size: 18),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Destination coordinates missing — contact dispatch before starting navigation.',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.error),
                               ),
                             ),
                           ],
                         ),
                       ),
                     if (isDeviated)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: Colors.red.shade700,
-                          borderRadius: BorderRadius.circular(8),
-                          boxShadow: [
-                            BoxShadow(color: Colors.black.withValues(alpha: 0.2), blurRadius: 4, offset: const Offset(0, 2)),
-                          ],
-                        ),
+                      InformationCard(
+                        borderColor: AppColors.error,
                         child: Row(
                           children: [
-                            const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 22),
+                            const Icon(Icons.warning_amber_rounded, color: AppColors.error),
                             const SizedBox(width: 8),
                             const Expanded(
                               child: Text(
-                                'Off Approved Corridor! Maintain course or report detour.',
-                                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                                'Off approved route corridor! Report detour if unavoidable.',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.error),
                               ),
                             ),
-                            ElevatedButton(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.white,
-                                foregroundColor: Colors.red.shade900,
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              onPressed: _showObstructionReportDialog,
-                              child: const Text('Report', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                            ),
+                            TextButton(onPressed: _showObstructionReportDialog, child: const Text('Report')),
                           ],
                         ),
                       ),
                   ],
                 ),
               ),
-
-              // --- Bottom Floating Navigation Card ---
               Positioned(
-                bottom: 24,
-                left: 16,
-                right: 16,
-                child: Card(
-                  elevation: 8,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  child: Padding(
-                    padding: const EdgeInsets.all(16.0),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text('Distance', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                                Text(_distanceLeft, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                              ],
+                bottom: 20,
+                left: 14,
+                right: 14,
+                child: InformationCard(
+                  glass: true,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Remaining', style: TextStyle(fontSize: 11.5, color: AppColors.coolGray)),
+                              Text(_distanceLeft, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                            ],
+                          ),
+                          StatusBadge.fromStatus(routeStatus, compact: true),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              const Text('Live ETA', style: TextStyle(fontSize: 11.5, color: AppColors.coolGray)),
+                              Text(_eta, style: const TextStyle(color: AppColors.primaryDark, fontWeight: FontWeight.w800, fontSize: 16)),
+                            ],
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: PrimaryButton(
+                              label: 'Turn-by-Turn Maps',
+                              icon: Icons.navigation_rounded,
+                              onPressed: _destination != null ? _launchExternalGoogleMaps : null,
                             ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                const Text('Status', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: isDeviated ? Colors.red.shade50 : Colors.green.shade50,
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    routeStatus,
-                                    style: TextStyle(
-                                      color: isDeviated ? Colors.red.shade800 : Colors.green.shade800,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 2,
+                            child: SecondaryButton(
+                              label: 'Detour',
+                              icon: Icons.traffic_rounded,
+                              color: AppColors.warning,
+                              onPressed: _showObstructionReportDialog,
                             ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                const Text('Est. Time', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                                Text(_eta, style: const TextStyle(color: Colors.blue, fontWeight: FontWeight.bold, fontSize: 16)),
-                              ],
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              flex: 3,
-                              child: ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF1B5E20),
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(vertical: 12),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                ),
-                                onPressed: _origin != null && _destination != null ? _launchExternalGoogleMaps : null,
-                                icon: const Icon(Icons.navigation, size: 18),
-                                label: const Text('Start Turn-by-Turn', style: TextStyle(fontSize: 13)),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              flex: 2,
-                              child: OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(vertical: 12),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                ),
-                                onPressed: _showObstructionReportDialog,
-                                icon: const Icon(Icons.traffic, size: 16, color: Colors.amber),
-                                label: const Text('Detour', style: TextStyle(fontSize: 12)),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ),

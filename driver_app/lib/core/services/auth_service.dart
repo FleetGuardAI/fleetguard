@@ -6,6 +6,8 @@ import '../network/api_client.dart';
 import '../routing/app_router.dart';
 import '../../features/trip/data/tracking_service.dart';
 import '../../features/auth/data/auth_repository.dart';
+import 'location_service.dart';
+import 'websocket_service.dart';
 
 final authServiceProvider = Provider<AuthService>((ref) {
   return AuthService(ref);
@@ -19,14 +21,34 @@ class AuthService extends ChangeNotifier {
     try {
       final authRepo = _ref.read(authRepositoryProvider);
       final profile = await authRepo.getProfile();
-      final status = profile['verification_status'];
-      if (status != null) {
+      var changed = false;
+
+      final vStatus = profile['verification_status']?.toString();
+      if (vStatus != null && vStatus.isNotEmpty) {
         final current = await SecureStorage.getVerificationStatus();
-        if (current != status) {
-          await SecureStorage.setVerificationStatus(status);
-          notifyListeners();
+        if (current != vStatus) {
+          await SecureStorage.setVerificationStatus(vStatus);
+          changed = true;
         }
       }
+
+      final dStatus = profile['status']?.toString();
+      if (dStatus != null && dStatus.isNotEmpty) {
+        final currentD = await SecureStorage.getDriverStatus();
+        if (currentD != dStatus) {
+          await SecureStorage.setDriverStatus(dStatus);
+          changed = true;
+        }
+      }
+
+      if (profile['name'] != null && profile['name'].toString().isNotEmpty) {
+        await SecureStorage.setDriverName(profile['name'].toString());
+      }
+      if (profile['company_name'] != null && profile['company_name'].toString().isNotEmpty) {
+        await SecureStorage.setCompanyName(profile['company_name'].toString());
+      }
+
+      if (changed) notifyListeners();
     } catch (e) {
       debugPrint('Sync profile failed: $e');
     }
@@ -37,36 +59,36 @@ class AuthService extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    // 1. Notify Backend
     try {
       final token = await SecureStorage.getAccessToken();
-      if (token != null) {
+      if (token != null && token.isNotEmpty) {
         await _ref.read(apiClientProvider).post('/api/v1/auth/logout');
       }
-    } catch (_) {
-      // Ignore if network is down
-    }
+    } catch (_) {}
 
-    // 2. Stop active tracking
     try {
       _ref.read(trackingServiceProvider).stopTracking();
     } catch (_) {}
 
-    // 3. Clear SQLite database (Private Fleet Data)
+    try {
+      await LocationService.stopTracking();
+    } catch (_) {}
+
+    try {
+      await _ref.read(webSocketServiceProvider).disconnect();
+    } catch (_) {}
+
     try {
       await LocalDatabase.clearAll();
     } catch (_) {}
 
-    // 4. Clear credentials
     await SecureStorage.clearAll();
-
-    // 5. Clear state (invalidate all providers would be ideal, but tracking is the most critical)
     _ref.invalidate(trackingServiceProvider);
 
-    // 6. Force navigation to login
-    _ref.read(appRouterProvider).go('/auth/qr-scan');
-    
-    // 7. Notify router listeners
+    try {
+      _ref.read(appRouterProvider).go('/auth/login');
+    } catch (_) {}
+
     notifyListeners();
   }
 }

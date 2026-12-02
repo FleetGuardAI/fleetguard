@@ -109,11 +109,46 @@ export async function getFleetReportData(params = {}) {
   };
 }
 
-export async function exportReport(format = 'pdf', type = 'fleet', params = {}) {
-  // Mock successful generation since no real backend endpoint exists yet
-  return new Promise((resolve) => {
-    setTimeout(() => {
-      resolve({ downloadUrl: `#`, filename: `${type}_report_${new Date().getTime()}.${format}` });
-    }, 1500);
-  });
+export async function exportReport(format = 'csv', type = 'fleet', params = {}) {
+  const reportData = await getFleetReportData(params);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const filename = `${type}_report_${stamp}.${format}`;
+
+  if (format === 'csv') {
+    const lines = [
+      ['Section', 'Metric', 'Value'],
+      ['Summary', 'Total Vehicles', reportData.totalVehicles],
+      ['Summary', 'Total Trips', reportData.totalTrips],
+      ['Summary', 'Total Expenses (INR)', reportData.totalExpense],
+      ...(reportData.expenseDistribution || []).map((e) => ['Expense Category', e.name, e.amount]),
+      ...(reportData.maintenanceCostByVehicle || []).map((m) => ['Maintenance By Vehicle', m.vehicle, m.cost]),
+      ...(reportData.driverSafetyStats || []).map((d) => ['Driver Safety Score', d.name, d.safetyScore]),
+    ];
+    const csv = lines
+      .map((row) => row.map((cell) => `"${String(cell ?? '').replaceAll('"', '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    return { filename };
+  }
+
+  // Printable summary report HTML download
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${filename}</title></head><body><h1>THE VAHAN Fleet Report (${stamp})</h1><p>Total Vehicles: ${reportData.totalVehicles} | Total Trips: ${reportData.totalTrips} | Total Expenses: INR ${reportData.totalExpense}</p></body></html>`;
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${type}_report_${stamp}.html`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  return { filename: `${type}_report_${stamp}.html` };
 }

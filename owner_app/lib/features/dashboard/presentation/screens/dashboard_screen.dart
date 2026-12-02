@@ -65,7 +65,7 @@ class DashboardScreen extends ConsumerWidget {
                     const SizedBox(height: 24),
                     _buildGreeting(ref, isDark),
                     const SizedBox(height: 24),
-                    _buildAttentionRequired(ref, isDark),
+                    _buildAttentionRequired(context, ref, isDark),
                     const SizedBox(height: 24),
                     _buildPerformanceOverview(ref, isDark),
                     const SizedBox(height: 16),
@@ -103,55 +103,59 @@ class DashboardScreen extends ConsumerWidget {
     );
   }
 
-  Widget _buildAttentionRequired(WidgetRef ref, bool isDark) {
+  Widget _buildAttentionRequired(BuildContext context, WidgetRef ref, bool isDark) {
     final kpisAsync = ref.watch(dashboardKPIsProvider);
     return kpisAsync.when(
       data: (kpis) {
         if (kpis.attentionRequired == 0) return const SizedBox.shrink();
         
-        return Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: AppColors.statusRed.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.statusRed.withValues(alpha: 0.3)),
-          ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AppColors.statusRed.withValues(alpha: 0.2),
-                  shape: BoxShape.circle,
+        return InkWell(
+          onTap: () => context.push('/maintenance'),
+          borderRadius: BorderRadius.circular(16),
+          child: Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: AppColors.statusRed.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.statusRed.withValues(alpha: 0.3)),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.statusRed.withValues(alpha: 0.2),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.warning_amber_rounded, color: AppColors.statusRed),
                 ),
-                child: const Icon(Icons.warning_amber_rounded, color: AppColors.statusRed),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Attention Required',
-                      style: TextStyle(
-                        color: AppColors.statusRed,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Attention Required',
+                        style: TextStyle(
+                          color: AppColors.statusRed,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'You have ${kpis.attentionRequired} pending issue${kpis.attentionRequired > 1 ? 's' : ''} to review.',
-                      style: TextStyle(
-                        color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant,
-                        fontSize: 14,
+                      const SizedBox(height: 4),
+                      Text(
+                        'You have ${kpis.attentionRequired} pending issue${kpis.attentionRequired > 1 ? 's' : ''} to review.',
+                        style: TextStyle(
+                          color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant,
+                          fontSize: 14,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              const Icon(Icons.arrow_forward_ios, size: 16, color: AppColors.statusRed),
-            ],
+                const Icon(Icons.arrow_forward_ios, size: 16, color: AppColors.statusRed),
+              ],
+            ),
           ),
         );
       },

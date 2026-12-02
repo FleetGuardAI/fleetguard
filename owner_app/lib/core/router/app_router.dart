@@ -21,6 +21,7 @@ import '../../features/more/presentation/screens/settings_screen.dart';
 import '../../features/notifications/presentation/screens/notifications_screen.dart';
 import '../../features/maintenance/presentation/screens/maintenance_screen.dart';
 import '../../features/documents/presentation/screens/documents_screen.dart';
+import '../../features/support/presentation/screens/support_screen.dart';
 import '../storage/secure_storage.dart';
 
 final authStateProvider = StateProvider<bool>((ref) => false);
@@ -195,6 +196,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/documents',
         builder: (context, state) => const OwnerDocumentsScreen(),
+      ),
+      GoRoute(
+        path: '/support',
+        builder: (context, state) => const SupportScreen(),
       ),
     ],
   );

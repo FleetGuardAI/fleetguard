@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../storage/secure_storage.dart';
 import '../services/auth_service.dart';
+import '../widgets/bottom_navigation.dart';
 import '../../features/auth/data/auth_repository.dart';
 import '../../features/auth/presentation/screens/driver_login_screen.dart';
 import '../../features/auth/presentation/screens/fleet_mismatch_screen.dart';
@@ -28,6 +29,9 @@ import '../../features/emergency/presentation/screens/emergency_screen.dart';
 import '../../features/documents/presentation/screens/documents_screen.dart';
 import '../../features/notifications/presentation/screens/notification_screen.dart';
 import '../../features/vehicle/presentation/screens/vehicle_detail_screen.dart';
+import '../../features/profile/presentation/screens/profile_screen.dart';
+import '../../features/profile/presentation/screens/settings_screen.dart';
+import '../../features/support/presentation/screens/support_tickets_screen.dart';
 
 /// GoRouter configuration with auth-aware routing
 final appRouterProvider = Provider<GoRouter>((ref) {
@@ -46,6 +50,24 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 
       if (!isLoggedIn && !isAuthRoute) {
         return '/auth/login';
+      }
+
+      if (isLoggedIn) {
+        final driverStatus = await SecureStorage.getDriverStatus();
+        final vStatus = await SecureStorage.getVerificationStatus();
+
+        if (driverStatus == 'SUSPENDED') {
+          return state.matchedLocation == '/auth/pending-approval' ? null : '/auth/pending-approval';
+        }
+
+        if (vStatus == 'REJECTED') {
+          if (state.matchedLocation == '/auth/pending-approval' ||
+              state.matchedLocation == '/auth/documents' ||
+              state.matchedLocation == '/auth/selfie-verify') {
+            return null;
+          }
+          return '/auth/pending-approval';
+        }
       }
 
       if (isLoggedIn && isAuthRoute) {
@@ -223,6 +245,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/notifications',
         builder: (context, state) => const NotificationScreen(),
       ),
+      GoRoute(
+        path: '/profile',
+        builder: (context, state) => const ProfileScreen(),
+      ),
+      GoRoute(
+        path: '/settings',
+        builder: (context, state) => const SettingsScreen(),
+      ),
+      GoRoute(
+        path: '/support',
+        builder: (context, state) => const SupportTicketsScreen(),
+      ),
     ],
   );
 });
@@ -263,31 +297,9 @@ class _MainShell extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       body: child,
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: VahanBottomNavigation(
         selectedIndex: _calculateSelectedIndex(context),
         onDestinationSelected: (index) => _onItemTapped(index, context),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined),
-            selectedIcon: Icon(Icons.dashboard),
-            label: 'Dashboard',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.route_outlined),
-            selectedIcon: Icon(Icons.route),
-            label: 'Trips',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_outlined),
-            selectedIcon: Icon(Icons.receipt),
-            label: 'Expenses',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.account_balance_wallet_outlined),
-            selectedIcon: Icon(Icons.account_balance_wallet),
-            label: 'Wallet',
-          ),
-        ],
       ),
     );
   }
@@ -325,6 +337,10 @@ class _SplashScreenState extends ConsumerState<_SplashScreen> {
       if (vStatus != null) {
         await SecureStorage.setVerificationStatus(vStatus.toString());
       }
+      final dStatus = profile['status'];
+      if (dStatus != null) {
+        await SecureStorage.setDriverStatus(dStatus.toString());
+      }
       final compName = profile['company_name'];
       if (compName != null && compName.toString().isNotEmpty) {
         await SecureStorage.setCompanyName(compName.toString());
@@ -333,12 +349,19 @@ class _SplashScreenState extends ConsumerState<_SplashScreen> {
       debugPrint('Splash sync error: $e');
     }
 
+    final dStatus = await SecureStorage.getDriverStatus();
+    if (dStatus == 'SUSPENDED') {
+      context.go('/auth/pending-approval');
+      return;
+    }
+
     final status = await SecureStorage.getVerificationStatus();
     switch (status) {
       case 'PENDING_DOCUMENTS':
         context.go('/auth/profile');
         return;
       case 'PENDING_APPROVAL':
+      case 'REJECTED':
         context.go('/auth/pending-approval');
         return;
       default:

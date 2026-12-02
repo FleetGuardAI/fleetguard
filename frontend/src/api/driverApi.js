@@ -134,3 +134,19 @@ export async function approveDriver(driverId, action, reason = null) {
   }
   return await api.post(`/v1/drivers/${driverId}/approve`, payload);
 }
+
+export async function updateDriverStatus(driverId, status, reason = null) {
+  const payload = { status };
+  if (reason) {
+    payload.reason = reason;
+  }
+  return await api.post(`/v1/drivers/${driverId}/status`, payload);
+}
+
+export async function listFleetTransfers() {
+  return await api.get('/v1/drivers/fleet-transfers');
+}
+
+export async function decideFleetTransfer(transferId, approve) {
+  return await api.post(`/v1/drivers/fleet-transfers/${transferId}/${approve ? 'approve' : 'reject'}`, {});
+}

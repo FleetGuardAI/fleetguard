@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import '../../../../core/widgets/image_preview.dart';
 import '../providers/expense_provider.dart';
 
 class ExpenseListScreen extends ConsumerStatefulWidget {
@@ -29,14 +30,14 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Refresh',
-            onPressed: () => ref.refresh(driverExpensesProvider),
+            onPressed: () => ref.invalidate(driverExpensesProvider),
           ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () async {
           await context.push('/expense/create');
-          ref.refresh(driverExpensesProvider);
+          ref.invalidate(driverExpensesProvider);
         },
         backgroundColor: const Color(0xFF25845B),
         foregroundColor: Colors.white,
@@ -196,7 +197,12 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
     return expenses.where((e) {
       final status = (e['status'] ?? '').toString().toUpperCase();
       if (_selectedStatusFilter == 'PENDING_REVIEW') {
-        return status == 'PENDING_REVIEW' || status == 'SUBMITTED' || status == 'QUEUED_OFFLINE';
+        return status == 'PENDING_REVIEW' ||
+            status == 'PENDING' ||
+            status == 'SUBMITTED' ||
+            status == 'UNDER_REVIEW' ||
+            status == 'CORRECTION_REQUESTED' ||
+            status == 'QUEUED_OFFLINE';
       }
       return status == _selectedStatusFilter;
     }).toList();
@@ -437,13 +443,13 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                                 color: status == 'REJECTED' ? const Color(0xFF991B1B) : const Color(0xFF581C87),
                               ),
                             ),
-                            if (status == 'UNDER_REVIEW' || status == 'CORRECTION_REQUESTED')
+                            if (status == 'UNDER_REVIEW' || status == 'CORRECTION_REQUESTED' || status == 'REJECTED')
                               Padding(
                                 padding: const EdgeInsets.only(top: 8.0),
                                 child: OutlinedButton.icon(
                                   onPressed: () async {
                                     await context.push('/expense/create', extra: exp);
-                                    ref.refresh(driverExpensesProvider);
+                                    ref.invalidate(driverExpensesProvider);
                                   },
                                   icon: const Icon(Icons.edit, size: 14),
                                   label: const Text('Edit & Resubmit'),
@@ -629,38 +635,10 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                   const Text('Receipt Image', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                   const SizedBox(height: 8),
                   if (receiptUrl != null && receiptUrl.toString().isNotEmpty)
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.network(
-                        receiptUrl.toString(),
-                        height: 220,
-                        width: double.infinity,
-                        fit: BoxFit.cover,
-                        loadingBuilder: (context, child, progress) {
-                          if (progress == null) return child;
-                          return Container(
-                            height: 220,
-                            color: Colors.grey.shade100,
-                            child: const Center(child: CircularProgressIndicator(color: Color(0xFF25845B))),
-                          );
-                        },
-                        errorBuilder: (context, error, stackTrace) {
-                          return Container(
-                            height: 120,
-                            color: Colors.grey.shade100,
-                            child: Center(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(Icons.broken_image, color: Colors.grey.shade400, size: 36),
-                                  const SizedBox(height: 6),
-                                  Text('Unable to preview receipt', style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
+                    ImagePreview(
+                      source: receiptUrl.toString(),
+                      height: 220,
+                      width: double.infinity,
                     )
                   else
                     Container(
@@ -719,6 +697,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
       case 'CHALLAN':
         return _CategoryConfig('Challan / Fine', Icons.warning_amber_rounded, const Color(0xFFEF4444));
       case 'FOOD':
+      case 'FOOD_ALLOWANCE':
       case 'ALLOWANCE':
       case 'DRIVER_ALLOWANCE':
         return _CategoryConfig('Driver Allowance', Icons.restaurant, const Color(0xFF10B981));

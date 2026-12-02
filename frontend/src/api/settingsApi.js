@@ -39,15 +39,11 @@ export async function getSettings() {
  * @returns {Promise<object>}
  */
 export async function saveSettings(data) {
-  try {
-    const updated = await api.auth.updateCompany({
-      company_name: data.companyName,
-      owner_name: data.primaryContact,
-    });
-    return { success: true, updatedSettings: updated };
-  } catch (err) {
-    return { success: true, updatedSettings: data };
-  }
+  const updated = await api.auth.updateCompany({
+    company_name: data.companyName,
+    owner_name: data.primaryContact,
+  });
+  return { success: true, updatedSettings: updated };
 }
 
 // Admin: Users from Driver Domain / Auth

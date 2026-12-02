@@ -1,120 +1,175 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:fleetguard_driver/features/dashboard/presentation/providers/dashboard_providers.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../../../core/config/theme/app_colors.dart';
+import '../../../../core/widgets/vahan_widgets.dart';
+import '../../../dashboard/presentation/providers/dashboard_providers.dart';
 
 class VehicleDetailScreen extends ConsumerWidget {
   const VehicleDetailScreen({super.key});
-
-  Color _statusColor(String status) {
-    final s = status.toUpperCase();
-    if (s == 'VALID' || s == 'NON_EXPIRING' || s == 'ACTIVE') return Colors.green;
-    if (s == 'EXPIRING_SOON' || s == 'PENDING_VERIFICATION') return Colors.orange;
-    if (s == 'EXPIRED' || s == 'MISSING' || s == 'REJECTED') return Colors.red;
-    return Colors.grey;
-  }
-
-  IconData _statusIcon(String status) {
-    final s = status.toUpperCase();
-    if (s == 'VALID' || s == 'NON_EXPIRING' || s == 'ACTIVE') return Icons.verified;
-    if (s == 'EXPIRING_SOON' || s == 'PENDING_VERIFICATION') return Icons.warning_amber;
-    if (s == 'EXPIRED' || s == 'MISSING' || s == 'REJECTED') return Icons.error_outline;
-    return Icons.help_outline;
-  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final vehicleAsync = ref.watch(assignedVehicleProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Assigned Vehicle Details')),
+      appBar: VahanAppHeader(
+        title: 'Assigned Vehicle',
+        showBack: true,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: () => ref.invalidate(assignedVehicleProvider),
+          ),
+        ],
+      ),
       body: vehicleAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (err, stack) => Center(child: Text('Error loading vehicle: $err')),
+        loading: () => const LoadingState(message: 'Loading vehicle specifications...'),
+        error: (err, _) => ErrorState(
+          message: err.toString().replaceFirst('Exception: ', ''),
+          onRetry: () => ref.invalidate(assignedVehicleProvider),
+        ),
         data: (vehicleData) {
-          final registration = vehicleData['registration_number'] ?? 'Unknown Registration';
-          final make = vehicleData['make'] ?? vehicleData['brand'] ?? 'Unknown Make';
-          final model = vehicleData['model'] ?? 'Unknown Model';
-          final vin = vehicleData['vin'] ?? 'Unknown VIN';
-          final year = vehicleData['year'] ?? 'Unknown Year';
+          final registration = vehicleData['registration_number']?.toString() ?? 'Assigned Truck';
+          final make = vehicleData['make']?.toString() ?? vehicleData['brand']?.toString() ?? '';
+          final model = vehicleData['model']?.toString() ?? '';
+          final vin = vehicleData['vin']?.toString() ?? 'N/A';
+          final year = vehicleData['year']?.toString() ?? 'N/A';
+          final fuelType = vehicleData['fuel_type']?.toString() ?? 'Diesel';
+          final odometer = vehicleData['current_odometer'] ?? vehicleData['odometer'];
 
           final insuranceStatus = (vehicleData['insurance_status'] ?? 'UNVERIFIED').toString();
           final fitnessStatus = (vehicleData['fitness_status'] ?? 'UNVERIFIED').toString();
           final pucStatus = (vehicleData['puc_status'] ?? 'UNVERIFIED').toString();
           final permitStatus = (vehicleData['permit_status'] ?? 'UNVERIFIED').toString();
 
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(24.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Card(
-                  child: Column(
-                    children: [
-                      Container(
-                        height: 160,
-                        width: double.infinity,
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.primaryContainer,
-                          borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.local_shipping, size: 70, color: Colors.white),
-                            const SizedBox(height: 8),
-                            Text(registration.toString(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 22)),
-                          ],
-                        ),
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+            children: [
+              InformationCard(
+                gradient: AppColors.heroCardGradient,
+                margin: const EdgeInsets.only(bottom: 14),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(16),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.all(16.0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('$make $model', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                            const SizedBox(height: 4),
-                            Text('VIN: $vin • Year: $year'),
-                          ],
-                        ),
+                      child: const Icon(Icons.local_shipping_rounded, color: Colors.white, size: 42),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            registration,
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 21),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '$make $model'.trim().isNotEmpty ? '$make $model'.trim() : 'Commercial Fleet Vehicle',
+                            style: TextStyle(color: Colors.white.withValues(alpha: 0.86), fontSize: 13.5),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Year: $year • Fuel: $fuelType',
+                            style: TextStyle(color: Colors.white.withValues(alpha: 0.78), fontSize: 12),
+                          ),
+                        ],
                       ),
+                    ),
+                  ],
+                ),
+              ),
+              InformationCard(
+                margin: const EdgeInsets.only(bottom: 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Technical Details', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                    const SizedBox(height: 10),
+                    _SpecRow(label: 'VIN / Chassis', value: vin),
+                    const SizedBox(height: 6),
+                    _SpecRow(label: 'Fuel Type', value: fuelType),
+                    if (odometer != null) ...[
+                      const SizedBox(height: 6),
+                      _SpecRow(label: 'Current Odometer', value: '$odometer km'),
                     ],
-                  ),
+                  ],
                 ),
-                const SizedBox(height: 20),
-                Text('Compliance & Documents', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-                const SizedBox(height: 12),
-                _buildComplianceRow('Insurance Policy', insuranceStatus),
-                _buildComplianceRow('Fitness Certificate', fitnessStatus),
-                _buildComplianceRow('PUC Certificate', pucStatus),
-                _buildComplianceRow('National Permit', permitStatus),
-                const SizedBox(height: 20),
-                Card(
-                  child: ListTile(
-                    leading: const CircleAvatar(child: Icon(Icons.person)),
-                    title: const Text('Assigned Dispatcher', style: TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text('${vehicleData['assigned_dispatcher'] ?? 'Fleet Operations Center'}\nContact via Support'),
+              ),
+              const Text('Compliance Certificates', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.ink)),
+              const SizedBox(height: 10),
+              _ComplianceCard(title: 'Insurance Policy', status: insuranceStatus),
+              _ComplianceCard(title: 'Fitness Certificate', status: fitnessStatus),
+              _ComplianceCard(title: 'PUC Certificate', status: pucStatus),
+              _ComplianceCard(title: 'National Permit', status: permitStatus),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: PrimaryButton(
+                      label: 'Pre-Trip Inspection',
+                      icon: Icons.fact_check_outlined,
+                      onPressed: () => context.push('/inspection', extra: {'type': 'PRE_TRIP'}),
+                    ),
                   ),
-                ),
-              ],
-            ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SecondaryButton(
+                      label: 'Report Breakdown',
+                      icon: Icons.build_circle_outlined,
+                      color: AppColors.error,
+                      onPressed: () => context.push('/emergency'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           );
         },
       ),
     );
   }
+}
 
-  Widget _buildComplianceRow(String label, String status) {
-    final color = _statusColor(status);
-    final icon = _statusIcon(status);
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        title: Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
-        subtitle: Text(
-          status.replaceAll('_', ' '),
-          style: TextStyle(color: color, fontWeight: FontWeight.w600),
-        ),
-        trailing: Icon(icon, color: color),
+class _SpecRow extends StatelessWidget {
+  const _SpecRow({required this.label, required this.value});
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(child: Text(label, style: const TextStyle(color: AppColors.coolGray, fontSize: 13))),
+        Text(value, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: AppColors.ink)),
+      ],
+    );
+  }
+}
+
+class _ComplianceCard extends StatelessWidget {
+  const _ComplianceCard({required this.title, required this.status});
+  final String title;
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    return InformationCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        children: [
+          const Icon(Icons.verified_outlined, color: AppColors.primaryDark, size: 22),
+          const SizedBox(width: 12),
+          Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14))),
+          StatusBadge.fromStatus(status, compact: true),
+        ],
       ),
     );
   }

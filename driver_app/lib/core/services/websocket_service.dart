@@ -1,10 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../config/app_config.dart';
 import '../storage/secure_storage.dart';
 import '../utils/logger.dart';
+
+final webSocketServiceProvider = Provider<WebSocketService>((ref) {
+  final service = WebSocketService();
+  ref.onDispose(service.dispose);
+  return service;
+});
 
 /// WebSocket service with automatic reconnection.
 /// Receives real-time updates: vehicle assignments, trip changes, notifications.

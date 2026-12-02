@@ -3,10 +3,15 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
-import '../../../core/config/app_config.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+
+import '../../../../core/config/app_config.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../../core/network/api_endpoints.dart';
 import '../../../../core/storage/secure_storage.dart';
+import '../../../../core/utils/logger.dart';
+import '../../../../models/offline_record.dart';
+import '../../../../services/sync_service.dart';
 
 final trackingServiceProvider = Provider<TrackingService>((ref) {
   final apiClient = ref.watch(apiClientProvider);
@@ -14,15 +19,14 @@ final trackingServiceProvider = Provider<TrackingService>((ref) {
 });
 
 class TrackingService {
-
   TrackingService(this._dio);
+
   final Dio _dio;
   WebSocketChannel? _channel;
   StreamSubscription<Position>? _positionSubscription;
 
   Future<void> startTracking() async {
-    // 1. Request Permission
-    LocationPermission permission = await Geolocator.checkPermission();
+    var permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
       if (permission == LocationPermission.denied) {
@@ -33,46 +37,57 @@ class TrackingService {
       throw Exception('Location permissions are permanently denied');
     }
 
-    final driverId = await SecureStorage.getDriverId() ?? 1;
-    final token = await SecureStorage.getAccessToken() ?? '';
+    final driverId = await SecureStorage.getDriverId();
+    final token = await SecureStorage.getAccessToken();
+    if (driverId == null || token == null || token.isEmpty) {
+      AppLogger.warning('Tracking skipped: unauthenticated driver session');
+      return;
+    }
 
-    // 2. Connect to WebSocket
+    await _positionSubscription?.cancel();
+    await _channel?.sink.close();
+
     final wsUrl = '${AppConfig.wsBaseUrl}/api/v1/ws/driver/$driverId?token=$token';
-    
     _channel = WebSocketChannel.connect(Uri.parse(wsUrl));
 
-    // 3. Start Location Updates
     const locationSettings = LocationSettings(
       accuracy: LocationAccuracy.high,
-      distanceFilter: 10, // Update every 10 meters
+      distanceFilter: 10,
     );
 
     _positionSubscription = Geolocator.getPositionStream(locationSettings: locationSettings).listen(
       (Position position) {
-        // Send to WebSocket
+        if (position.isMocked) {
+          AppLogger.warning('Ignored mocked GPS coordinate');
+          return;
+        }
+        if (position.accuracy > 100.0) {
+          AppLogger.warning('Ignored low-accuracy GPS fix (${position.accuracy}m)');
+          return;
+        }
         _sendLocation(position, driverId);
-        // Also upload batch (or handle it depending on backend preference)
-        _uploadLocationBatch(position, driverId);
+        _uploadLocationBatch(position);
       },
-      onError: (e) => print('Geolocator error: $e'),
+      onError: (e) => AppLogger.error('Geolocator stream error: $e'),
     );
   }
 
   void _sendLocation(Position position, int driverId) {
-    if (_channel != null) {
-      final message = {
-        'type': 'location_update',
-        'driver_id': driverId,
-        'lat': position.latitude,
-        'lng': position.longitude,
-      };
-      _channel!.sink.add(jsonEncode(message));
-    }
+    try {
+      if (_channel != null) {
+        _channel!.sink.add(jsonEncode({
+          'type': 'location_update',
+          'driver_id': driverId,
+          'lat': position.latitude,
+          'lng': position.longitude,
+        }));
+      }
+    } catch (_) {}
   }
 
-  Future<void> _uploadLocationBatch(Position position, int driverId) async {
+  Future<void> _uploadLocationBatch(Position position) async {
     try {
-      await _dio.post('/api/v1/driver-app/location/batch', data: {
+      await _dio.post(ApiEndpoints.locationBatch, data: {
         'locations': [
           {
             'latitude': position.latitude,
@@ -81,17 +96,30 @@ class TrackingService {
             'heading': position.heading,
             'accuracy': position.accuracy,
             'timestamp': DateTime.now().toUtc().toIso8601String(),
-            'source': 'PHONE_GPS'
+            'source': 'PHONE_GPS',
           }
         ]
       });
     } catch (e) {
-      print('Batch upload error: $e');
+      AppLogger.warning('Batch GPS upload failed, buffering offline: $e');
+      try {
+        final sync = await SyncService.init();
+        await sync.saveLocation(OfflineLocation(
+          latitude: position.latitude,
+          longitude: position.longitude,
+          speed: position.speed,
+          heading: position.heading,
+          isSynced: false,
+          timestamp: DateTime.now().toUtc(),
+        ));
+      } catch (_) {}
     }
   }
 
   void stopTracking() {
     _positionSubscription?.cancel();
+    _positionSubscription = null;
     _channel?.sink.close();
+    _channel = null;
   }
 }

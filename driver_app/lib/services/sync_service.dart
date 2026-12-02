@@ -1,9 +1,10 @@
 import 'dart:convert';
-import 'package:sqflite/sqflite.dart';
+import 'dart:io';
+import 'package:dio/dio.dart';
 import 'package:path/path.dart';
+import 'package:sqflite/sqflite.dart';
 import 'package:workmanager/workmanager.dart';
 import 'package:fleetguard_driver/models/offline_record.dart';
-import 'package:dio/dio.dart';
 import '../core/config/app_config.dart';
 import '../core/storage/secure_storage.dart';
 import '../core/utils/logger.dart';
@@ -23,9 +24,6 @@ void callbackDispatcher() {
 }
 
 class SyncService {
-  final Database db;
-  final Dio dio;
-
   SyncService(this.db)
       : dio = Dio(
           BaseOptions(
@@ -39,17 +37,22 @@ class SyncService {
           ),
         );
 
+  final Database db;
+  final Dio dio;
+
   static Future<SyncService> init() async {
     final dbPath = await getDatabasesPath();
     final db = await openDatabase(
       join(dbPath, 'fleetguard_offline.db'),
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE offline_pods (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             tripId TEXT NOT NULL,
             base64Image TEXT NOT NULL,
+            signatureBase64 TEXT NOT NULL DEFAULT '',
+            receiverName TEXT NOT NULL DEFAULT '',
             notes TEXT NOT NULL,
             isSynced INTEGER NOT NULL DEFAULT 0,
             createdAt TEXT NOT NULL
@@ -89,23 +92,26 @@ class SyncService {
             await db.execute("ALTER TABLE offline_expenses ADD COLUMN idempotencyKey TEXT NOT NULL DEFAULT ''");
           } catch (_) {}
         }
+        if (oldVersion < 3) {
+          try {
+            await db.execute("ALTER TABLE offline_pods ADD COLUMN signatureBase64 TEXT NOT NULL DEFAULT ''");
+          } catch (_) {}
+          try {
+            await db.execute("ALTER TABLE offline_pods ADD COLUMN receiverName TEXT NOT NULL DEFAULT ''");
+          } catch (_) {}
+        }
       },
     );
     return SyncService(db);
   }
 
   static void initializeWorkManager() {
-    Workmanager().initialize(
-      callbackDispatcher,
-      isInDebugMode: false,
-    );
+    Workmanager().initialize(callbackDispatcher);
     Workmanager().registerPeriodicTask(
-      "1",
-      "syncOfflineRecords",
+      '1',
+      'syncOfflineRecords',
       frequency: const Duration(minutes: 15),
-      constraints: Constraints(
-        networkType: NetworkType.connected,
-      ),
+      constraints: Constraints(networkType: NetworkType.connected),
     );
   }
 
@@ -158,9 +164,8 @@ class SyncService {
 
   Future<void> syncPendingRecords() async {
     final token = await SecureStorage.getAccessToken();
-    if (token != null) {
-      dio.options.headers['Authorization'] = 'Bearer $token';
-    }
+    if (token == null || token.isEmpty) return;
+    dio.options.headers['Authorization'] = 'Bearer $token';
 
     await _syncLocations();
     await _syncPODs();
@@ -171,18 +176,47 @@ class SyncService {
     final pendingLocations = await getPendingLocations();
     if (pendingLocations.isEmpty) return;
 
-    for (final loc in pendingLocations) {
-      try {
-        await dio.post('/api/v1/driver-app/telemetry/location', data: {
-          'latitude': loc.latitude,
-          'longitude': loc.longitude,
-          'speed': loc.speed,
-          'heading': loc.heading,
-          'timestamp': loc.timestamp.toIso8601String(),
-        });
-        if (loc.id != null) await markLocationSynced(loc.id!);
-      } catch (e) {
-        AppLogger.warning('Failed to sync location ${loc.id}: $e');
+    try {
+      final batchPayload = pendingLocations
+          .map((loc) => {
+                'latitude': loc.latitude,
+                'longitude': loc.longitude,
+                'speed': loc.speed,
+                'heading': loc.heading,
+                'timestamp': loc.timestamp.toUtc().toIso8601String(),
+                'source': 'PHONE_GPS',
+              })
+          .toList();
+
+      final res = await dio.post('/api/v1/driver-app/location/batch', data: {'locations': batchPayload});
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        for (final loc in pendingLocations) {
+          if (loc.id != null) await markLocationSynced(loc.id!);
+        }
+      }
+    } catch (e) {
+      AppLogger.warning('Failed to sync location batch: $e');
+    }
+  }
+
+  Future<String?> _uploadBase64File(String base64Raw, String filename, String endpoint, Map<String, dynamic> extraFields) async {
+    final cleanB64 = base64Raw.contains(',') ? base64Raw.split(',').last : base64Raw;
+    final bytes = base64Decode(cleanB64);
+    final tmpFile = File('${Directory.systemTemp.path}/$filename');
+    await tmpFile.writeAsBytes(bytes);
+    try {
+      final formData = FormData.fromMap({
+        'file': await MultipartFile.fromFile(tmpFile.path, filename: filename),
+        ...extraFields,
+      });
+      final res = await dio.post(endpoint, data: formData);
+      if (res.data is Map) {
+        return (res.data['url'] ?? res.data['receipt_reference'] ?? res.data['receipt_url'] ?? res.data['storage_path'])?.toString();
+      }
+      return null;
+    } finally {
+      if (await tmpFile.exists()) {
+        await tmpFile.delete().catchError((_) => tmpFile);
       }
     }
   }
@@ -193,10 +227,32 @@ class SyncService {
 
     for (final pod in pendingPODs) {
       try {
-        await dio.post('/api/v1/driver-app/trips/${pod.tripId}/pod', data: {
-          'base64_image': pod.base64Image,
-          'notes': pod.notes,
-          'created_at': pod.createdAt.toIso8601String(),
+        String signatureUrl = '';
+        if (pod.signatureBase64.isNotEmpty) {
+          signatureUrl = (await _uploadBase64File(
+                pod.signatureBase64,
+                'pod_sig_${pod.tripId}.png',
+                '/api/v1/driver-app/upload-document',
+                {'document_type': 'signature'},
+              )) ??
+              '';
+        }
+        final List<String> photos = [];
+        if (pod.base64Image.isNotEmpty) {
+          final photoUrl = await _uploadBase64File(
+            pod.base64Image,
+            'pod_photo_${pod.tripId}.jpg',
+            '/api/v1/driver-app/upload-document',
+            {'document_type': 'pod_photo'},
+          );
+          if (photoUrl != null && photoUrl.isNotEmpty) photos.add(photoUrl);
+        }
+
+        await dio.post('/api/v1/driver-app/pod/${pod.tripId}', data: {
+          'signature_url': signatureUrl,
+          'photos': photos,
+          'remarks': pod.notes,
+          'receiver_name': pod.receiverName.isNotEmpty ? pod.receiverName : 'Verified Receiver',
         });
         if (pod.id != null) await markPodSynced(pod.id!);
       } catch (e) {
@@ -222,12 +278,24 @@ class SyncService {
             'description': expense.description,
             'title': expense.description.isNotEmpty ? expense.description : 'Expense - ${expense.category}',
           };
-          if (expense.base64ReceiptImage.isNotEmpty) {
-            payload['receipt_reference'] = expense.base64ReceiptImage.startsWith('http')
-                ? expense.base64ReceiptImage
-                : 'data:image/jpeg;base64,${expense.base64ReceiptImage}';
-          }
         }
+
+        final existingRef = (payload['receipt_reference'] ?? payload['receipt_url'])?.toString() ?? '';
+        if ((existingRef.isEmpty || existingRef.startsWith('data:image/')) && expense.base64ReceiptImage.isNotEmpty) {
+          try {
+            final uploadedRef = await _uploadBase64File(
+              expense.base64ReceiptImage,
+              'offline_receipt_${expense.id}.jpg',
+              '/api/v1/expenses/receipt/upload',
+              {},
+            );
+            if (uploadedRef != null && uploadedRef.isNotEmpty) {
+              payload['receipt_reference'] = uploadedRef;
+              payload['receipt_url'] = uploadedRef;
+            }
+          } catch (_) {}
+        }
+
         if (expense.idempotencyKey != null && expense.idempotencyKey!.isNotEmpty) {
           payload['idempotency_key'] = expense.idempotencyKey;
         }
@@ -238,7 +306,6 @@ class SyncService {
           AppLogger.info('Successfully synced offline expense #${expense.id}');
         }
       } on DioException catch (dioErr) {
-        // If already created or validation error, don't get stuck forever
         if (dioErr.response?.statusCode == 409) {
           await markExpenseSynced(expense.id!);
         } else {

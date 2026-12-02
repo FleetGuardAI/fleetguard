@@ -12,6 +12,11 @@ final todayTripsProvider = FutureProvider.autoDispose<List<dynamic>>((ref) async
   return await tripRepo.getTodayTrips();
 });
 
+final tripHistoryProvider = FutureProvider.autoDispose<List<dynamic>>((ref) async {
+  final tripRepo = ref.watch(tripRepositoryProvider);
+  return await tripRepo.getTripHistory();
+});
+
 final assignedVehicleProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
   final authRepo = ref.watch(authRepositoryProvider);
   return await authRepo.getAssignedVehicle();

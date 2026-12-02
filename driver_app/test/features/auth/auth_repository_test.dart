@@ -25,7 +25,7 @@ class MockDio extends Fake implements Dio {
         data: {'access_token': 'token', 'driver_id': 1} as T,
       );
     }
-    if (path == '/api/v1/auth/resend-otp') {
+    if (path == '/api/v1/driver-app/resend-otp') {
       throw DioException(
         requestOptions: RequestOptions(path: path),
         response: Response(

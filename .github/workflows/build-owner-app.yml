@@ -47,10 +47,15 @@ jobs:
         path: owner_app/flutter_verify.log
 
     - name: Install Dependencies
-      run: flutter pub upgrade
+      run: flutter pub get
 
     - name: Generate Code
       run: dart run build_runner build --delete-conflicting-outputs --verbose
+
+    - name: Analyze & Test
+      run: |
+        flutter analyze --no-fatal-infos
+        flutter test
 
     - name: Build APK
       run: flutter build apk --release

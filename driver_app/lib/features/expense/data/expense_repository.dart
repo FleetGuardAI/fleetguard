@@ -34,6 +34,27 @@ class ExpenseRepository {
     }
   }
 
+  Future<Map<String, dynamic>> uploadReceiptPhoto(File file) async {
+    try {
+      final formData = FormData.fromMap({
+        'file': await MultipartFile.fromFile(file.path, filename: 'receipt.jpg'),
+      });
+      final response = await _dio.post(
+        '/api/v1/expenses/receipt/upload',
+        data: formData,
+      );
+      if (response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      return {};
+    } on DioException catch (e) {
+      final detail = e.response?.data is Map
+          ? (e.response!.data['detail'] ?? 'Upload failed')
+          : 'Upload failed';
+      throw Exception(detail);
+    }
+  }
+
   Future<Map<String, dynamic>> createExpense({
     required String category,
     required double amount,

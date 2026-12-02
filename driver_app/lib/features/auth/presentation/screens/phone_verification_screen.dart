@@ -40,13 +40,25 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
     super.initState();
   }
 
+  String _normalizedPhone() {
+    var digits = _phoneController.text.trim().replaceAll(RegExp(r'\D'), '');
+    if (digits.length == 10) {
+      return '+91$digits';
+    }
+    if (digits.length == 12 && digits.startsWith('91')) {
+      return '+$digits';
+    }
+    return _phoneController.text.trim();
+  }
+
   void _executeFleetGuardVerification() async {
     try {
       final repo = ref.read(authRepositoryProvider);
+      final phone = _normalizedPhone();
       final response = await repo.verifyOtp(
-        _phoneController.text.trim(), 
+        phone,
         _reqId ?? 'widget-req',
-        _otpController.text.trim(), 
+        _otpController.text.trim(),
         widget.inviteToken,
       );
 
@@ -56,18 +68,40 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
       final targetCompName = response['target_company_name']?.toString() ?? widget.companyName;
       final currentCompName = response['current_company_name']?.toString();
 
-      await SecureStorage.setPhoneNumber(_phoneController.text.trim());
+      await SecureStorage.setPhoneNumber(phone);
       if (response['access_token'] != null) {
-        await SecureStorage.setAccessToken(response['access_token']);
+        await SecureStorage.setAccessToken(response['access_token'].toString());
+      }
+      if (response['refresh_token'] != null) {
+        await SecureStorage.setRefreshToken(response['refresh_token'].toString());
       }
       if (response['driver_id'] != null) {
-        await SecureStorage.setDriverId(response['driver_id']);
+        await SecureStorage.setDriverId(
+          response['driver_id'] is int
+              ? response['driver_id'] as int
+              : int.tryParse(response['driver_id'].toString()) ?? 0,
+        );
+      }
+      if (response['company_id'] != null) {
+        await SecureStorage.setCompanyId(
+          response['company_id'] is int
+              ? response['company_id'] as int
+              : int.tryParse(response['company_id'].toString()) ?? 0,
+        );
+      }
+      if (response['name'] != null && response['name'].toString().isNotEmpty) {
+        await SecureStorage.setDriverName(response['name'].toString());
+      }
+      if (driverStatus != null) {
+        await SecureStorage.setDriverStatus(driverStatus);
       }
       if (verificationStatus != null) {
         await SecureStorage.setVerificationStatus(verificationStatus);
       }
       if (targetCompName != null && targetCompName.isNotEmpty) {
         await SecureStorage.setCompanyName(targetCompName);
+      } else if (response['company_name'] != null && response['company_name'].toString().isNotEmpty) {
+        await SecureStorage.setCompanyName(response['company_name'].toString());
       }
       if (widget.inviteToken != null && widget.inviteToken!.isNotEmpty) {
         await SecureStorage.setInviteToken(widget.inviteToken!);
@@ -77,12 +111,19 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
 
       if (!mounted) return;
 
-      // Rule: Suspended or rejected driver
-      if (driverStatus == 'SUSPENDED' || driverStatus == 'REJECTED') {
+      // Rule: Suspended driver lockout
+      if (driverStatus == 'SUSPENDED') {
         _showAccountStatusDialog(
-          status: driverStatus!,
-          reason: response['rejection_reason']?.toString() ?? 'Please contact your fleet manager for assistance.',
+          status: 'SUSPENDED',
+          reason: response['rejection_reason']?.toString() ??
+              'Your account has been suspended by the fleet administrator.',
         );
+        return;
+      }
+
+      // Rule: Rejected verification allows re-uploading documents
+      if (verificationStatus == 'REJECTED') {
+        context.go('/auth/pending-approval');
         return;
       }
 
@@ -214,17 +255,14 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
     setState(() => _isLoading = true);
     debugPrint('[SERVER OTP] SEND_STARTED');
     
-    String phone = _phoneController.text.trim();
-    String formattedMobile = phone.replaceAll(RegExp(r'\D'), '');
-    if (formattedMobile.length == 10) {
-      formattedMobile = '91$formattedMobile';
-    }
+    String formattedMobile = _normalizedPhone();
     
     try {
       final repo = ref.read(authRepositoryProvider);
       final response = await repo.sendOtp(formattedMobile);
       
-      _reqId = response['req_id'];
+      _reqId = response['req_id']?.toString();
+      final demoOtp = response['demo_otp']?.toString();
       debugPrint('[SERVER OTP] SENT reqId: $_reqId');
 
       setState(() {
@@ -234,7 +272,10 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
       _startCountdown();
       
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('OTP sent to your phone!')));
+        final msg = (demoOtp != null && demoOtp.isNotEmpty)
+            ? 'OTP sent! (Demo OTP: $demoOtp)'
+            : 'OTP sent to $formattedMobile';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       }
     } catch (e) {
       debugPrint('[SERVER OTP] SEND_ERROR: $e');
@@ -317,10 +358,10 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
                   const SizedBox(height: 8),
                   Text(
                     _otpSent
-                        ? 'Enter 6-digit OTP sent to ${_phoneController.text}'
+                        ? 'Enter 6-digit OTP sent to ${_normalizedPhone()}'
                         : (widget.companyName != null && widget.companyName!.isNotEmpty)
                             ? 'Joining fleet: ${widget.companyName}'
-                            : 'Welcome back to FleetGuard',
+                            : 'Welcome back to THE VAHAN',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: Theme.of(context).colorScheme.outline,
                         ),

@@ -153,6 +153,47 @@ class FleetRepository {
       throw Exception('Failed to load vehicle insights: $e');
     }
   }
+
+  Future<Map<String, dynamic>> getDriverDetail(int driverId) async {
+    final response = await _dio.get('/api/v1/drivers/$driverId');
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<Map<String, dynamic>> approveDriver(int driverId, String action, {String? reason}) async {
+    final response = await _dio.post(
+      '/api/v1/drivers/$driverId/approve',
+      data: {
+        'action': action,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+      },
+    );
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<Map<String, dynamic>> updateDriverStatus(int driverId, String status, {String? reason}) async {
+    final response = await _dio.post(
+      '/api/v1/drivers/$driverId/status',
+      data: {
+        'status': status,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+      },
+    );
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<List<Map<String, dynamic>>> listFleetTransfers() async {
+    final response = await _dio.get('/api/v1/drivers/fleet-transfers');
+    return response.data is List
+        ? (response.data as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : [];
+  }
+
+  Future<void> decideFleetTransfer(int transferId, bool approve) async {
+    final endpoint = approve
+        ? '/api/v1/drivers/fleet-transfers/$transferId/approve'
+        : '/api/v1/drivers/fleet-transfers/$transferId/reject';
+    await _dio.post(endpoint);
+  }
 }
 
 

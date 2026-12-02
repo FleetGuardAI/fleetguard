@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Plus, Edit2, Eye, Trash2, Star, ShieldAlert, QrCode, UserPlus, Smartphone } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import api from '@/api/client';
-import { getDrivers, deleteDriver } from '@/api/driverApi';
+import { getDrivers, deleteDriver, listFleetTransfers, decideFleetTransfer } from '@/api/driverApi';
 import { Table } from '@/components/ui/Table';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -23,6 +23,7 @@ export default function DriverList() {
   const { success, error } = useToast();
 
   const [drivers, setDrivers] = useState([]);
+  const [transfers, setTransfers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
 
@@ -45,8 +46,12 @@ export default function DriverList() {
     setLoading(true);
     setErr(null);
     try {
-      const data = await getDrivers({ search, status: statusFilter !== 'all' ? statusFilter : undefined });
+      const [data, trData] = await Promise.all([
+        getDrivers({ search, status: statusFilter !== 'all' ? statusFilter : undefined }),
+        listFleetTransfers().catch(() => []),
+      ]);
       setDrivers(data || []);
+      setTransfers(Array.isArray(trData) ? trData : []);
     } catch (e) {
       setErr(e);
       error('Load Error', 'Failed to retrieve drivers directory.');
@@ -255,6 +260,59 @@ export default function DriverList() {
           ]}
         />
       </div>
+
+      {/* Pending Fleet Transfer Requests */}
+      {transfers.length > 0 && (
+        <Card className="p-4 border-2 border-emerald-200 bg-emerald-50/40 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-content">
+              Pending Fleet Transfer Requests ({transfers.length})
+            </h2>
+          </div>
+          <div className="space-y-2">
+            {transfers.map((tr) => (
+              <div key={tr.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-white rounded-lg border border-border">
+                <div className="text-sm">
+                  <span className="font-semibold text-content">{tr.driver_name || `Driver #${tr.driver_id}`}</span>
+                  <span className="text-content-secondary ml-2">({tr.phone_number || 'N/A'}) requested fleet transfer</span>
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        await decideFleetTransfer(tr.id, false);
+                        success('Transfer Rejected', 'Fleet transfer request declined.');
+                        loadDrivers();
+                      } catch (e) {
+                        error('Action Failed', e.message || 'Could not reject transfer.');
+                      }
+                    }}
+                  >
+                    Reject
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        await decideFleetTransfer(tr.id, true);
+                        success('Transfer Approved', 'Driver moved into your fleet.');
+                        loadDrivers();
+                      } catch (e) {
+                        error('Action Failed', e.message || 'Could not approve transfer.');
+                      }
+                    }}
+                  >
+                    Approve
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* Filters Card */}
       <Card className="p-4 flex flex-col md:flex-row gap-4 items-center justify-between">

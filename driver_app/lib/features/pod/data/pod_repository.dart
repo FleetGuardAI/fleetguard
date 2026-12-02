@@ -1,9 +1,10 @@
-import 'dart:io';
 import 'dart:convert';
+import 'dart:io';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/network/api_client.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
+import '../../../../core/network/api_endpoints.dart';
 import '../../../models/offline_record.dart';
 import '../../../services/sync_service.dart';
 
@@ -13,7 +14,6 @@ final podRepositoryProvider = Provider<PodRepository>((ref) {
 });
 
 class PodRepository {
-
   PodRepository(this._dio);
   final Dio _dio;
 
@@ -25,17 +25,46 @@ class PodRepository {
       });
 
       final response = await _dio.post(
-        '/api/v1/driver-app/upload-document',
+        ApiEndpoints.uploadDocument,
         data: formData,
         options: Options(
           receiveTimeout: const Duration(seconds: 60),
           sendTimeout: const Duration(seconds: 60),
         ),
       );
-      return response.data['url'] ?? '';
+      return (response.data['url'] ?? response.data['storage_path'] ?? '').toString();
     } catch (e) {
       throw Exception('Failed to upload $documentType: $e');
     }
+  }
+
+  Future<void> _saveOffline({
+    required int tripId,
+    required String receiverName,
+    required String remarks,
+    required File signatureFile,
+    File? photoFile,
+  }) async {
+    final signatureBytes = await signatureFile.readAsBytes();
+    final signatureBase64 = base64Encode(signatureBytes);
+
+    String photoBase64 = '';
+    if (photoFile != null) {
+      final photoBytes = await photoFile.readAsBytes();
+      photoBase64 = base64Encode(photoBytes);
+    }
+
+    final syncService = await SyncService.init();
+    final pod = OfflinePOD(
+      tripId: tripId.toString(),
+      base64Image: photoBase64,
+      signatureBase64: signatureBase64,
+      receiverName: receiverName,
+      notes: remarks,
+      isSynced: false,
+      createdAt: DateTime.now(),
+    );
+    await syncService.savePod(pod);
   }
 
   Future<void> submitPod({
@@ -45,40 +74,30 @@ class PodRepository {
     required File signatureFile,
     File? photoFile,
   }) async {
+    final connectivityResults = await Connectivity().checkConnectivity();
+    final isOffline = connectivityResults.isEmpty ||
+        (connectivityResults.length == 1 && connectivityResults.contains(ConnectivityResult.none));
+
+    if (isOffline) {
+      await _saveOffline(
+        tripId: tripId,
+        receiverName: receiverName,
+        remarks: remarks,
+        signatureFile: signatureFile,
+        photoFile: photoFile,
+      );
+      return;
+    }
+
     try {
-      final connectivityResult = await (Connectivity().checkConnectivity());
-      if (connectivityResult == ConnectivityResult.none) {
-        // Offline → Save to sqflite
-        final signatureBytes = await signatureFile.readAsBytes();
-        final signatureBase64 = base64Encode(signatureBytes);
-
-        String? photoBase64;
-        if (photoFile != null) {
-          final photoBytes = await photoFile.readAsBytes();
-          photoBase64 = base64Encode(photoBytes);
-        }
-
-        final syncService = await SyncService.init();
-        final pod = OfflinePOD(
-          tripId: tripId.toString(),
-          base64Image: photoBase64 ?? '',
-          notes: remarks,
-          isSynced: false,
-          createdAt: DateTime.now(),
-        );
-        await syncService.savePod(pod);
-        return;
-      }
-
-      // Online
-      final String signatureUrl = await uploadFile(signatureFile, 'signature');
+      final signatureUrl = await uploadFile(signatureFile, 'signature');
       String? photoUrl;
       if (photoFile != null) {
         photoUrl = await uploadFile(photoFile, 'pod_photo');
       }
 
       await _dio.post(
-        '/api/v1/driver-app/pod/$tripId',
+        ApiEndpoints.pod(tripId),
         data: {
           'signature_url': signatureUrl,
           'photos': photoUrl != null ? [photoUrl] : [],
@@ -90,6 +109,20 @@ class PodRepository {
           sendTimeout: const Duration(seconds: 60),
         ),
       );
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.connectionError ||
+          e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.receiveTimeout) {
+        await _saveOffline(
+          tripId: tripId,
+          receiverName: receiverName,
+          remarks: remarks,
+          signatureFile: signatureFile,
+          photoFile: photoFile,
+        );
+        return;
+      }
+      throw Exception('Failed to submit POD: ${e.message}');
     } catch (e) {
       throw Exception('Failed to submit POD: $e');
     }

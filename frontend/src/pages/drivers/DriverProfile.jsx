@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Edit2, Trash2, Phone, Star, ShieldAlert, Truck, FileText, Upload, Calendar, RefreshCw, CheckCircle, Clock, AlertTriangle, User, XCircle } from 'lucide-react';
-import { getDriverById, getDriverDocuments, verifyDriverDocument, approveDriver } from '@/api/driverApi';
+import { getDriverById, getDriverDocuments, verifyDriverDocument, approveDriver, deleteDriver, updateDriverStatus } from '@/api/driverApi';
 import { Button } from '@/components/ui/Button';
 import { Card, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
@@ -49,7 +49,7 @@ export default function DriverProfile() {
         name: doc.category ? doc.category.replace('_', ' ').toUpperCase() : `Document #${doc.id}`,
         category: doc.category,
         status: doc.verification_status.toLowerCase(),
-        url: doc.storage_path,
+        url: doc.file_url || doc.signed_url || doc.storage_path,
         rejection_reason: doc.rejection_reason,
         created_at: new Date(doc.created_at).toLocaleDateString()
       }));
@@ -69,14 +69,28 @@ export default function DriverProfile() {
   const handleConfirmDelete = async () => {
     setDeleting(true);
     try {
-      await new Promise(resolve => setTimeout(resolve, 500));
-      success('Driver Removed', `Successfully archived profile for ${driver.name}.`);
+      await deleteDriver(driver.id);
+      success('Driver Removed', `Successfully removed profile for ${driver.name}.`);
       setDeleteModalOpen(false);
       navigate('/dashboard/drivers');
     } catch (e) {
-      error('Delete Error', 'Failed to remove driver.');
+      error('Delete Error', e.message || 'Failed to remove driver.');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleToggleSuspend = async () => {
+    const nextStatus = driver?.status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED';
+    setApproving(true);
+    try {
+      await updateDriverStatus(driver.id, nextStatus);
+      success('Status Updated', `${driver.name} is now ${nextStatus}.`);
+      await loadData();
+    } catch (e) {
+      error('Status Error', e.message || 'Failed to update driver status.');
+    } finally {
+      setApproving(false);
     }
   };
 
@@ -217,6 +231,14 @@ export default function DriverProfile() {
         <div className="flex gap-2">
           <Button
             variant="outline"
+            icon={<ShieldAlert className="h-4 w-4" />}
+            onClick={handleToggleSuspend}
+            loading={approving}
+          >
+            {driver.status === 'SUSPENDED' ? 'Activate Driver' : 'Suspend Driver'}
+          </Button>
+          <Button
+            variant="outline"
             icon={<Edit2 className="h-4 w-4" />}
             onClick={() => navigate(`/dashboard/drivers/${driver.id}/edit`)}
           >
@@ -294,16 +316,24 @@ export default function DriverProfile() {
       </div>
 
       {/* Driver Approval Banner */}
-      {canApproveDriver && (
-        <Card className="p-4 border-2 border-green-200 bg-green-50/50">
+      {driver?.verification_status !== 'APPROVED' && (
+        <Card className={`p-4 border-2 ${canApproveDriver ? 'border-green-200 bg-green-50/50' : 'border-amber-200 bg-amber-50/40'}`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <div className="p-2 rounded-lg bg-green-100">
-                <CheckCircle className="h-5 w-5 text-green-600" />
+              <div className={`p-2 rounded-lg ${canApproveDriver ? 'bg-green-100' : 'bg-amber-100'}`}>
+                {canApproveDriver
+                  ? <CheckCircle className="h-5 w-5 text-green-600" />
+                  : <Clock className="h-5 w-5 text-amber-600" />}
               </div>
               <div>
-                <h3 className="text-sm font-semibold text-green-900">Ready for Final Approval</h3>
-                <p className="text-xs text-green-700">All 5 required documents have been verified and approved.</p>
+                <h3 className="text-sm font-semibold text-content">
+                  {canApproveDriver ? 'Ready for Final Approval' : 'Onboarding Verification In Progress'}
+                </h3>
+                <p className="text-xs text-content-secondary">
+                  {canApproveDriver
+                    ? 'All 5 required documents have been verified and approved.'
+                    : 'Review documents below. You may reject incomplete/invalid applications at any time.'}
+                </p>
               </div>
             </div>
             <div className="flex gap-2">
@@ -316,15 +346,17 @@ export default function DriverProfile() {
               >
                 Reject Driver
               </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                icon={<CheckCircle className="h-4 w-4" />}
-                onClick={handleApproveDriver}
-                loading={approving}
-              >
-                Approve Driver
-              </Button>
+              {canApproveDriver && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<CheckCircle className="h-4 w-4" />}
+                  onClick={handleApproveDriver}
+                  loading={approving}
+                >
+                  Approve Driver
+                </Button>
+              )}
             </div>
           </div>
         </Card>

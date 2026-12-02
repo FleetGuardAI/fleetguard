@@ -9,12 +9,14 @@ class SecureStorage {
 
   // --- Keys ---
   static const _keyAccessToken = 'access_token';
+  static const _keyRefreshToken = 'refresh_token';
   static const _keyDriverId = 'driver_id';
   static const _keyUserId = 'user_id';
   static const _keyCompanyId = 'company_id';
   static const _keyDriverName = 'driver_name';
   static const _keyPhoneNumber = 'phone_number';
   static const _keyVerificationStatus = 'verification_status';
+  static const _keyDriverStatus = 'driver_status';
   static const _keyDutyStatus = 'duty_status';
   static const _keyCompanyName = 'company_name';
   static const _keyInviteToken = 'invite_token';
@@ -26,6 +28,15 @@ class SecureStorage {
 
   static Future<String?> getAccessToken() async {
     return await _storage.read(key: _keyAccessToken);
+  }
+
+  // --- Refresh Token ---
+  static Future<void> setRefreshToken(String token) async {
+    await _storage.write(key: _keyRefreshToken, value: token);
+  }
+
+  static Future<String?> getRefreshToken() async {
+    return await _storage.read(key: _keyRefreshToken);
   }
 
   // --- Driver ID ---
@@ -83,6 +94,15 @@ class SecureStorage {
 
   static Future<String?> getVerificationStatus() async {
     return await _storage.read(key: _keyVerificationStatus);
+  }
+
+  // --- Driver Status ---
+  static Future<void> setDriverStatus(String status) async {
+    await _storage.write(key: _keyDriverStatus, value: status);
+  }
+
+  static Future<String?> getDriverStatus() async {
+    return await _storage.read(key: _keyDriverStatus);
   }
 
   // --- Duty Status ---

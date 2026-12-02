@@ -2,26 +2,32 @@
 /// Uses sqflite instead of isar for Dart 3.13 compatibility.
 
 class OfflinePOD {
-  final int? id;
-  final String tripId;
-  final String base64Image;
-  final String notes;
-  final bool isSynced;
-  final DateTime createdAt;
-
   OfflinePOD({
     this.id,
     required this.tripId,
     required this.base64Image,
+    this.signatureBase64 = '',
+    this.receiverName = '',
     required this.notes,
     required this.isSynced,
     required this.createdAt,
   });
 
+  final int? id;
+  final String tripId;
+  final String base64Image;
+  final String signatureBase64;
+  final String receiverName;
+  final String notes;
+  final bool isSynced;
+  final DateTime createdAt;
+
   Map<String, dynamic> toMap() => {
         if (id != null) 'id': id,
         'tripId': tripId,
         'base64Image': base64Image,
+        'signatureBase64': signatureBase64,
+        'receiverName': receiverName,
         'notes': notes,
         'isSynced': isSynced ? 1 : 0,
         'createdAt': createdAt.toIso8601String(),
@@ -30,24 +36,16 @@ class OfflinePOD {
   factory OfflinePOD.fromMap(Map<String, dynamic> map) => OfflinePOD(
         id: map['id'] as int?,
         tripId: map['tripId'] as String,
-        base64Image: map['base64Image'] as String,
-        notes: map['notes'] as String,
+        base64Image: (map['base64Image'] as String?) ?? '',
+        signatureBase64: (map['signatureBase64'] as String?) ?? '',
+        receiverName: (map['receiverName'] as String?) ?? '',
+        notes: (map['notes'] as String?) ?? '',
         isSynced: (map['isSynced'] as int) == 1,
         createdAt: DateTime.parse(map['createdAt'] as String),
       );
 }
 
 class OfflineExpense {
-  final int? id;
-  final double amount;
-  final String category;
-  final String description;
-  final String base64ReceiptImage;
-  final String? payloadJson;
-  final String? idempotencyKey;
-  final bool isSynced;
-  final DateTime createdAt;
-
   OfflineExpense({
     this.id,
     required this.amount,
@@ -59,6 +57,16 @@ class OfflineExpense {
     required this.isSynced,
     required this.createdAt,
   });
+
+  final int? id;
+  final double amount;
+  final String category;
+  final String description;
+  final String base64ReceiptImage;
+  final String? payloadJson;
+  final String? idempotencyKey;
+  final bool isSynced;
+  final DateTime createdAt;
 
   Map<String, dynamic> toMap() => {
         if (id != null) 'id': id,
@@ -86,14 +94,6 @@ class OfflineExpense {
 }
 
 class OfflineLocation {
-  final int? id;
-  final double latitude;
-  final double longitude;
-  final double speed;
-  final double heading;
-  final bool isSynced;
-  final DateTime timestamp;
-
   OfflineLocation({
     this.id,
     required this.latitude,
@@ -103,6 +103,14 @@ class OfflineLocation {
     required this.isSynced,
     required this.timestamp,
   });
+
+  final int? id;
+  final double latitude;
+  final double longitude;
+  final double speed;
+  final double heading;
+  final bool isSynced;
+  final DateTime timestamp;
 
   Map<String, dynamic> toMap() => {
         if (id != null) 'id': id,

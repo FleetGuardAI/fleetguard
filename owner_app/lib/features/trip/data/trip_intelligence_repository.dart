@@ -1,81 +1,37 @@
-import 'dart:convert';
-import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/network/api_client.dart';
 import 'trip_intelligence_models.dart';
 
+final tripIntelligenceRepositoryProvider = Provider<TripIntelligenceRepository>((ref) {
+  final apiClient = ref.watch(apiClientProvider);
+  return TripIntelligenceRepository(apiClient.dio);
+});
+
 class TripIntelligenceRepository {
-  final String baseUrl;
-
-  TripIntelligenceRepository({this.baseUrl = 'http://10.0.2.2:10000'}); // Standard Android Emulator localhost
-
-  Future<String?> _getToken() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('auth_token');
-  }
+  TripIntelligenceRepository(this._dio);
+  final Dio _dio;
 
   Future<PreTripIntelligenceResponse> evaluateTripIntelligence(Map<String, dynamic> payload) async {
-    final token = await _getToken();
-    final response = await http.post(
-      Uri.parse('$baseUrl/v1/trips/intelligence/evaluate'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
-      body: jsonEncode(payload),
+    final response = await _dio.post(
+      '/api/v1/trips/intelligence/evaluate',
+      data: payload,
     );
-
-    if (response.statusCode == 200) {
-      return PreTripIntelligenceResponse.fromJson(jsonDecode(response.body));
-    } else {
-      throw Exception('Failed to evaluate trip intelligence: ${response.body}');
-    }
+    return PreTripIntelligenceResponse.fromJson(Map<String, dynamic>.from(response.data as Map));
   }
 
   Future<LiveTripIntelligenceResponse> getLiveTripIntelligence(int tripId) async {
-    final token = await _getToken();
-    final response = await http.get(
-      Uri.parse('$baseUrl/v1/trips/$tripId/intelligence/live'),
-      headers: {
-        'Authorization': 'Bearer $token',
-      },
-    );
-
-    if (response.statusCode == 200) {
-      return LiveTripIntelligenceResponse.fromJson(jsonDecode(response.body));
-    } else {
-      throw Exception('Failed to load live intelligence');
-    }
+    final response = await _dio.get('/api/v1/trips/$tripId/intelligence/live');
+    return LiveTripIntelligenceResponse.fromJson(Map<String, dynamic>.from(response.data as Map));
   }
 
   Future<PostTripIntelligenceResponse> getTripIntelligence(int tripId) async {
-    final token = await _getToken();
-    final response = await http.get(
-      Uri.parse('$baseUrl/v1/trips/$tripId/intelligence'),
-      headers: {
-        'Authorization': 'Bearer $token',
-      },
-    );
-
-    if (response.statusCode == 200) {
-      return PostTripIntelligenceResponse.fromJson(jsonDecode(response.body));
-    } else {
-      throw Exception('Failed to load post-trip intelligence');
-    }
+    final response = await _dio.get('/api/v1/trips/$tripId/intelligence');
+    return PostTripIntelligenceResponse.fromJson(Map<String, dynamic>.from(response.data as Map));
   }
 
   Future<PreTripIntelligenceResponse> getPreTripIntelligenceSnapshot(int tripId) async {
-    final token = await _getToken();
-    final response = await http.get(
-      Uri.parse('$baseUrl/v1/trips/$tripId/intelligence/snapshot'),
-      headers: {
-        'Authorization': 'Bearer $token',
-      },
-    );
-
-    if (response.statusCode == 200) {
-      return PreTripIntelligenceResponse.fromJson(jsonDecode(response.body));
-    } else {
-      throw Exception('Failed to load pre-trip intelligence snapshot');
-    }
+    final response = await _dio.get('/api/v1/trips/$tripId/intelligence/snapshot');
+    return PreTripIntelligenceResponse.fromJson(Map<String, dynamic>.from(response.data as Map));
   }
 }

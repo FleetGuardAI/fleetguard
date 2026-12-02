@@ -1,12 +1,12 @@
 import 'dart:io';
-import 'dart:convert';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
-import '../../../../core/utils/validators.dart';
+import '../../../../core/config/theme/app_colors.dart';
+import '../../../../core/widgets/vahan_widgets.dart';
 import '../../../dashboard/presentation/providers/dashboard_providers.dart';
 import '../../data/expense_repository.dart';
 import '../providers/expense_provider.dart';
@@ -94,8 +94,29 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
   }
 
   void _captureAndScanReceipt() async {
+    final source = await VahanBottomSheet.show<ImageSource>(
+      context,
+      title: 'Attach Receipt Photo',
+      subtitle: 'Capture receipt or select from gallery for OCR & verification.',
+      child: Column(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.camera_alt_rounded, color: AppColors.primaryDark),
+            title: const Text('Take Photo with Camera'),
+            onTap: () => Navigator.pop(context, ImageSource.camera),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_rounded, color: AppColors.primaryDark),
+            title: const Text('Choose from Gallery'),
+            onTap: () => Navigator.pop(context, ImageSource.gallery),
+          ),
+        ],
+      ),
+    );
+    if (source == null || !mounted) return;
+
     final picker = ImagePicker();
-    final pickedFile = await picker.pickImage(source: ImageSource.camera);
+    final pickedFile = await picker.pickImage(source: source);
     if (pickedFile == null) return;
 
     final targetPath = '${pickedFile.path}_compressed.jpg';
@@ -148,12 +169,24 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
         );
       }
     } catch (e) {
-      setState(() => _isOcrProcessing = false);
+      // Fallback: upload receipt directly so storage path is saved even if OCR times out
+      try {
+        final uploadRes = await ref.read(expenseRepositoryProvider).uploadReceiptPhoto(_receiptImage!);
+        final directUrl = (uploadRes['receipt_reference'] ?? uploadRes['receipt_url'] ?? uploadRes['signed_url'])?.toString();
+        if (mounted && directUrl != null && directUrl.isNotEmpty) {
+          setState(() => _uploadedReceiptUrl = directUrl);
+        }
+      } catch (_) {}
       if (mounted) {
+        setState(() => _isOcrProcessing = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('OCR Scan note: $e (You can still enter details manually)'),
-            backgroundColor: Colors.blueGrey,
+            content: Text(
+              _uploadedReceiptUrl != null
+                  ? 'Receipt photo uploaded (OCR unavailable — please enter amount manually).'
+                  : 'OCR note: $e (You can enter details manually)',
+            ),
+            backgroundColor: AppColors.slate,
           ),
         );
       }
@@ -180,10 +213,16 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
 
     try {
       final repo = ref.read(expenseRepositoryProvider);
-      String? base64Image;
-      if (_receiptImage != null) {
-        final bytes = await _receiptImage!.readAsBytes();
-        base64Image = base64Encode(bytes);
+
+      // Ensure physical receipt file is uploaded to storage if not already uploaded by OCR
+      if (_receiptImage != null && (_uploadedReceiptUrl == null || _uploadedReceiptUrl!.startsWith('data:'))) {
+        try {
+          final uploadRes = await repo.uploadReceiptPhoto(_receiptImage!);
+          final refPath = (uploadRes['receipt_reference'] ?? uploadRes['receipt_url'] ?? uploadRes['signed_url'])?.toString();
+          if (refPath != null && refPath.isNotEmpty) {
+            _uploadedReceiptUrl = refPath;
+          }
+        } catch (_) {}
       }
 
       final assignedVehicle = ref.read(assignedVehicleProvider).valueOrNull;
@@ -247,6 +286,8 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
             'title': title,
             'amount': amount,
             'description': _descriptionController.text.isNotEmpty ? _descriptionController.text : title,
+            if (_uploadedReceiptUrl != null && _uploadedReceiptUrl!.isNotEmpty) 'receipt_reference': _uploadedReceiptUrl,
+            if (_uploadedReceiptUrl != null && _uploadedReceiptUrl!.isNotEmpty) 'receipt_url': _uploadedReceiptUrl,
             if (vehicleId != null) 'vehicle_id': vehicleId,
             if (activeTripId != null) 'trip_id': activeTripId,
             if (_category == 'FUEL' && liters != null) 'fuel_liters': liters,
@@ -263,7 +304,6 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
           title: title,
           amount: amount,
           description: _descriptionController.text.isNotEmpty ? _descriptionController.text : title,
-          base64ReceiptImage: base64Image,
           receiptUrl: _uploadedReceiptUrl,
           vehicleId: vehicleId,
           tripId: activeTripId,
@@ -338,7 +378,6 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
               // Assigned Vehicle Indicator
               assignedVehicleAsync.when(
                 data: (vehicle) {
-                  if (vehicle == null) return const SizedBox.shrink();
                   final regNo = vehicle['registration_number'] ?? vehicle['plate_number'] ?? 'Assigned Vehicle';
                   return Container(
                     margin: const EdgeInsets.only(bottom: 16),

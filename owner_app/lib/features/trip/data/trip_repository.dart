@@ -126,11 +126,53 @@ class OwnerTripRepository {
 
   Future<OwnerTrip> getTripDetail(int tripId) async {
     try {
-      final response = await _dio.get('/api/v1/driver-app/trips/$tripId');
-      return OwnerTrip.fromJson(response.data);
+      final response = await _dio.get('/api/v1/trips/$tripId');
+      return OwnerTrip.fromJson(Map<String, dynamic>.from(response.data as Map));
     } catch (e) {
       throw Exception('Failed to load trip detail: $e');
     }
+  }
+
+  Future<Map<String, dynamic>> createTrip(Map<String, dynamic> payload) async {
+    try {
+      final response = await _dio.post('/api/v1/trips', data: payload);
+      return Map<String, dynamic>.from(response.data as Map);
+    } on DioException catch (e) {
+      final detail = e.response?.data is Map ? e.response?.data['detail'] : e.message;
+      throw Exception('Failed to create trip: $detail');
+    }
+  }
+
+  Future<Map<String, dynamic>> updateTripStatus(int tripId, String status) async {
+    try {
+      final response = await _dio.patch(
+        '/api/v1/trips/$tripId',
+        data: {'status': status},
+      );
+      return Map<String, dynamic>.from(response.data as Map);
+    } catch (e) {
+      throw Exception('Failed to update trip status: $e');
+    }
+  }
+
+  Future<Map<String, dynamic>?> getTripPod(int tripId) async {
+    try {
+      final response = await _dio.get('/api/v1/owner/trips/$tripId/pod');
+      if (response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>> generateTrackingLink(int tripId, {int expiresHours = 48}) async {
+    final response = await _dio.post(
+      '/api/v1/tracking/trips/$tripId/share',
+      data: {'expires_in_hours': expiresHours},
+    );
+    return Map<String, dynamic>.from(response.data as Map);
   }
 
   Future<Map<String, dynamic>> calculateRoutes(int tripId) async {

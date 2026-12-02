@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
-import '../providers/wallet_provider.dart';
+import '../../../../core/config/theme/app_colors.dart';
+import '../../../../core/widgets/vahan_widgets.dart';
 import '../../data/wallet_repository.dart';
+import '../providers/wallet_provider.dart';
 
 class WalletScreen extends ConsumerWidget {
   const WalletScreen({super.key});
@@ -14,14 +16,14 @@ class WalletScreen extends ConsumerWidget {
 
     showDialog(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setState) {
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) {
           return AlertDialog(
             title: const Text('Request Salary Advance'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('Enter advance amount requested for approval from fleet manager:'),
+                const Text('Enter the advance amount requested for approval from your fleet manager:'),
                 const SizedBox(height: 12),
                 TextField(
                   controller: amountController,
@@ -36,51 +38,47 @@ class WalletScreen extends ConsumerWidget {
               ],
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
               ElevatedButton(
                 onPressed: isSubmitting
                     ? null
                     : () async {
-                        final amountText = amountController.text;
-                        final amount = double.tryParse(amountText);
+                        final amount = double.tryParse(amountController.text.trim());
                         if (amount == null || amount <= 0) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Please enter a valid amount')),
+                            const SnackBar(content: Text('Please enter a valid positive amount')),
                           );
                           return;
                         }
-
-                        setState(() {
-                          isSubmitting = true;
-                        });
-
+                        setState(() => isSubmitting = true);
                         try {
                           await ref.read(walletRepositoryProvider).requestAdvance(
-                            amount: amount,
-                            reason: reasonController.text.isNotEmpty ? reasonController.text : null,
-                          );
+                                amount: amount,
+                                reason: reasonController.text.trim().isNotEmpty ? reasonController.text.trim() : null,
+                              );
+                          if (ctx.mounted) Navigator.pop(ctx);
                           if (context.mounted) {
-                            Navigator.pop(context);
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Salary advance request submitted for fleet manager approval!')),
+                              const SnackBar(
+                                content: Text('Advance request submitted for manager approval.'),
+                                backgroundColor: AppColors.success,
+                              ),
                             );
                             ref.invalidate(walletSummaryProvider);
                           }
                         } catch (e) {
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('Failed to request advance: $e')),
+                              SnackBar(content: Text('Request failed: $e'), backgroundColor: AppColors.error),
                             );
                           }
                         } finally {
-                          if (context.mounted) {
-                            setState(() {
-                              isSubmitting = false;
-                            });
-                          }
+                          if (ctx.mounted) setState(() => isSubmitting = false);
                         }
                       },
-                child: isSubmitting ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Submit Request'),
+                child: isSubmitting
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Text('Submit Request'),
               ),
             ],
           );
@@ -94,164 +92,196 @@ class WalletScreen extends ConsumerWidget {
     final walletAsync = ref.watch(walletSummaryProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Driver Wallet')),
-      body: walletAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (err, stack) => Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.error_outline, size: 48, color: Colors.red),
-              const SizedBox(height: 16),
-              Text('Error loading wallet: $err', textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: () => ref.invalidate(walletSummaryProvider),
-                child: const Text('Retry'),
-              ),
-            ],
+      appBar: VahanAppHeader(
+        title: 'Driver Wallet',
+        subtitle: 'Earnings, advances & settlements',
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: () => ref.invalidate(walletSummaryProvider),
           ),
+        ],
+      ),
+      body: walletAsync.when(
+        loading: () => const LoadingState(message: 'Loading wallet & ledger...'),
+        error: (err, _) => ErrorState(
+          message: err.toString().replaceFirst('Exception: ', ''),
+          onRetry: () => ref.invalidate(walletSummaryProvider),
         ),
         data: (walletData) {
-          final double balance = (walletData['balance'] ?? 0).toDouble();
-          final double totalSalary = (walletData['total_salary'] ?? 0).toDouble();
-          final double totalAdvances = (walletData['total_advances'] ?? 0).toDouble();
-          final double totalIncentives = (walletData['total_incentives'] ?? 0).toDouble();
-          final double activeAdvance = (walletData['active_advance_balance'] ?? 0).toDouble();
-          final List transactions = walletData['recent_transactions'] ?? [];
-
-          final currencyFormat = NumberFormat.currency(locale: 'en_IN', symbol: '₹');
+          final balance = ((walletData['balance'] ?? 0) as num).toDouble();
+          final totalSalary = ((walletData['total_salary'] ?? 0) as num).toDouble();
+          final totalAdvances = ((walletData['total_advances'] ?? 0) as num).toDouble();
+          final totalIncentives = ((walletData['total_incentives'] ?? 0) as num).toDouble();
+          final activeAdvance = ((walletData['active_advance_balance'] ?? 0) as num).toDouble();
+          final pendingReimbursements = ((walletData['pending_reimbursements'] ?? 0) as num).toDouble();
+          final List transactions = (walletData['recent_transactions'] is List) ? walletData['recent_transactions'] as List : [];
+          final currencyFormat = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
 
           return RefreshIndicator(
-            onRefresh: () async {
-              ref.invalidate(walletSummaryProvider);
-            },
-            child: SingleChildScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Balance Card
-                  Card(
-                    color: Theme.of(context).colorScheme.primary,
-                    child: Padding(
-                      padding: const EdgeInsets.all(24.0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+            onRefresh: () async => ref.invalidate(walletSummaryProvider),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+              children: [
+                InformationCard(
+                  gradient: AppColors.heroCardGradient,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Available Wallet Balance', style: TextStyle(color: Colors.white70, fontSize: 13.5)),
+                      const SizedBox(height: 6),
+                      Text(
+                        currencyFormat.format(balance),
+                        style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 16),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: AppColors.primaryDark,
+                          minimumSize: const Size(double.infinity, 46),
+                        ),
+                        onPressed: () => _showAdvanceDialog(context, ref),
+                        icon: const Icon(Icons.request_quote_rounded),
+                        label: const Text('Request Advance'),
+                      ),
+                    ],
+                  ),
+                ),
+                if (activeAdvance > 0 || pendingReimbursements > 0)
+                  InformationCard(
+                    margin: const EdgeInsets.only(bottom: 14),
+                    borderColor: AppColors.warning.withValues(alpha: 0.4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (activeAdvance > 0)
+                          Text(
+                            'Active Advance Balance: ${currencyFormat.format(activeAdvance)} (settles against approved claims)',
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.ink),
+                          ),
+                        if (pendingReimbursements > 0)
+                          Padding(
+                            padding: EdgeInsets.only(top: activeAdvance > 0 ? 6 : 0),
+                            child: Text(
+                              'Pending Reimbursements: ${currencyFormat.format(pendingReimbursements)}',
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                Row(
+                  children: [
+                    Expanded(child: _StatCard(label: 'Salary', value: currencyFormat.format(totalSalary), color: AppColors.info)),
+                    const SizedBox(width: 8),
+                    Expanded(child: _StatCard(label: 'Advances', value: currencyFormat.format(totalAdvances), color: AppColors.warning)),
+                    const SizedBox(width: 8),
+                    Expanded(child: _StatCard(label: 'Incentives', value: currencyFormat.format(totalIncentives), color: AppColors.success)),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                const Text('Recent Transactions', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.ink)),
+                const SizedBox(height: 10),
+                if (transactions.isEmpty)
+                  const EmptyState(
+                    icon: Icons.account_balance_wallet_outlined,
+                    title: 'No Transactions Yet',
+                    subtitle: 'Salary payouts, trip incentives, and approved expense reimbursements will appear here.',
+                  )
+                else
+                  ...transactions.whereType<Map>().map((tx) {
+                    final amount = ((tx['amount'] ?? 0) as num).toDouble();
+                    final type = tx['transaction_type']?.toString() ?? 'TRANSACTION';
+                    final status = tx['status']?.toString() ?? 'PENDING';
+                    final dateStr = tx['created_at']?.toString();
+                    final parsed = dateStr != null ? DateTime.tryParse(dateStr)?.toLocal() : null;
+                    final formattedDate = parsed != null ? DateFormat('dd MMM yyyy • hh:mm a').format(parsed) : 'Recent';
+                    final isDebit = type == 'ADVANCE' || type == 'DEDUCTION';
+                    final proof = (tx['proof_url'] ?? tx['receipt_url'])?.toString();
+
+                    return InformationCard(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      onTap: proof != null && proof.isNotEmpty
+                          ? () => VahanBottomSheet.show(
+                                context,
+                                title: 'Payment Proof',
+                                child: ImagePreview(source: proof, height: 240),
+                              )
+                          : null,
+                      child: Row(
                         children: [
-                          const Text('Available Wallet Balance', style: TextStyle(color: Colors.white70, fontSize: 14)),
-                          const SizedBox(height: 8),
-                          Text(currencyFormat.format(balance), style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.bold)),
-                          const SizedBox(height: 20),
-                          Row(
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: (isDebit ? AppColors.warning : AppColors.primary).withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              isDebit ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                              color: isDebit ? AppColors.warning : AppColors.primaryDark,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  tx['description']?.toString() ?? type,
+                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(formattedDate, style: const TextStyle(fontSize: 12, color: AppColors.coolGray)),
+                              ],
+                            ),
+                          ),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
-                              Expanded(
-                                child: ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
-                                  onPressed: () => _showAdvanceDialog(context, ref),
-                                  icon: const Icon(Icons.request_quote),
-                                  label: const Text('Request Advance'),
+                              Text(
+                                '${isDebit ? '-' : '+'}${currencyFormat.format(amount)}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 15,
+                                  color: isDebit ? AppColors.warning : AppColors.primaryDark,
                                 ),
                               ),
+                              const SizedBox(height: 4),
+                              StatusBadge.fromStatus(status, compact: true),
                             ],
                           ),
                         ],
                       ),
-                    ),
-                  ),
-                  if (activeAdvance > 0) ...[
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.shade50,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.amber.shade300),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.info_outline, color: Colors.amber.shade800, size: 20),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Active Advance Balance: ${currencyFormat.format(activeAdvance)} (to be settled against trip expenses)',
-                              style: TextStyle(color: Colors.amber.shade900, fontWeight: FontWeight.bold, fontSize: 12),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 20),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      _buildSummaryTile(context, 'Total Salary', currencyFormat.format(totalSalary), Colors.blue),
-                      _buildSummaryTile(context, 'Total Advances', currencyFormat.format(totalAdvances), Colors.orange),
-                      _buildSummaryTile(context, 'Incentives', currencyFormat.format(totalIncentives), Colors.green),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                  Text('Recent Transactions', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 12),
-                  if (transactions.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(32.0),
-                      child: Center(child: Text('No transactions found')),
-                    )
-                  else
-                    ...transactions.map((tx) {
-                      final double amount = (tx['amount'] ?? 0).toDouble();
-                      final String type = tx['transaction_type'] ?? 'UNKNOWN';
-                      final String status = tx['status'] ?? 'UNKNOWN';
-                      final String dateStr = tx['created_at'];
-                      final date = dateStr != null ? DateTime.parse(dateStr).toLocal() : DateTime.now();
-                      final formattedDate = DateFormat('dd MMM yyyy, hh:mm a').format(date);
-                      
-                      IconData icon;
-                      Color color;
-                      String prefix = '';
-                      
-                      if (type == 'ADVANCE') {
-                        icon = Icons.arrow_upward;
-                        color = Colors.orange;
-                        prefix = '-';
-                      } else if (type == 'INCENTIVE') {
-                        icon = Icons.star;
-                        color = Colors.blue;
-                        prefix = '+';
-                      } else {
-                        icon = Icons.arrow_downward;
-                        color = Colors.green;
-                        prefix = '+';
-                      }
-
-                      return Card(
-                        child: ListTile(
-                          leading: CircleAvatar(backgroundColor: color, child: Icon(icon, color: Colors.white)),
-                          title: Text(tx['description'] ?? type, style: const TextStyle(fontWeight: FontWeight.bold)),
-                          subtitle: Text('$status • $formattedDate'),
-                          trailing: Text('$prefix${currencyFormat.format(amount)}', style: TextStyle(color: color, fontWeight: FontWeight.bold)),
-                        ),
-                      );
-                    }),
-                ],
-              ),
+                    );
+                  }),
+              ],
             ),
           );
         },
       ),
     );
   }
+}
 
-  Widget _buildSummaryTile(BuildContext context, String title, String amount, Color color) {
-    return Column(
-      children: [
-        Text(title, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-        const SizedBox(height: 4),
-        Text(amount, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: color)),
-      ],
+class _StatCard extends StatelessWidget {
+  const _StatCard({required this.label, required this.value, required this.color});
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return InformationCard(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+      child: Column(
+        children: [
+          Text(label, style: const TextStyle(fontSize: 11.5, color: AppColors.coolGray)),
+          const SizedBox(height: 4),
+          Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: color)),
+        ],
+      ),
     );
   }
 }

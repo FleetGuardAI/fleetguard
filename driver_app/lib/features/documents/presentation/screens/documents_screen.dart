@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../../core/config/theme/app_colors.dart';
+import '../../../../core/widgets/vahan_widgets.dart';
 import '../../../auth/data/auth_repository.dart';
 import '../providers/documents_provider.dart';
 
@@ -19,17 +21,39 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
     {'type': 'license_back', 'title': 'Driving License (Back)'},
     {'type': 'aadhaar_front', 'title': 'Aadhaar Card (Front)'},
     {'type': 'aadhaar_back', 'title': 'Aadhaar Card (Back)'},
+    {'type': 'pan_card', 'title': 'PAN Card'},
     {'type': 'selfie', 'title': 'Selfie'},
   ];
 
   Map<String, String> _uploadingStatus = {};
 
   Future<void> _uploadDoc(String type) async {
+    final source = await VahanBottomSheet.show<ImageSource>(
+      context,
+      title: 'Upload Document',
+      subtitle: 'Capture a photo or choose from gallery',
+      child: Column(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.camera_alt_rounded, color: AppColors.primaryDark),
+            title: const Text('Take Photo with Camera'),
+            onTap: () => Navigator.pop(context, ImageSource.camera),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_rounded, color: AppColors.primaryDark),
+            title: const Text('Select from Gallery'),
+            onTap: () => Navigator.pop(context, ImageSource.gallery),
+          ),
+        ],
+      ),
+    );
+    if (source == null || !mounted) return;
+
     final picker = ImagePicker();
-    final file = await picker.pickImage(source: ImageSource.gallery);
+    final file = await picker.pickImage(source: source, imageQuality: 78);
     if (file == null || !mounted) return;
 
-    final allowNonExpiring = type.startsWith('aadhaar') || type == 'selfie';
+    final allowNonExpiring = type.startsWith('aadhaar') || type == 'selfie' || type == 'pan_card';
     DateTime? selectedExpiry;
     bool isNonExpiring = allowNonExpiring;
     final docNumCtrl = TextEditingController();
@@ -211,7 +235,7 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                 final rejectionReason = docInfo?['rejection_reason'];
                 final expiryDate = docInfo?['expiry_date']?.toString();
                 final expiryStatus = docInfo?['expiry_status']?.toString();
-                final fileUrl = docInfo?['file_url']?.toString() ?? docInfo?['url']?.toString();
+                final fileUrl = (docInfo?['file_url'] ?? docInfo?['signed_url'] ?? docInfo?['storage_path'] ?? docInfo?['url'])?.toString();
 
                 final isUploading = _uploadingStatus[type] == 'UPLOADING';
 
@@ -315,9 +339,28 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                     trailing: trailing,
                     onTap: fileUrl != null && fileUrl.isNotEmpty
                         ? () async {
-                            final uri = Uri.tryParse(fileUrl);
-                            if (uri != null) {
-                              await launchUrl(uri, mode: LaunchMode.externalApplication);
+                            if (fileUrl.startsWith('http') || fileUrl.startsWith('data:image/')) {
+                              await VahanBottomSheet.show(
+                                context,
+                                title: title,
+                                child: Column(
+                                  children: [
+                                    ImagePreview(source: fileUrl, height: 280),
+                                    const SizedBox(height: 12),
+                                    if (fileUrl.startsWith('http'))
+                                      SecondaryButton(
+                                        label: 'Open in Browser',
+                                        icon: Icons.open_in_new_rounded,
+                                        onPressed: () async {
+                                          final uri = Uri.tryParse(fileUrl);
+                                          if (uri != null) {
+                                            await launchUrl(uri, mode: LaunchMode.externalApplication);
+                                          }
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              );
                             }
                           }
                         : null,

@@ -94,14 +94,50 @@ class AuthRepository {
     }
   }
 
-  Future<Map<String, dynamic>> resendOtp(String reqId) async {
+  Future<Map<String, dynamic>> resendOtp(String reqId, {String channel = 'sms'}) async {
     try {
-      final response = await _dio.post('/api/v1/auth/resend-otp', data: {
-        'req_id': reqId
+      final formData = FormData.fromMap({
+        'req_id': reqId,
+        'channel': channel,
       });
-      return response.data; 
+      final response = await _dio.post('/api/v1/driver-app/resend-otp', data: formData);
+      final data = response.data;
+      if (data is Map<String, dynamic>) return data;
+      return Map<String, dynamic>.from(data as Map);
+    } on DioException catch (e) {
+      final err = e.response?.data;
+      final msg = err is Map ? (err['detail'] ?? err['message']) : e.message;
+      throw Exception(msg ?? 'Failed to resend OTP');
     } catch (e) {
       throw Exception('Failed to resend OTP: $e');
+    }
+  }
+
+  Future<Map<String, dynamic>> refreshToken(String refreshToken) async {
+    try {
+      final response = await _dio.post('/api/v1/driver-app/refresh-token', data: {
+        'refresh_token': refreshToken,
+      });
+      final data = response.data;
+      if (data is Map<String, dynamic>) return data;
+      return Map<String, dynamic>.from(data as Map);
+    } catch (e) {
+      throw Exception('Failed to refresh token: $e');
+    }
+  }
+
+  Future<Map<String, dynamic>> updateProfile(Map<String, dynamic> payload) async {
+    try {
+      final response = await _dio.patch('/api/v1/driver-app/profile', data: payload);
+      final data = response.data;
+      if (data is Map<String, dynamic>) return data;
+      return Map<String, dynamic>.from(data as Map);
+    } on DioException catch (e) {
+      final err = e.response?.data;
+      final msg = err is Map ? (err['detail'] ?? err['message']) : e.message;
+      throw Exception(msg ?? 'Failed to update profile');
+    } catch (e) {
+      throw Exception('Failed to update profile: $e');
     }
   }
 

@@ -139,8 +139,16 @@ class VehicleDetailScreen extends ConsumerWidget {
                   else
                     ElevatedButton.icon(
                       onPressed: () {
-                        final url = Uri.parse('https://www.google.com/maps/search/?api=1&query=${location['lat']},${location['lng']}');
-                        launchUrl(url);
+                        final lat = location['latitude'] ?? location['lat'];
+                        final lng = location['longitude'] ?? location['lng'];
+                        if (lat == null || lng == null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Vehicle GPS coordinates not reported yet.')),
+                          );
+                          return;
+                        }
+                        final url = Uri.parse('https://www.google.com/maps/dir/?api=1&destination=$lat,$lng&travelmode=driving');
+                        launchUrl(url, mode: LaunchMode.externalApplication);
                       },
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.primary,

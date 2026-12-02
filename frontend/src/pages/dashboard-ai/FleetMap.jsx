@@ -279,12 +279,12 @@ export function FleetMap({
   // Coordinates copy feedback
   const [copiedCoords, setCopiedCoords] = useState(false);
 
-  // Default center (Bangalore / India or first truck)
+  // Default center (India centroid or first reported truck coordinates)
   const defaultCenter = useMemo(() => {
     if (trucks.length > 0 && trucks[0].lat && trucks[0].lng) {
       return [trucks[0].lat, trucks[0].lng];
     }
-    return [30.3165, 78.0322]; // Dehradun / India
+    return [22.5937, 78.9629];
   }, [trucks]);
 
   // Clean up timers and in-flight requests on component unmount

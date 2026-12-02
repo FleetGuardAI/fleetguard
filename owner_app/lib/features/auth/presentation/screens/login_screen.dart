@@ -84,10 +84,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
       final accessToken = response.data['access_token'];
       final refreshToken = response.data['refresh_token'];
+      final userMap = response.data['user'] is Map ? response.data['user'] as Map : null;
+      final companyId = response.data['company_id'] ?? userMap?['company_id'];
+      final userId = response.data['user_id'] ?? userMap?['id'];
       if (accessToken != null) {
-        await SecureStorage.setAccessToken(accessToken);
+        await SecureStorage.setAccessToken(accessToken.toString());
         if (refreshToken != null) {
-          await SecureStorage.setRefreshToken(refreshToken);
+          await SecureStorage.setRefreshToken(refreshToken.toString());
+        }
+        if (companyId != null) {
+          await SecureStorage.setCompanyId(companyId is int ? companyId : int.tryParse(companyId.toString()) ?? 0);
+        }
+        if (userId != null) {
+          await SecureStorage.setUserId(userId is int ? userId : int.tryParse(userId.toString()) ?? 0);
         }
         ref.read(authStateProvider.notifier).state = true;
         if (mounted) {
@@ -286,10 +295,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
       final accessToken = response.data['access_token'];
       final refreshToken = response.data['refresh_token'];
+      final userMap = response.data['user'] is Map ? response.data['user'] as Map : null;
+      final companyId = response.data['company_id'] ?? userMap?['company_id'];
+      final userId = response.data['user_id'] ?? userMap?['id'];
       if (accessToken != null) {
-        await SecureStorage.setAccessToken(accessToken);
+        await SecureStorage.setAccessToken(accessToken.toString());
         if (refreshToken != null) {
-          await SecureStorage.setRefreshToken(refreshToken);
+          await SecureStorage.setRefreshToken(refreshToken.toString());
+        }
+        if (companyId != null) {
+          await SecureStorage.setCompanyId(companyId is int ? companyId : int.tryParse(companyId.toString()) ?? 0);
+        }
+        if (userId != null) {
+          await SecureStorage.setUserId(userId is int ? userId : int.tryParse(userId.toString()) ?? 0);
         }
         ref.read(authStateProvider.notifier).state = true;
         if (mounted) {

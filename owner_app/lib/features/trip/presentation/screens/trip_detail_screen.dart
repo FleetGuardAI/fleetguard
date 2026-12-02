@@ -25,7 +25,7 @@ class TripDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
-  final _intelRepo = TripIntelligenceRepository();
+  late final TripIntelligenceRepository _intelRepo;
   late final OwnerTripRepository _tripRepo;
 
   PreTripIntelligenceResponse? _preIntel;
@@ -48,6 +48,7 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
   @override
   void initState() {
     super.initState();
+    _intelRepo = ref.read(tripIntelligenceRepositoryProvider);
     _tripRepo = ref.read(ownerTripRepositoryProvider);
     _loadIntelligence();
     _loadRoutingAndTelemetry();

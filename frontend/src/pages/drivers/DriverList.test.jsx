@@ -6,7 +6,10 @@ import * as driverApi from '../../api/driverApi';
 // Mock the API module
 vi.mock('../../api/driverApi', () => ({
   getDrivers: vi.fn(),
+  deleteDriver: vi.fn(),
   updateDriverStatus: vi.fn(),
+  listFleetTransfers: vi.fn().mockResolvedValue([]),
+  decideFleetTransfer: vi.fn(),
 }));
 
 describe('DriverList Component', () => {

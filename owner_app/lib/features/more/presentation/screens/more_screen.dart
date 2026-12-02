@@ -80,6 +80,14 @@ class MoreScreen extends ConsumerWidget {
             onTap: () => context.push('/documents'),
             isDark: isDark,
           ),
+          _buildOpCard(
+            context,
+            icon: Icons.support_agent,
+            title: 'Support Tickets',
+            subtitle: 'Resolve driver assistance & issue requests',
+            onTap: () => context.push('/support'),
+            isDark: isDark,
+          ),
           const SizedBox(height: 16),
           _buildSectionHeader('Finance', isDark),
           _buildOpCard(

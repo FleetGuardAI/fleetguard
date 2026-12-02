@@ -441,7 +441,7 @@ class _MaintenanceScreenState extends ConsumerState<MaintenanceScreen>
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.spaceAround,
                               children: [
-                                _kpi('Total Spend', currencyFormatter.format(analytics['total_cost'] ?? 0)),
+                                _kpi('Total Spend', currencyFormatter.format(analytics['total_spend'] ?? analytics['total_cost'] ?? 0)),
                                 _kpi('Open Jobs', '${analytics['open_jobs'] ?? 0}'),
                                 _kpi('Completed', '${analytics['completed_jobs'] ?? 0}'),
                               ],
