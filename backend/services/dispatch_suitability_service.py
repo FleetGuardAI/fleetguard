@@ -7,10 +7,10 @@ cargo requirements, and operational readiness across all dispatch and planning t
 from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timezone, timedelta
 from typing import Optional, List, Dict, Any
 
-from sqlalchemy import select, and_
+from sqlalchemy import select, and_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.driver_domain import Driver, DriverStatus
@@ -57,6 +57,27 @@ class DispatchSuitabilityService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    @staticmethod
+    def _has_schedule_overlap(
+        existing_trip: Trip,
+        planned_start: Optional[datetime],
+        planned_end: Optional[datetime],
+        buffer_hours: float = 2.0,
+    ) -> bool:
+        """Check whether an existing scheduled trip overlaps the requested window."""
+        if not planned_start:
+            return False
+        s_new = planned_start.replace(tzinfo=timezone.utc) if planned_start.tzinfo is None else planned_start
+        e_new = planned_end.replace(tzinfo=timezone.utc) if (planned_end and planned_end.tzinfo is None) else (planned_end or (s_new + timedelta(hours=12)))
+        s_old = existing_trip.planned_start_time or existing_trip.actual_start_time
+        if not s_old:
+            return False
+        s_old = s_old.replace(tzinfo=timezone.utc) if s_old.tzinfo is None else s_old
+        e_old = existing_trip.planned_end_time or (s_old + timedelta(hours=12))
+        e_old = e_old.replace(tzinfo=timezone.utc) if e_old.tzinfo is None else e_old
+        buf = timedelta(hours=buffer_hours)
+        return s_new < (e_old + buf) and e_new > (s_old - buf)
+
     async def evaluate_dispatch_suitability(
         self,
         *,
@@ -72,6 +93,7 @@ class DispatchSuitabilityService:
         required_driver_qualification: Optional[str] = None,
         cargo_temperature_required: Optional[bool] = None,
         exclude_trip_id: Optional[int] = None,
+        enable_compliance_hard_block: bool = True,
     ) -> DispatchSuitabilityResult:
         hard_failures: List[str] = []
         warnings: List[str] = []
@@ -125,6 +147,23 @@ class DispatchSuitabilityService:
                 v_reasons.append(msg)
                 hard_failures.append(msg)
 
+            # Check scheduled (CREATED) trips for schedule overlap
+            if planned_start:
+                v_sched_stmt = select(Trip).where(
+                    Trip.vehicle_id == vehicle.id,
+                    Trip.status == TripStatus.CREATED,
+                )
+                if exclude_trip_id is not None:
+                    v_sched_stmt = v_sched_stmt.where(Trip.id != exclude_trip_id)
+                v_sched_trips = (await self.db.execute(v_sched_stmt)).scalars().all()
+                overlapping_v = [t for t in v_sched_trips if self._has_schedule_overlap(t, planned_start, planned_end)]
+                if overlapping_v:
+                    if v_status != SuitabilityStatus.UNSUITABLE:
+                        v_status = SuitabilityStatus.MARGINAL
+                    msg = f"Vehicle has {len(overlapping_v)} overlapping scheduled trip(s) in this time window."
+                    v_reasons.append(msg)
+                    warnings.append(msg)
+
             # Check Maintenance records
             maint_stmt = select(MaintenanceRecord).where(
                 MaintenanceRecord.vehicle_id == vehicle.id,
@@ -158,6 +197,36 @@ class DispatchSuitabilityService:
                 msg = f"Vehicle maintenance is {vehicle.maintenance_status.lower().replace('_', ' ')}."
                 v_reasons.append(msg)
                 warnings.append(msg)
+
+            # Check Vehicle Statutory Compliance Document Expiries (Insurance, PUC, Fitness, Permit)
+            trip_end_date = planned_end.date() if planned_end else ref_date
+            soon_cutoff = ref_date + timedelta(days=7)
+            doc_checks = [
+                ("Insurance", getattr(vehicle, "insurance_expiry", None)),
+                ("PUC", getattr(vehicle, "puc_expiry", None)),
+                ("Fitness", getattr(vehicle, "fitness_expiry", None)),
+                ("Permit", getattr(vehicle, "permit_expiry", None)),
+            ]
+            for doc_label, exp_val in doc_checks:
+                if not exp_val:
+                    continue
+                exp_date = exp_val.date() if isinstance(exp_val, datetime) else exp_val
+                if exp_date < ref_date:
+                    msg = f"Vehicle {doc_label} expired on {exp_date.isoformat()}."
+                    v_reasons.append(msg)
+                    if enable_compliance_hard_block:
+                        v_status = SuitabilityStatus.UNSUITABLE
+                        hard_failures.append(msg)
+                    else:
+                        if v_status != SuitabilityStatus.UNSUITABLE:
+                            v_status = SuitabilityStatus.MARGINAL
+                        warnings.append(msg)
+                elif exp_date <= trip_end_date or exp_date <= soon_cutoff:
+                    if v_status != SuitabilityStatus.UNSUITABLE:
+                        v_status = SuitabilityStatus.MARGINAL
+                    msg = f"Vehicle {doc_label} expires soon ({exp_date.isoformat()})."
+                    v_reasons.append(msg)
+                    warnings.append(msg)
 
             if not v_reasons:
                 v_reasons.append("Vehicle is available and suitable for the trip.")
@@ -194,6 +263,50 @@ class DispatchSuitabilityService:
                 msg = "Assigned driver already has an active trip in progress."
                 d_reasons.append(msg)
                 hard_failures.append(msg)
+
+            # Check scheduled (CREATED) trips for schedule overlap
+            if planned_start:
+                d_sched_stmt = select(Trip).where(
+                    Trip.driver_id == driver.id,
+                    Trip.status == TripStatus.CREATED,
+                )
+                if exclude_trip_id is not None:
+                    d_sched_stmt = d_sched_stmt.where(Trip.id != exclude_trip_id)
+                d_sched_trips = (await self.db.execute(d_sched_stmt)).scalars().all()
+                overlapping_d = [t for t in d_sched_trips if self._has_schedule_overlap(t, planned_start, planned_end)]
+                if overlapping_d:
+                    if d_status != SuitabilityStatus.UNSUITABLE:
+                        d_status = SuitabilityStatus.MARGINAL
+                    msg = f"Driver has {len(overlapping_d)} overlapping scheduled trip(s) in this time window."
+                    d_reasons.append(msg)
+                    warnings.append(msg)
+
+            # Check driver rest gap after recently completed trip (HOS cooldown)
+            ref_start = planned_start or datetime.now(timezone.utc)
+            if ref_start.tzinfo is None:
+                ref_start = ref_start.replace(tzinfo=timezone.utc)
+            last_completed_stmt = (
+                select(Trip)
+                .where(
+                    Trip.driver_id == driver.id,
+                    Trip.status == TripStatus.COMPLETED,
+                    Trip.actual_end_time.isnot(None),
+                )
+                .order_by(desc(Trip.actual_end_time))
+                .limit(1)
+            )
+            last_trip = (await self.db.execute(last_completed_stmt)).scalars().first()
+            if last_trip and last_trip.actual_end_time:
+                last_end = last_trip.actual_end_time
+                if last_end.tzinfo is None:
+                    last_end = last_end.replace(tzinfo=timezone.utc)
+                rest_hours = (ref_start - last_end).total_seconds() / 3600.0
+                if 0 <= rest_hours < 6.0 and (route_distance_km is None or route_distance_km > 250):
+                    if d_status != SuitabilityStatus.UNSUITABLE:
+                        d_status = SuitabilityStatus.MARGINAL
+                    msg = f"Driver completed a trip only {rest_hours:.1f}h ago (recommended minimum 6h rest before long haul)."
+                    d_reasons.append(msg)
+                    warnings.append(msg)
 
             if driver.duty_status and driver.duty_status.lower() in ["off_duty", "on_leave"]:
                 if d_status != SuitabilityStatus.UNSUITABLE:

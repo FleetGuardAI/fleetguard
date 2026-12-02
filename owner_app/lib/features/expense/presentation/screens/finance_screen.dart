@@ -52,7 +52,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     double maint = toNum(analytics['maintenance']);
     double other = toNum(analytics['other']);
 
-    final byCategory = analytics['by_category'];
+    final byCategory = analytics['category_breakdown'] ?? analytics['by_category'];
     if (byCategory is List && (fuel == 0 && maint == 0 && other == 0)) {
       for (final item in byCategory) {
         if (item is Map) {

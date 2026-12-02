@@ -35,6 +35,9 @@ async def apply_schema_patches(session: AsyncSession):
             ("customer_phone", "VARCHAR(50)"),
             ("customer_contact_person", "VARCHAR(255)"),
             ("instructions", "TEXT"),
+            ("tracking_share_token", "VARCHAR(64)"),
+            ("tracking_share_expires_at", "TIMESTAMP WITH TIME ZONE"),
+            ("waypoints", "JSONB"),
         ],
         "drivers": [
             ("company_id", "INTEGER"),
@@ -165,6 +168,39 @@ async def apply_schema_patches(session: AsyncSession):
         except Exception as idx_err:
             await session.rollback()
             logger.warning(f"Notice on permit_entities index check: {idx_err}")
+
+        try:
+            await session.execute(text("""
+                CREATE TABLE IF NOT EXISTS company_intelligence_configs (
+                    id SERIAL PRIMARY KEY,
+                    company_id INTEGER NOT NULL UNIQUE REFERENCES companies(id) ON DELETE CASCADE,
+                    take_margin_pct FLOAT NOT NULL DEFAULT 15.0,
+                    review_margin_pct FLOAT NOT NULL DEFAULT 5.0,
+                    target_margin_pct FLOAT NOT NULL DEFAULT 10.0,
+                    default_fuel_efficiency_kmpl FLOAT NOT NULL DEFAULT 4.0,
+                    default_fuel_price_per_liter FLOAT NOT NULL DEFAULT 100.0,
+                    default_toll_rate_per_km FLOAT NOT NULL DEFAULT 2.5,
+                    default_operating_cost_per_km FLOAT NOT NULL DEFAULT 5.0,
+                    default_driver_cost_per_day FLOAT NOT NULL DEFAULT 1500.0,
+                    default_avg_speed_kmph FLOAT NOT NULL DEFAULT 45.0,
+                    fuel_variance_warning_pct FLOAT NOT NULL DEFAULT 8.0,
+                    fuel_variance_critical_pct FLOAT NOT NULL DEFAULT 15.0,
+                    duration_variance_warning_pct FLOAT NOT NULL DEFAULT 15.0,
+                    duration_variance_critical_pct FLOAT NOT NULL DEFAULT 30.0,
+                    distance_variance_warning_pct FLOAT NOT NULL DEFAULT 10.0,
+                    cost_variance_warning_pct FLOAT NOT NULL DEFAULT 10.0,
+                    profit_erosion_warning_pct FLOAT NOT NULL DEFAULT 20.0,
+                    profit_erosion_critical_pct FLOAT NOT NULL DEFAULT 50.0,
+                    enable_empty_return_analysis BOOLEAN NOT NULL DEFAULT TRUE,
+                    enable_compliance_hard_block BOOLEAN NOT NULL DEFAULT TRUE,
+                    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+                )
+            """))
+            await session.commit()
+        except Exception as ci_err:
+            await session.rollback()
+            logger.warning(f"Notice on company_intelligence_configs check: {ci_err}")
 
         # Ensure Financial & Payment Domain tables exist
         financial_tables = [

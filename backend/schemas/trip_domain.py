@@ -3,10 +3,18 @@ FleetGuard — Trip Domain Pydantic Schemas
 Defines value objects for trip operations and read-models for API responses.
 """
 
-from typing import Optional
+from typing import Optional, List
 from pydantic import BaseModel, Field
 from datetime import datetime
 from models.trip_domain import TripStatus
+
+
+class TripWaypoint(BaseModel):
+    name: str
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    stop_type: Optional[str] = "STOP"  # STOP, PICKUP, DROPOFF, FUEL, WEIGHBRIDGE
+    notes: Optional[str] = None
 
 
 # ===========================================================================
@@ -37,10 +45,16 @@ class TripResponse(BaseModel):
     route_toll_estimate: Optional[float] = None
     route_provider: Optional[str] = None
     route_polyline: Optional[str] = None
+    waypoints: Optional[List[TripWaypoint]] = None
 
     # --- Distance ---
     planned_distance: Optional[float] = None
     actual_distance: Optional[float] = None
+    progress_pct: Optional[float] = None
+
+    # --- Live Telemetry Position ---
+    current_lat: Optional[float] = None
+    current_lng: Optional[float] = None
 
     # --- Timing ---
     planned_start_time: Optional[datetime] = None
@@ -52,6 +66,8 @@ class TripResponse(BaseModel):
     # --- Assignments ---
     vehicle_id: Optional[int] = None
     driver_id: Optional[int] = None
+    truck_plate: Optional[str] = None
+    driver_name: Optional[str] = None
 
     # --- Financial ---
     revenue: Optional[float] = None
@@ -79,6 +95,17 @@ class TripResponse(BaseModel):
     receiver_pincode: Optional[str] = None
     receiver_notes: Optional[str] = None
     
+    # --- Intelligence Summary ---
+    expected_cost: Optional[float] = None
+    expected_profit: Optional[float] = None
+    expected_margin: Optional[float] = None
+    recommendation_decision: Optional[str] = None
+    risk_level: Optional[str] = None
+
+    # --- Public Consignee Tracking Share ---
+    tracking_share_token: Optional[str] = None
+    tracking_share_expires_at: Optional[datetime] = None
+
     origin_type: Optional[str] = None
     origin_id: Optional[str] = None
 
@@ -111,6 +138,7 @@ class TripCreate(BaseModel):
     route_toll_estimate: Optional[float] = None
     route_provider: Optional[str] = None
     route_polyline: Optional[str] = None
+    waypoints: Optional[List[TripWaypoint]] = None
     
     # Assignments (now optional at creation)
     vehicle_id: Optional[int] = None
@@ -154,6 +182,7 @@ class TripUpdated(BaseModel):
     required_vehicle_class: Optional[str] = None
     required_driver_qualification: Optional[str] = None
     cargo_temperature_required: Optional[bool] = None
+    waypoints: Optional[List[TripWaypoint]] = None
 
 class TripCreated(BaseModel):
     trip_id: str

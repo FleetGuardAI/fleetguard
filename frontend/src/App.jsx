@@ -8,6 +8,7 @@ import Dashboard from './pages/Dashboard';
 
 import Downloads from './pages/Downloads';
 import DriverOtpBridge from './pages/DriverOtpBridge';
+import PublicTripTrack from './pages/trips/PublicTripTrack';
 
 /**
  * the vahan Application Root
@@ -31,6 +32,7 @@ export default function App() {
       <Route path="/downloads" element={<Downloads />} />
 
       <Route path="/bridge/driver-otp" element={<DriverOtpBridge />} />
+      <Route path="/track/:token" element={<PublicTripTrack />} />
       <Route path="/dashboard/*" element={<Dashboard />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

@@ -9,6 +9,7 @@ Import ORDER matters:
 
 # --- Auth / Tenant Models (import first — other models will FK to these) ---
 from models.company import Company
+from models.company_intelligence_config import CompanyIntelligenceConfig
 from models.user import User
 from models.auth_session import AuthSession
 from models.password_reset_token import PasswordResetToken
@@ -90,6 +91,7 @@ __all__ = [
     "ConversationMessage",
     # Auth
     "Company",
+    "CompanyIntelligenceConfig",
     "User",
     "AuthSession",
     "PasswordResetToken",

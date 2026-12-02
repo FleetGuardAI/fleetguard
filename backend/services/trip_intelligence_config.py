@@ -71,6 +71,10 @@ class TripIntelligenceConfig:
     min_trips_for_high_confidence: int = 5
     min_trips_for_medium_confidence: int = 2
 
+    # ── Policy Flags ─────────────────────────────────────────────
+    enable_empty_return_analysis: bool = True
+    enable_compliance_hard_block: bool = True
+
 
 def load_intelligence_config() -> TripIntelligenceConfig:
     """
@@ -116,3 +120,45 @@ def load_intelligence_config() -> TripIntelligenceConfig:
 
 # Module-level singleton — imported by services
 intelligence_config = load_intelligence_config()
+
+
+async def load_company_intelligence_config(db, company_id: Optional[int]) -> TripIntelligenceConfig:
+    """Load per-tenant intelligence config overrides from DB, falling back to global defaults."""
+    if not db or not company_id:
+        return intelligence_config
+    try:
+        from sqlalchemy import select
+        from models.company_intelligence_config import CompanyIntelligenceConfig
+
+        stmt = select(CompanyIntelligenceConfig).where(CompanyIntelligenceConfig.company_id == company_id)
+        res = await db.execute(stmt)
+        row = res.scalars().first()
+        if not row:
+            return intelligence_config
+
+        return TripIntelligenceConfig(
+            take_margin_pct=row.take_margin_pct,
+            review_margin_pct=row.review_margin_pct,
+            target_margin_pct=row.target_margin_pct,
+            default_fuel_efficiency_kmpl=row.default_fuel_efficiency_kmpl,
+            default_fuel_price_per_liter=row.default_fuel_price_per_liter,
+            default_toll_rate_per_km=row.default_toll_rate_per_km,
+            default_operating_cost_per_km=row.default_operating_cost_per_km,
+            default_driver_cost_per_day=row.default_driver_cost_per_day,
+            default_avg_speed_kmph=row.default_avg_speed_kmph,
+            fuel_variance_warning_pct=row.fuel_variance_warning_pct,
+            fuel_variance_critical_pct=row.fuel_variance_critical_pct,
+            duration_variance_warning_pct=row.duration_variance_warning_pct,
+            duration_variance_critical_pct=row.duration_variance_critical_pct,
+            distance_variance_warning_pct=row.distance_variance_warning_pct,
+            cost_variance_warning_pct=row.cost_variance_warning_pct,
+            profit_erosion_warning_pct=row.profit_erosion_warning_pct,
+            profit_erosion_critical_pct=row.profit_erosion_critical_pct,
+            enable_empty_return_analysis=row.enable_empty_return_analysis,
+            enable_compliance_hard_block=row.enable_compliance_hard_block,
+            intelligence_version=intelligence_config.intelligence_version,
+            min_trips_for_high_confidence=intelligence_config.min_trips_for_high_confidence,
+            min_trips_for_medium_confidence=intelligence_config.min_trips_for_medium_confidence,
+        )
+    except Exception:
+        return intelligence_config

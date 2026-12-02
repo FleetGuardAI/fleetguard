@@ -110,6 +110,8 @@ class PreTripEvaluateRequest(BaseModel):
     # Pre-calculated route info (if frontend already called /routes/calculate)
     route_distance_km: Optional[float] = None
     route_duration_hours: Optional[float] = None
+    route_toll_estimate: Optional[float] = None
+    route_polyline: Optional[str] = None
     
     # Step 2: Assignments (optional for initial evaluation)
     vehicle_id: Optional[int] = None
@@ -159,6 +161,9 @@ class PreTripIntelligenceResponse(BaseModel):
     expected_profit: Optional[float] = None
     expected_margin_pct: Optional[float] = None
     minimum_recommended_freight: Optional[float] = None
+    has_backhaul_scheduled: Optional[bool] = None
+    estimated_empty_return_cost: Optional[float] = None
+    round_trip_breakeven_freight: Optional[float] = None
 
     # --- Cost Breakdown ---
     cost_breakdown: List[CostComponent] = Field(default_factory=list)
@@ -183,5 +188,70 @@ class PreTripIntelligenceResponse(BaseModel):
     # --- Versioning ---
     intelligence_version: str = "trip-intelligence-v1"
     calculated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssetRecommendRequest(BaseModel):
+    origin_lat: Optional[float] = None
+    origin_lng: Optional[float] = None
+    destination_lat: Optional[float] = None
+    destination_lng: Optional[float] = None
+    route_distance_km: Optional[float] = None
+    planned_start_time: Optional[datetime] = None
+    planned_end_time: Optional[datetime] = None
+    cargo_weight: Optional[float] = None
+    cargo_category: Optional[str] = "GENERAL"
+    required_vehicle_class: Optional[str] = None
+    required_driver_qualification: Optional[str] = None
+    cargo_temperature_required: Optional[bool] = False
+
+
+class VehicleRecommendationItem(BaseModel):
+    vehicle_id: int
+    registration_number: str
+    vehicle_class: Optional[str] = None
+    suitability_status: SuitabilityStatus
+    score: float
+    deadhead_km: Optional[float] = None
+    estimated_mileage_kmpl: float
+    estimated_fuel_cost: Optional[float] = None
+    reasons: List[str] = Field(default_factory=list)
+
+
+class DriverRecommendationItem(BaseModel):
+    driver_id: int
+    name: str
+    driver_score: Optional[float] = None
+    suitability_status: SuitabilityStatus
+    score: float
+    reasons: List[str] = Field(default_factory=list)
+
+
+class AssetRecommendationResponse(BaseModel):
+    vehicles: List[VehicleRecommendationItem] = Field(default_factory=list)
+    drivers: List[DriverRecommendationItem] = Field(default_factory=list)
+
+
+class CompanyIntelligenceSettingsSchema(BaseModel):
+    take_margin_pct: float = Field(15.0, ge=0.0, le=90.0)
+    review_margin_pct: float = Field(5.0, ge=-50.0, le=90.0)
+    target_margin_pct: float = Field(10.0, ge=0.0, le=90.0)
+    default_fuel_efficiency_kmpl: float = Field(4.0, gt=0.5, le=30.0)
+    default_fuel_price_per_liter: float = Field(100.0, gt=1.0, le=500.0)
+    default_toll_rate_per_km: float = Field(2.5, ge=0.0, le=100.0)
+    default_operating_cost_per_km: float = Field(5.0, ge=0.0, le=200.0)
+    default_driver_cost_per_day: float = Field(1500.0, ge=0.0, le=50000.0)
+    default_avg_speed_kmph: float = Field(45.0, gt=5.0, le=120.0)
+    fuel_variance_warning_pct: float = Field(8.0, ge=1.0, le=100.0)
+    fuel_variance_critical_pct: float = Field(15.0, ge=1.0, le=100.0)
+    duration_variance_warning_pct: float = Field(15.0, ge=1.0, le=200.0)
+    duration_variance_critical_pct: float = Field(30.0, ge=1.0, le=200.0)
+    distance_variance_warning_pct: float = Field(10.0, ge=1.0, le=100.0)
+    cost_variance_warning_pct: float = Field(10.0, ge=1.0, le=100.0)
+    profit_erosion_warning_pct: float = Field(20.0, ge=1.0, le=100.0)
+    profit_erosion_critical_pct: float = Field(50.0, ge=1.0, le=100.0)
+    enable_empty_return_analysis: bool = True
+    enable_compliance_hard_block: bool = True
 
     model_config = ConfigDict(from_attributes=True)

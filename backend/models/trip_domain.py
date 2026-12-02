@@ -3,7 +3,7 @@ FleetGuard — Trip Domain ORM Models
 Represents a trip's identity, status, locations, distance, and time.
 """
 
-from sqlalchemy import Integer, String, Enum, DateTime, Float, ForeignKey, Column, Text, Boolean
+from sqlalchemy import Integer, String, Enum, DateTime, Float, ForeignKey, Column, Text, Boolean, JSON
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import Optional, Any, TYPE_CHECKING
@@ -62,6 +62,10 @@ class Trip(Base):
     route_toll_estimate = Column(Float, nullable=True)
     route_provider = Column(String(50), nullable=True)
     route_polyline = Column(Text, nullable=True)
+    waypoints: Mapped[Optional[list]] = mapped_column(
+        JSON, nullable=True,
+        comment="Ordered intermediate stops [{name, lat, lng, stop_type, notes}]"
+    )
     approved_route_version_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("route_versions.id", ondelete="SET NULL", use_alter=True, name="fk_trips_approved_route_v"),
         nullable=True, index=True
@@ -216,6 +220,10 @@ class Trip(Base):
     receiver_state: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     receiver_pincode: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     receiver_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    # --- Public Consignee Tracking Share ---
+    tracking_share_token: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    tracking_share_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # --- Traceability ---
     origin_type: Mapped[Optional[str]] = mapped_column(

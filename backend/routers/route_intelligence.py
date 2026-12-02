@@ -130,6 +130,46 @@ class DeviationEventResponse(BaseModel):
 # Route Alternatives & Optimization Endpoints
 # ==========================================================================
 
+@router.post("/api/v1/routes/optimize", response_model=RouteCalculationOutput)
+@router.post("/v1/routes/optimize", response_model=RouteCalculationOutput, include_in_schema=False)
+async def optimize_routes_pre_dispatch(
+    payload: RouteCalculationInput,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> RouteCalculationOutput:
+    """
+    Calculates ranked route alternatives (RECOMMENDED, FASTEST, LOWEST_COST)
+    before trip creation using vehicle/class mileage and company fuel price baseline.
+    """
+    req_input = payload.model_copy()
+    if payload.vehicle_id:
+        veh = await db.get(Vehicle, payload.vehicle_id)
+        if veh and veh.company_id == current_user.company_id:
+            if not req_input.vehicle_class:
+                req_input.vehicle_class = getattr(veh, "vehicle_class", None)
+            if not req_input.vehicle_mileage:
+                from services.vehicle_intelligence import VehicleIntelligence
+                from services.trip_intelligence_config import intelligence_config
+                vi = VehicleIntelligence(db, intelligence_config)
+                mileage, _ = await vi.get_mileage_estimate(veh.id, vehicle=veh)
+                req_input.vehicle_mileage = mileage
+
+    if not req_input.fuel_price:
+        from services.pre_trip_intelligence import PreTripIntelligenceService
+        pti = PreTripIntelligenceService(db)
+        eff_price, _, _, _ = await pti._get_effective_fuel_price(current_user.company_id)
+        req_input.fuel_price = eff_price
+
+    engine = RoutingEngine()
+    try:
+        return await engine.calculate_routes(req_input)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"Error calculating pre-dispatch route options: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.post("/api/v1/trips/{trip_id}/routes/calculate", response_model=RouteCalculationOutput)
 @router.post("/v1/trips/{trip_id}/routes/calculate", response_model=RouteCalculationOutput, include_in_schema=False)
 async def calculate_trip_routes(
@@ -497,6 +537,17 @@ async def acknowledge_deviation_event(
     event.acknowledged_at = datetime.now(timezone.utc)
     await db.commit()
 
+    try:
+        from routers.ws_driver import owner_ws_manager
+        await owner_ws_manager.broadcast_to_company(current_user.company_id, {
+            "type": "route_deviation_updated",
+            "trip_id": trip_id,
+            "event_id": event.event_id,
+            "status": event.status.value,
+        })
+    except Exception:
+        pass
+
     return {
         "message": "Incident acknowledged",
         "event_id": event.event_id,
@@ -537,6 +588,18 @@ async def resolve_deviation_event(
         event.acknowledged_by_user_id = current_user.id
 
     await db.commit()
+
+    try:
+        from routers.ws_driver import owner_ws_manager
+        await owner_ws_manager.broadcast_to_company(current_user.company_id, {
+            "type": "route_deviation_updated",
+            "trip_id": trip_id,
+            "event_id": event.event_id,
+            "status": event.status.value,
+        })
+    except Exception:
+        pass
+
     return {
         "message": "Incident resolved",
         "event_id": event.event_id,

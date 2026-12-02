@@ -56,6 +56,17 @@ class ExpenseRepository:
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_expenses_by_trip(
+        self, trip_id: int, company_id: Optional[int] = None, limit: int = 200
+    ) -> Sequence[Expense]:
+        """Fetch all expense claims associated with a specific trip."""
+        stmt = select(Expense).where(Expense.trip_id == trip_id)
+        if company_id is not None:
+            stmt = stmt.where(Expense.company_id == company_id)
+        stmt = stmt.order_by(desc(Expense.expense_date)).limit(limit)
+        result = await self.db.execute(stmt)
+        return result.scalars().all()
+
     async def search_expenses_with_details(
         self,
         category: Optional[str] = None,

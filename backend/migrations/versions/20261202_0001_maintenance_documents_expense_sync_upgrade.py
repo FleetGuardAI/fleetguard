@@ -1,8 +1,8 @@
 """maintenance documents and expense sync upgrade
 
-Revision ID: c9d0e1f2a3b4
-Revises: b8c9d0e1f2a3
-Create Date: 2026-12-01 22:00:00.000000
+Revision ID: e1f2a3b4c5d6
+Revises: d0e1f2a3b4c5
+Create Date: 2026-12-02 00:01:00.000000
 
 """
 from typing import Sequence, Union
@@ -10,8 +10,8 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = 'c9d0e1f2a3b4'
-down_revision: Union[str, None] = 'b8c9d0e1f2a3'
+revision: str = 'e1f2a3b4c5d6'
+down_revision: Union[str, None] = 'd0e1f2a3b4c5'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

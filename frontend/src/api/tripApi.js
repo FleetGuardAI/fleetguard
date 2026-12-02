@@ -13,6 +13,18 @@ function normalizeTrip(t) {
   if (status === 'in_progress' || status === 'in-progress') status = 'on-trip';
   if (status === 'created') status = 'scheduled';
 
+  const distanceKm =
+    t.actual_distance ?? t.route_distance_km ?? t.planned_distance ?? t.distance_km ?? null;
+
+  const progress =
+    t.progress_pct != null
+      ? Math.round(t.progress_pct)
+      : t.progress != null
+      ? Math.round(t.progress)
+      : status === 'completed'
+      ? 100
+      : 0;
+
   return {
     ...t,
     id: t.id,
@@ -22,50 +34,51 @@ function normalizeTrip(t) {
     end_point: dest,
     truck_id: t.vehicle_id || t.truck_id || null,
     driver_id: t.driver_id || null,
-    truck_plate: t.truck_plate || (t.vehicle_id ? `Vehicle ID: ${t.vehicle_id}` : null),
-    driver_name: t.driver_name || (t.driver_id ? `Driver ID: ${t.driver_id}` : null),
+    truck_plate: t.truck_plate || (t.vehicle_id ? `Vehicle #${t.vehicle_id}` : 'Unassigned'),
+    driver_name: t.driver_name || (t.driver_id ? `Driver #${t.driver_id}` : 'Unassigned'),
     start_date: t.actual_start_time || t.planned_start_time || t.created_at || null,
     expected_delivery: t.planned_end_time || null,
     end_date: t.actual_end_time || null,
-    planned_distance: t.planned_distance || null,
-    actual_distance: t.actual_distance || null,
-    progress: t.progress ?? (status === 'completed' ? 100 : status === 'on-trip' ? 50 : 0),
-    status: status,
+    planned_distance: t.planned_distance ?? t.route_distance_km ?? null,
+    actual_distance: t.actual_distance ?? null,
+    distance_km: distanceKm != null ? Number(Number(distanceKm).toFixed(1)) : null,
+    progress,
+    status,
+    raw_status: (t.status || 'CREATED').toUpperCase(),
     cargo_weight: t.cargo_weight || null,
     revenue: t.revenue || null,
     planned_cost: t.planned_cost || null,
     planned_fuel_liters: t.planned_fuel_liters || null,
     timeline: t.timeline || [
-      { status: status.toUpperCase(), time: t.created_at || new Date().toISOString(), description: `Trip status is ${status}` }
-    ]
+      {
+        status: (t.status || status).toUpperCase(),
+        time: t.actual_end_time || t.actual_start_time || t.created_at || new Date().toISOString(),
+        description: `Trip status is ${status.replace('-', ' ')}`,
+      },
+    ],
   };
 }
 
 export async function getTrips(params = {}) {
-  const listParams = {};
+  const listParams = { limit: params.limit || 100 };
   if (params.status && params.status !== 'all') {
-    let s = params.status;
-    if (s === 'on-trip') s = 'IN_PROGRESS';
-    if (s === 'scheduled') s = 'CREATED';
-    if (s === 'completed') s = 'COMPLETED';
-    listParams.status = s;
+    const statusMap = {
+      'on-trip': 'IN_PROGRESS',
+      'in_progress': 'IN_PROGRESS',
+      'scheduled': 'CREATED',
+      'created': 'CREATED',
+      'paused': 'PAUSED',
+      'completed': 'COMPLETED',
+      'cancelled': 'CANCELLED',
+    };
+    listParams.status = statusMap[params.status.toLowerCase()] || params.status.toUpperCase();
+  }
+  if (params.search && params.search.trim()) {
+    listParams.search = params.search.trim();
   }
 
-  const trips = await api.trips.list(listParams) || [];
-  let normalized = trips.map(normalizeTrip);
-
-  if (params.search) {
-    const q = params.search.toLowerCase();
-    normalized = normalized.filter(t =>
-      (t.route_name && t.route_name.toLowerCase().includes(q)) ||
-      (t.truck_plate && t.truck_plate.toLowerCase().includes(q)) ||
-      (t.driver_name && t.driver_name.toLowerCase().includes(q)) ||
-      (t.start_point && t.start_point.toLowerCase().includes(q)) ||
-      (t.end_point && t.end_point.toLowerCase().includes(q))
-    );
-  }
-
-  return normalized;
+  const trips = (await api.trips.list(listParams)) || [];
+  return trips.map(normalizeTrip);
 }
 
 export async function getTripById(id) {
@@ -123,4 +136,101 @@ export const evaluateTripIntelligence = async (payload) => {
 
 export const getLiveTripIntelligence = async (tripId) => {
   return await api.get(`/v1/trips/${tripId}/intelligence/live`);
+};
+
+export const getTripIntelligenceSnapshot = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/intelligence/snapshot`);
+};
+
+export const getActiveTripRoute = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/routes/active`);
+};
+
+export const getTripRouteVersions = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/routes/versions`);
+};
+
+export const calculateTripRoutes = async (tripId) => {
+  return await api.post(`/v1/trips/${tripId}/routes/calculate`, {});
+};
+
+export const recalculateTripRoute = async (tripId, payload = {}) => {
+  return await api.post(`/v1/trips/${tripId}/routes/recalculate`, payload);
+};
+
+export const approveTripRoute = async (tripId, payload) => {
+  return await api.post(`/v1/trips/${tripId}/routes/approve`, payload);
+};
+
+export const getTripDeviations = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/deviations`);
+};
+
+export const acknowledgeTripDeviation = async (tripId, eventId) => {
+  return await api.post(`/v1/trips/${tripId}/deviations/${eventId}/acknowledge`, {});
+};
+
+export const resolveTripDeviation = async (tripId, eventId, payload) => {
+  return await api.post(`/v1/trips/${tripId}/deviations/${eventId}/resolve`, payload);
+};
+
+export const getTripExpenses = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/expenses`);
+};
+
+export const retryTripTelemetry = async (tripId) => {
+  const trip = await api.post(`/v1/trips/${tripId}/retry-telemetry`, {});
+  return normalizeTrip(trip);
+};
+
+export const getTripVerification = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/verification`);
+};
+
+export const createTrackingLink = async (tripId) => {
+  return await api.post(`/v1/trips/${tripId}/tracking-link`, {});
+};
+
+export const revokeTrackingLink = async (tripId) => {
+  return await api.delete(`/v1/trips/${tripId}/tracking-link`);
+};
+
+export const getPublicTracking = async (token) => {
+  return await api.get(`/v1/public/track/${encodeURIComponent(token)}`);
+};
+
+export const recommendTripAssets = async (payload) => {
+  return await api.post('/v1/trips/intelligence/recommend-assets', payload);
+};
+
+export const getCompanyIntelligenceSettings = async () => {
+  return await api.get('/v1/trips/intelligence/settings');
+};
+
+export const updateCompanyIntelligenceSettings = async (payload) => {
+  return await api.put('/v1/trips/intelligence/settings', payload);
+};
+
+export const updateTripDetails = async (tripId, payload) => {
+  const trip = await api.patch(`/v1/trips/${tripId}`, payload);
+  return normalizeTrip(trip);
+};
+
+export const getTripBreadcrumbs = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/telemetry-breadcrumbs`);
+};
+
+export const getTripSettlement = async (tripId) => {
+  return await api.get(`/v1/trips/${tripId}/settlement`);
+};
+
+export const getCorridorBenchmark = async ({ origin_lat, origin_lng, destination_lat, destination_lng, radius_km = 25 }) => {
+  const q = new URLSearchParams({
+    origin_lat: String(origin_lat),
+    origin_lng: String(origin_lng),
+    destination_lat: String(destination_lat),
+    destination_lng: String(destination_lng),
+    radius_km: String(radius_km),
+  });
+  return await api.get(`/v1/trips/intelligence/corridor-benchmark?${q.toString()}`);
 };
