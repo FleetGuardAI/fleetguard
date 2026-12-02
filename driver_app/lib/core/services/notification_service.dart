@@ -40,6 +40,29 @@ class NotificationService {
     // Create Android notification channels
     await _createNotificationChannels();
 
+    // Listen to foreground FCM messages when Firebase is configured
+    try {
+      if (Firebase.apps.isNotEmpty) {
+        FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+          final notification = message.notification;
+          final title = notification?.title ?? message.data['title']?.toString() ?? 'Fleet Notification';
+          final body = notification?.body ?? message.data['body']?.toString() ?? '';
+          final type = message.data['type']?.toString();
+          show(
+            title: title,
+            body: body,
+            type: type,
+            data: message.data,
+            channelId: type == 'emergency'
+                ? 'emergency'
+                : (type == 'expense' ? 'expenses' : (type == 'trip' ? 'trips' : 'general')),
+          );
+        });
+      }
+    } catch (e) {
+      AppLogger.warning('FCM foreground listener skipped: $e');
+    }
+
     _initialized = true;
     AppLogger.info('Notification service initialized');
   }

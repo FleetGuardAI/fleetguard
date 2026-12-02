@@ -157,6 +157,9 @@ class Expense(Base):
     payment_reference: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="Transaction reference or UTR")
     paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     paid_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+
+    # Deduplication
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True, comment="Client deduplication key for mobile/offline retries")
     
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

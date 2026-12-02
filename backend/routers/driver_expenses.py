@@ -41,22 +41,33 @@ router = APIRouter(prefix="/api/v1/driver-app", tags=["Driver Expenses"])
 
 # --- Schemas ---
 
+from schemas.expense_domain import ExpenseResponse as CanonicalExpenseResponse
+from services.realtime_sync import emit_realtime_notification
+from models.notification import NotificationCategory
+
+
 class ExpenseCreateRequest(BaseModel):
     category: str  # FUEL, TOLL, PARKING, MAINTENANCE, ALLOWANCE, MISCELLANEOUS
     amount: float = Field(..., gt=0, le=10_000_000, description="Expense amount must be strictly positive")
+    title: Optional[str] = None
     description: Optional[str] = None
     receipt_url: Optional[str] = None
+    receipt_reference: Optional[str] = None
     vehicle_id: Optional[int] = None
     trip_id: Optional[int] = None
     driver_id: Optional[int] = None  # Ignored for security, identity derived from JWT
+    idempotency_key: Optional[str] = Field(None, max_length=128)
     
     # Fuel specific fields (Milestone 1C)
     fuel_quantity_liters: Optional[float] = Field(None, gt=0)
+    fuel_liters: Optional[float] = Field(None, gt=0)
     fuel_type: Optional[str] = "DIESEL"
     price_per_liter: Optional[float] = None
     fuel_station: Optional[str] = None
     odometer_reading: Optional[float] = Field(None, ge=0)
+    odometer: Optional[float] = Field(None, ge=0)
     is_full_tank: Optional[bool] = None
+    expense_metadata: Optional[dict] = None
 
 
 class ExpenseResponse(BaseModel):
@@ -270,25 +281,81 @@ async def process_receipt_ocr(
     )
 
 
-@router.post("/expenses", response_model=ExpenseResponse, status_code=status.HTTP_201_CREATED)
+def _serialize_driver_expense(exp: Expense, plate: Optional[str], driver_name: Optional[str]) -> CanonicalExpenseResponse:
+    signed_url = storage_service.create_signed_url(exp.receipt_reference) if exp.receipt_reference else None
+    return CanonicalExpenseResponse(
+        id=exp.id,
+        business_id=exp.business_id,
+        category=exp.category.value,
+        title=exp.title,
+        amount=exp.amount,
+        approved_amount=exp.approved_amount,
+        currency=exp.currency or "INR",
+        status=exp.status.value,
+        payment_status=exp.payment_status.value if hasattr(exp.payment_status, "value") else str(exp.payment_status),
+        verification_status=exp.verification_status.value if hasattr(exp.verification_status, "value") else str(exp.verification_status),
+        expense_date=exp.expense_date,
+        description=exp.description,
+        receipt_reference=exp.receipt_reference,
+        receipt_url=signed_url,
+        ocr_data=exp.ocr_data,
+        vehicle_id=exp.vehicle_id,
+        vehicle_plate=plate,
+        driver_id=exp.driver_id,
+        driver_name=driver_name,
+        trip_id=exp.trip_id,
+        maintenance_id=exp.maintenance_id,
+        company_id=exp.company_id,
+        submitted_by=exp.submitted_by,
+        origin_type=exp.origin_type,
+        origin_id=exp.origin_id,
+        reviewed_by=exp.reviewed_by,
+        reviewed_at=exp.reviewed_at,
+        rejection_reason=exp.rejection_reason,
+        reviewer_notes=exp.reviewer_notes,
+        payment_reference=exp.payment_reference,
+        paid_at=exp.paid_at,
+        paid_by=exp.paid_by,
+        fuel_liters=exp.fuel_liters,
+        fuel_type=exp.fuel_type,
+        price_per_liter=exp.price_per_liter,
+        fuel_station=exp.fuel_station,
+        odometer=exp.odometer,
+        expense_metadata=exp.expense_metadata,
+        created_at=exp.created_at,
+        updated_at=exp.updated_at or exp.created_at,
+    )
+
+
+@router.post("/expenses", response_model=CanonicalExpenseResponse, status_code=status.HTTP_201_CREATED)
 async def create_expense(
     payload: ExpenseCreateRequest,
     driver: Driver = Depends(get_current_driver),
     db: AsyncSession = Depends(get_db),
-    uow = Depends(get_uow),
     current_user: User = Depends(get_current_user)
 ):
-    """Submit a driver expense."""
+    """Submit a driver expense claim cleanly into the single authoritative Expense ledger."""
     if not current_user.company_id:
         raise HTTPException(status_code=403, detail="User is not associated with a company")
 
-    # FG-SEC-050: Strict validation against zero or negative financial claims
     if payload.amount <= 0:
         raise HTTPException(status_code=400, detail="Expense amount must be strictly greater than zero.")
 
-    # Use authenticated driver from JWT
     if not driver or driver.company_id != current_user.company_id:
         raise HTTPException(status_code=403, detail="Unauthorized driver")
+
+    # Deduplicate offline retries via idempotency_key
+    if payload.idempotency_key:
+        dup_res = await db.execute(
+            select(Expense).where(
+                Expense.company_id == driver.company_id,
+                Expense.idempotency_key == payload.idempotency_key.strip(),
+            )
+        )
+        existing_exp = dup_res.scalar_one_or_none()
+        if existing_exp:
+            veh = await db.get(Vehicle, existing_exp.vehicle_id) if existing_exp.vehicle_id else None
+            return _serialize_driver_expense(existing_exp, veh.registration_number if veh else None, driver.name)
 
     target_driver = driver
     if payload.driver_id and payload.driver_id != driver.id:
@@ -299,165 +366,120 @@ async def create_expense(
             raise HTTPException(status_code=403, detail="Unauthorized driver")
         target_driver = fetched_driver
 
-    # Validate vehicle ownership if present
+    resolved_plate: Optional[str] = None
     if payload.vehicle_id:
         vehicle = await db.get(Vehicle, payload.vehicle_id)
         if not vehicle or vehicle.company_id != current_user.company_id:
             raise HTTPException(status_code=403, detail="Unauthorized vehicle")
+        resolved_plate = vehicle.registration_number
 
-    # Validate trip ownership if present
     if payload.trip_id:
         trip = await db.get(Trip, payload.trip_id)
         if not trip or trip.company_id != current_user.company_id:
             raise HTTPException(status_code=403, detail="Unauthorized trip")
 
-    try:
-        cat_enum = ExpenseCategory(payload.category.upper())
-    except ValueError:
-        cat_enum = ExpenseCategory.MISCELLANEOUS
+    cat_enum = ExpenseCategory.normalize(payload.category)
+    fuel_liters_val = payload.fuel_quantity_liters if payload.fuel_quantity_liters is not None else payload.fuel_liters
+    odometer_val = payload.odometer_reading if payload.odometer_reading is not None else payload.odometer
 
-    # If it's a fuel expense, validate and dispatch operational event
-    if cat_enum == ExpenseCategory.FUEL and payload.fuel_quantity_liters is not None:
-        if payload.fuel_quantity_liters <= 0:
+    if cat_enum == ExpenseCategory.FUEL and fuel_liters_val is not None:
+        if fuel_liters_val <= 0:
             raise HTTPException(status_code=400, detail="Fuel quantity must be greater than 0")
         if not payload.vehicle_id:
             raise HTTPException(status_code=400, detail="vehicle_id is required for fuel expenses")
-            
-        event_service = OperationalEventService(uow)
-        
-        event_payload = {
-            "liters": payload.fuel_quantity_liters,
-            "odometer_km": payload.odometer_reading,
-            "is_full_tank": bool(payload.is_full_tank),
-            "cost_inr": payload.amount,
-            "receipt_url": payload.receipt_url
-        }
-        
-        event_create = OperationalEventCreate(
-            event_type=EventType.FUEL_FILLED,
-            entity_type=EntityType.VEHICLE,
-            entity_id=str(payload.vehicle_id),
-            occurred_at=datetime.now(timezone.utc),
-            capture_method=CaptureMethod.MANUAL_ENTRY,
-            created_by=f"driver_{driver.id}",
-            payload=event_payload,
-            company_id=driver.company_id
-        )
-        
-        await event_service.create_event(event_create)
-        await uow.commit()
 
-    business_id = f"exp_{uuid.uuid4().hex[:12]}"
-
+    receipt_ref = payload.receipt_reference or payload.receipt_url
     price_per_l = payload.price_per_liter
-    if not price_per_l and payload.fuel_quantity_liters and payload.fuel_quantity_liters > 0:
-        price_per_l = round(payload.amount / payload.fuel_quantity_liters, 2)
+    if not price_per_l and fuel_liters_val and fuel_liters_val > 0:
+        price_per_l = round(payload.amount / fuel_liters_val, 2)
+
+    meta = dict(payload.expense_metadata or {})
+    if payload.is_full_tank is not None:
+        meta["is_full_tank"] = payload.is_full_tank
 
     expense = Expense(
-        business_id=business_id,
+        business_id=f"EXP-{uuid.uuid4().hex[:10].upper()}",
         category=cat_enum,
-        title=payload.description or f"{cat_enum.value.replace('_', ' ').title()} Claim",
+        title=payload.title or payload.description or f"{cat_enum.value.replace('_', ' ').title()} Claim",
         amount=payload.amount,
         currency="INR",
         status=ExpenseStatus.PENDING,
         payment_status=PaymentStatus.UNPAID,
-        verification_status=VerificationStatus.OCR_SUCCESS if payload.receipt_url else VerificationStatus.UNVERIFIED,
+        verification_status=VerificationStatus.OCR_SUCCESS if receipt_ref else VerificationStatus.UNVERIFIED,
         expense_date=datetime.now(timezone.utc),
-        description=payload.description,
-        receipt_reference=payload.receipt_url,
+        description=payload.description or payload.title,
+        receipt_reference=receipt_ref,
         vehicle_id=payload.vehicle_id,
         driver_id=target_driver.id,
         company_id=target_driver.company_id,
         trip_id=payload.trip_id,
         submitted_by=f"driver_{target_driver.id}",
-        fuel_liters=payload.fuel_quantity_liters,
+        fuel_liters=fuel_liters_val,
         fuel_type=payload.fuel_type or "DIESEL",
         price_per_liter=price_per_l,
         fuel_station=payload.fuel_station or payload.description,
-        odometer=payload.odometer_reading,
-        expense_metadata={"is_full_tank": payload.is_full_tank} if payload.is_full_tank is not None else None,
+        odometer=odometer_val,
+        expense_metadata=meta or None,
+        idempotency_key=payload.idempotency_key.strip() if payload.idempotency_key else None,
         origin_type="driver_app",
         origin_id=f"driver_{target_driver.id}",
     )
 
     db.add(expense)
-    # Note: FuelTransaction is NOT created here. It is only created upon manager approval.
-    await db.commit()
-    await db.refresh(expense)
+    await db.flush()
 
-    logger.info(f"Expense {expense.id} created by driver {driver.id}")
-
-    return ExpenseResponse(
-        id=expense.id,
-        business_id=expense.business_id,
-        category=expense.category.value,
-        amount=expense.amount,
-        currency=expense.currency,
-        status=expense.status.value,
-        expense_date=expense.expense_date,
-        description=expense.description,
-        receipt_reference=storage_service.create_signed_url(expense.receipt_reference) if expense.receipt_reference else None,
-        vehicle_id=expense.vehicle_id,
-        driver_id=expense.driver_id,
-        trip_id=expense.trip_id,
-        fuel_liters=expense.fuel_liters,
-        fuel_type=expense.fuel_type,
-        price_per_liter=expense.price_per_liter,
-        fuel_station=expense.fuel_station,
-        odometer=expense.odometer,
-        created_at=expense.created_at,
+    await emit_realtime_notification(
+        db,
+        company_id=target_driver.company_id,
+        category=NotificationCategory.FINANCE,
+        title=f"New Expense Claim: ₹{expense.amount:,.2f} ({cat_enum.value})",
+        description=f"{target_driver.name} submitted {expense.title}",
+        event_type="expense_submitted",
+        payload={
+            "expense_id": expense.id,
+            "business_id": expense.business_id,
+            "amount": expense.amount,
+            "category": cat_enum.value,
+            "status": expense.status.value,
+            "driver_id": target_driver.id,
+        },
+        reference_type="expense",
+        reference_id=str(expense.id),
+        action_url="/dashboard/expenses",
     )
 
+    await db.commit()
+    await db.refresh(expense)
+    return _serialize_driver_expense(expense, resolved_plate, target_driver.name)
 
-@router.get("/expenses", response_model=List[ExpenseResponse])
+
+@router.get("/expenses", response_model=List[CanonicalExpenseResponse])
 async def list_driver_expenses(
-    driver_id: Optional[int] = Query(None), # Kept for backwards compatibility but validated for tenant isolation
+    driver_id: Optional[int] = Query(None),
     limit: int = Query(50, ge=1, le=200),
     driver: Driver = Depends(get_current_driver),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """List expenses for a specific driver."""
+    """List expenses for a specific driver with full canonical fields."""
     if not current_user.company_id:
         raise HTTPException(status_code=403, detail="User is not associated with a company")
 
-    target_driver_id = driver.id
+    target_driver = driver
     if driver_id and driver_id != driver.id:
         if current_user.role == UserRole.DRIVER:
             raise HTTPException(status_code=403, detail="Drivers can only view their own expenses")
-        target_driver = await db.get(Driver, driver_id)
-        if not target_driver or target_driver.company_id != current_user.company_id:
+        fetched = await db.get(Driver, driver_id)
+        if not fetched or fetched.company_id != current_user.company_id:
             raise HTTPException(status_code=403, detail="Unauthorized driver")
-        target_driver_id = target_driver.id
+        target_driver = fetched
 
-    stmt = select(Expense).where(Expense.driver_id == target_driver_id)
+    stmt = (
+        select(Expense, Vehicle.registration_number)
+        .outerjoin(Vehicle, Expense.vehicle_id == Vehicle.id)
+        .where(Expense.driver_id == target_driver.id)
+    )
     if current_user.role != UserRole.SUPER_ADMIN:
         stmt = stmt.where(Expense.company_id == current_user.company_id)
-    result = await db.execute(
-        stmt.order_by(desc(Expense.created_at)).limit(limit)
-    )
-    expenses = result.scalars().all() or []
-
-    return [
-        ExpenseResponse(
-            id=exp.id,
-            business_id=exp.business_id,
-            category=exp.category.value,
-            amount=exp.amount,
-            currency=exp.currency,
-            status=exp.status.value,
-            expense_date=exp.expense_date,
-            description=exp.description,
-            receipt_reference=storage_service.create_signed_url(exp.receipt_reference) if exp.receipt_reference else None,
-            vehicle_id=exp.vehicle_id,
-            driver_id=exp.driver_id,
-            trip_id=exp.trip_id,
-            fuel_liters=exp.fuel_liters,
-            fuel_type=exp.fuel_type,
-            price_per_liter=exp.price_per_liter,
-            fuel_station=exp.fuel_station,
-            odometer=exp.odometer,
-            created_at=exp.created_at,
-        )
-        for exp in expenses
-    ]
+    rows = (await db.execute(stmt.order_by(desc(Expense.created_at)).limit(limit))).all()
+    return [_serialize_driver_expense(exp, plate, target_driver.name) for exp, plate in rows]

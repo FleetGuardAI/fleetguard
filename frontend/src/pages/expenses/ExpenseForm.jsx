@@ -212,6 +212,16 @@ export default function ExpenseForm() {
       expense_date: expenseDate,
       receipt_url: receiptUrl || null,
       receipt_reference: receiptUrl || null,
+      ...(category === 'FUEL' ? {
+        fuel_liters: fuelQuantityLiters ? Number(fuelQuantityLiters) : null,
+        fuel_quantity_liters: fuelQuantityLiters ? Number(fuelQuantityLiters) : null,
+        fuel_type: 'DIESEL',
+        price_per_liter: pricePerLiter ? Number(pricePerLiter) : null,
+        fuel_station: fuelStation || null,
+        odometer: odometerReading ? Number(odometerReading) : null,
+        odometer_reading: odometerReading ? Number(odometerReading) : null,
+        is_full_tank: Boolean(isFullTank),
+      } : {}),
       expense_metadata: expenseMetadata,
       ocr_data: ocrData,
     };

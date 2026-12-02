@@ -35,6 +35,10 @@ class Notification(Base):
     
     company_id: Mapped[int] = mapped_column(Integer, ForeignKey("companies.id"), nullable=False, index=True)
     user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+
+    reference_type: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    reference_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    action_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 

@@ -203,17 +203,14 @@ async def upload_transaction_proof(
         file_size = len(content)
         filename = file.filename or filename
         mime_type = file.content_type or "application/pdf"
-        try:
-            stored_path = storage_service.upload_file(
-                file_content=content,
-                filename=filename,
-                folder=f"payments/{tx.company_id}",
-                client_content_type=mime_type
-            )
-            file_link = stored_path
-        except Exception as e:
-            logger.warning(f"Storage upload notice: {e}, using fallback identifier")
-            file_link = f"/uploads/proofs/{filename}"
+        stored_path = await storage_service.upload_bytes(
+            data=content,
+            folder=f"payments/{tx.company_id}",
+            filename=filename,
+            content_type=mime_type,
+            company_id=tx.company_id,
+        )
+        file_link = stored_path
 
     if not file_link:
         raise HTTPException(status_code=400, detail="Must provide either a file upload or proof_url.")

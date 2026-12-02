@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../auth/data/auth_repository.dart';
 import '../providers/documents_provider.dart';
 
@@ -26,7 +27,109 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
   Future<void> _uploadDoc(String type) async {
     final picker = ImagePicker();
     final file = await picker.pickImage(source: ImageSource.gallery);
-    if (file == null) return;
+    if (file == null || !mounted) return;
+
+    final allowNonExpiring = type.startsWith('aadhaar') || type == 'selfie';
+    DateTime? selectedExpiry;
+    bool isNonExpiring = allowNonExpiring;
+    final docNumCtrl = TextEditingController();
+    final justifCtrl = TextEditingController(
+      text: allowNonExpiring ? 'Permanent identity / KYC document (non-expiring)' : '',
+    );
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final expiryStr = selectedExpiry == null
+              ? ''
+              : '${selectedExpiry!.year.toString().padLeft(4, '0')}-'
+                  '${selectedExpiry!.month.toString().padLeft(2, '0')}-'
+                  '${selectedExpiry!.day.toString().padLeft(2, '0')}';
+          final canSubmit = isNonExpiring
+              ? justifCtrl.text.trim().isNotEmpty
+              : selectedExpiry != null;
+
+          return AlertDialog(
+            title: const Text('Document Expiry & Details'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: docNumCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Document Number (Optional)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (allowNonExpiring)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Permanent / Non-Expiring Document'),
+                      subtitle: const Text('Authorized only for permanent KYC records'),
+                      value: isNonExpiring,
+                      onChanged: (val) => setDialogState(() => isNonExpiring = val),
+                    ),
+                  if (!isNonExpiring) ...[
+                    const Text(
+                      'Expiry Date *',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: selectedExpiry ?? DateTime.now().add(const Duration(days: 365)),
+                          firstDate: DateTime(2000),
+                          lastDate: DateTime(2100),
+                        );
+                        if (picked != null) {
+                          setDialogState(() => selectedExpiry = picked);
+                        }
+                      },
+                      icon: const Icon(Icons.calendar_today),
+                      label: Text(expiryStr.isEmpty ? 'Select Expiry Date *' : expiryStr),
+                    ),
+                  ] else ...[
+                    TextField(
+                      controller: justifCtrl,
+                      maxLines: 2,
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Non-Expiring Justification *',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: canSubmit ? () => Navigator.pop(ctx, true) : null,
+                child: const Text('Upload Document'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    final expiryIso = (!isNonExpiring && selectedExpiry != null)
+        ? '${selectedExpiry!.year.toString().padLeft(4, '0')}-'
+            '${selectedExpiry!.month.toString().padLeft(2, '0')}-'
+            '${selectedExpiry!.day.toString().padLeft(2, '0')}'
+        : null;
 
     setState(() {
       _uploadingStatus[type] = 'UPLOADING';
@@ -34,7 +137,14 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
 
     try {
       final repo = ref.read(authRepositoryProvider);
-      await repo.uploadDocument(File(file.path), type);
+      await repo.uploadDocument(
+        File(file.path),
+        type,
+        expiryDate: expiryIso,
+        isNonExpiring: isNonExpiring,
+        nonExpiringJustification: isNonExpiring ? justifCtrl.text.trim() : null,
+        documentNumber: docNumCtrl.text.trim().isEmpty ? null : docNumCtrl.text.trim(),
+      );
       if (mounted) {
         ref.invalidate(documentsProvider);
       }
@@ -99,7 +209,10 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                 final docInfo = docMap[type];
                 final status = docInfo?['verification_status'];
                 final rejectionReason = docInfo?['rejection_reason'];
-                
+                final expiryDate = docInfo?['expiry_date']?.toString();
+                final expiryStatus = docInfo?['expiry_status']?.toString();
+                final fileUrl = docInfo?['file_url']?.toString() ?? docInfo?['url']?.toString();
+
                 final isUploading = _uploadingStatus[type] == 'UPLOADING';
 
                 IconData icon;
@@ -114,9 +227,14 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                   trailing = const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2));
                 } else if (status == 'APPROVED') {
                   icon = Icons.check_circle;
-                  iconColor = Colors.green;
+                  iconColor = expiryStatus == 'EXPIRED' ? Colors.red : (expiryStatus == 'EXPIRING_SOON' ? Colors.orange : Colors.green);
                   subtitle = 'Verified';
-                  trailing = const Icon(Icons.check, color: Colors.green);
+                  trailing = expiryStatus == 'EXPIRED' || expiryStatus == 'EXPIRING_SOON'
+                      ? TextButton(
+                          onPressed: () => _uploadDoc(type),
+                          child: const Text('Renew'),
+                        )
+                      : const Icon(Icons.check, color: Colors.green);
                 } else if (status == 'PENDING') {
                   icon = Icons.access_time_filled;
                   iconColor = Colors.orange;
@@ -141,13 +259,68 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                   );
                 }
 
+                Color? chipColor;
+                if (expiryStatus == 'EXPIRED') {
+                  chipColor = Colors.red;
+                } else if (expiryStatus == 'EXPIRING_SOON') {
+                  chipColor = Colors.orange;
+                } else if (expiryStatus == 'VALID' || expiryStatus == 'NON_EXPIRING') {
+                  chipColor = Colors.green;
+                }
+
                 return Card(
                   margin: const EdgeInsets.only(bottom: 12),
                   child: ListTile(
                     leading: Icon(icon, size: 36, color: iconColor),
                     title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text(subtitle, style: TextStyle(color: status == 'REJECTED' ? Colors.red : null)),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(subtitle, style: TextStyle(color: status == 'REJECTED' ? Colors.red : null)),
+                        if (expiryDate != null || expiryStatus != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (expiryStatus != null)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: (chipColor ?? Colors.grey).withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      expiryStatus.replaceAll('_', ' '),
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                        color: chipColor ?? Colors.grey.shade700,
+                                      ),
+                                    ),
+                                  ),
+                                if (expiryDate != null && expiryDate.isNotEmpty)
+                                  Text(
+                                    'Exp: ${expiryDate.split("T").first}',
+                                    style: const TextStyle(fontSize: 11, color: Colors.black54),
+                                  ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
                     trailing: trailing,
+                    onTap: fileUrl != null && fileUrl.isNotEmpty
+                        ? () async {
+                            final uri = Uri.tryParse(fileUrl);
+                            if (uri != null) {
+                              await launchUrl(uri, mode: LaunchMode.externalApplication);
+                            }
+                          }
+                        : null,
                   ),
                 );
               },

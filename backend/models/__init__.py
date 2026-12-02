@@ -24,7 +24,11 @@ from models.route_domain import (
     RouteVersion, RouteDeviationEvent, RouteType, RouteVersionStatus,
     DeviationStatus, DeviationSeverity, ObstructionReason
 )
-from models.maintenance_domain import MaintenanceRecord, MaintenanceTask
+from models.maintenance_domain import (
+    MaintenanceRecord, MaintenanceTask, MaintenancePart, MaintenanceLabour,
+    MaintenanceDocument, SparePart, SparePartMovement, MaintenanceSchedule,
+    BreakdownTicket, MaintenanceAuditLog
+)
 from models.tyre_domain import Tyre, TyreLifecycleRecord
 from models.asset_domain import (
     Asset, AssetHistory, AssetOperationalStatus, AssetHistoryCategory,
@@ -42,7 +46,7 @@ from models.processed_event import ProcessedEvent
 from models.outbox_event import OutboxEvent, OutboxStatus
 
 # --- Document Intelligence ---
-from models.document import Document
+from models.document import Document, DocumentExpiryConfig, DocumentExpiryAlert
 from models.permit_entity import PermitEntity
 
 # --- FIE ---
@@ -102,6 +106,14 @@ __all__ = [
     "Trip",
     "MaintenanceRecord",
     "MaintenanceTask",
+    "MaintenancePart",
+    "MaintenanceLabour",
+    "MaintenanceDocument",
+    "SparePart",
+    "SparePartMovement",
+    "MaintenanceSchedule",
+    "BreakdownTicket",
+    "MaintenanceAuditLog",
     "Tyre",
     "TyreLifecycleRecord",
     "Asset",
@@ -146,6 +158,8 @@ __all__ = [
     "Notification",
     # Document Intelligence
     "Document",
+    "DocumentExpiryConfig",
+    "DocumentExpiryAlert",
     "PermitEntity",
     # Admin & Support
     "AdminRole",

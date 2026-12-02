@@ -22,6 +22,7 @@ import { EmptyState } from '@/components/shared/EmptyState';
 import { useToast } from '@/components/ui/Toast';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from '@/components/ui/Modal';
+import { useOwnerWebSocket } from '@/hooks/useOwnerWebSocket';
 import { cn } from '@/utils/cn';
 
 export default function ExpenseDashboard() {
@@ -106,19 +107,26 @@ export default function ExpenseDashboard() {
     loadAnalytics();
   }, [search, categoryFilter, statusFilter, paymentFilter]);
 
-  // Derived KPI calculations (guaranteed fallback even if analytics endpoint is warming up)
+  useOwnerWebSocket((msg) => {
+    if (msg?.type && msg.type.startsWith('expense_')) {
+      loadExpenses();
+      loadAnalytics();
+    }
+  });
+
+  // Derived KPI calculations backed by canonical backend analytics keys
   const kpis = useMemo(() => {
     const totalClaims = analytics?.total_claims_count ?? expenses.length;
-    const totalClaimedAmount = analytics?.total_claimed_amount ?? expenses.reduce((s, e) => s + (e.amount || 0), 0);
-    const pendingClaims = analytics?.pending_claims_count ??
+    const totalClaimedAmount = analytics?.total_claimed ?? analytics?.total_claimed_amount ?? expenses.reduce((s, e) => s + (e.amount || 0), 0);
+    const pendingClaims = analytics?.pending_count ?? analytics?.pending_claims_count ??
       expenses.filter(e => ['SUBMITTED', 'PENDING_REVIEW', 'UNDER_REVIEW', 'PENDING'].includes(e.status)).length;
-    const approvedClaims = analytics?.approved_claims_count ??
+    const approvedClaims = analytics?.approved_count ?? analytics?.approved_claims_count ??
       expenses.filter(e => e.status === 'APPROVED').length;
-    const rejectedClaims = analytics?.rejected_claims_count ??
+    const rejectedClaims = analytics?.rejected_count ?? analytics?.rejected_claims_count ??
       expenses.filter(e => e.status === 'REJECTED').length;
-    const totalApprovedAmount = analytics?.total_approved_amount ??
+    const totalApprovedAmount = analytics?.total_approved ?? analytics?.total_approved_amount ??
       expenses.filter(e => e.status === 'APPROVED').reduce((s, e) => s + (e.approved_amount || e.amount || 0), 0);
-    const totalOutstanding = analytics?.total_outstanding_amount ??
+    const totalOutstanding = analytics?.total_outstanding_payments ?? analytics?.total_outstanding_amount ??
       expenses.filter(e => e.status === 'APPROVED' && e.payment_status !== 'PAID' && e.payment_status !== 'REIMBURSED')
         .reduce((s, e) => s + (e.approved_amount || e.amount || 0), 0);
 
@@ -739,9 +747,9 @@ export default function ExpenseDashboard() {
                         <div className="flex justify-between items-center">
                           <span className="font-semibold text-content">{cfg.label}</span>
                           <div className="text-right">
-                            <span className="font-bold text-content">₹{Number(cat.total_claimed || 0).toLocaleString('en-IN')}</span>
+                            <span className="font-bold text-content">₹{Number(cat.total_amount ?? cat.total_claimed ?? 0).toLocaleString('en-IN')}</span>
                             <span className="text-content-secondary text-xs ml-2">
-                              ({(cat.percentage_of_total || 0).toFixed(1)}% • {cat.count} claims)
+                              ({Number(cat.percentage ?? cat.percentage_of_total ?? 0).toFixed(1)}% • {cat.claim_count ?? cat.count ?? 0} claims)
                             </span>
                           </div>
                         </div>
@@ -756,7 +764,7 @@ export default function ExpenseDashboard() {
                               cat.category === 'FINE' ? 'bg-rose-500' :
                               cat.category === 'FOOD' ? 'bg-emerald-500' : 'bg-slate-500'
                             )}
-                            style={{ width: `${Math.min(100, Math.max(0, cat.percentage_of_total || 0))}%` }}
+                            style={{ width: `${Math.min(100, Math.max(0, Number(cat.percentage ?? cat.percentage_of_total ?? 0)))}%` }}
                           />
                         </div>
                       </div>

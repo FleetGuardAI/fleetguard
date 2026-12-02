@@ -86,6 +86,10 @@ class User(Base):
         Boolean, nullable=False, default=True,
         comment="Soft-disable a user without deleting them"
     )
+    fcm_token: Mapped[Optional[str]] = mapped_column(
+        String(500), nullable=True,
+        comment="Firebase Cloud Messaging device token for push notifications"
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

@@ -64,6 +64,22 @@ class MoreScreen extends ConsumerWidget {
             onTap: () => context.push('/copilot'),
             isDark: isDark,
           ),
+          _buildOpCard(
+            context,
+            icon: Icons.build_circle,
+            title: 'Maintenance & Breakdowns',
+            subtitle: 'Service jobs, preventive due & emergency breakdowns',
+            onTap: () => context.push('/maintenance'),
+            isDark: isDark,
+          ),
+          _buildOpCard(
+            context,
+            icon: Icons.folder_shared,
+            title: 'Documents & Expiry',
+            subtitle: 'Mandatory expiry tracking & verification',
+            onTap: () => context.push('/documents'),
+            isDark: isDark,
+          ),
           const SizedBox(height: 16),
           _buildSectionHeader('Finance', isDark),
           _buildOpCard(

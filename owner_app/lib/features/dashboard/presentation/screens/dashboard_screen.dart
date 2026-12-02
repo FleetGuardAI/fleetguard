@@ -11,6 +11,7 @@ import '../../../../core/widgets/error_state_widget.dart';
 import '../providers/dashboard_provider.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../../tracking/presentation/providers/tracking_provider.dart';
+import '../../../notifications/presentation/screens/notifications_screen.dart';
 import '../../../../core/services/auth_service.dart';
 
 class DashboardScreen extends ConsumerWidget {
@@ -67,6 +68,26 @@ class DashboardScreen extends ConsumerWidget {
                     _buildAttentionRequired(ref, isDark),
                     const SizedBox(height: 24),
                     _buildPerformanceOverview(ref, isDark),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => context.push('/maintenance'),
+                            icon: const Icon(Icons.build_circle_outlined, size: 18),
+                            label: const Text('Maintenance'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => context.push('/documents'),
+                            icon: const Icon(Icons.verified_user_outlined, size: 18),
+                            label: const Text('Documents & Expiry'),
+                          ),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: 24),
                     _buildLiveTrackingCard(context, ref, isDark),
                     const SizedBox(height: 24),
@@ -304,11 +325,39 @@ class DashboardScreen extends ConsumerWidget {
         ),
         Row(
           children: [
-            _GlassIconButton(
-              icon: Icons.notifications_outlined,
-              onPressed: () => context.push('/notifications'),
-              isDark: isDark,
-              semanticLabel: 'Open notifications',
+            Consumer(
+              builder: (context, ref, _) {
+                final unread = ref.watch(unreadNotificationsCountProvider).valueOrNull ?? 0;
+                return Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    _GlassIconButton(
+                      icon: Icons.notifications_outlined,
+                      onPressed: () => context.push('/notifications'),
+                      isDark: isDark,
+                      semanticLabel: 'Open notifications',
+                    ),
+                    if (unread > 0)
+                      Positioned(
+                        right: -2,
+                        top: -2,
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: const BoxDecoration(
+                            color: Colors.red,
+                            shape: BoxShape.circle,
+                          ),
+                          constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+                          child: Text(
+                            unread > 99 ? '99+' : '$unread',
+                            style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
             const SizedBox(width: 12),
             Container(

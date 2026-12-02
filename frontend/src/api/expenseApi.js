@@ -94,7 +94,7 @@ export async function getExpenses(params = {}) {
     queryParams.payment_status = params.payment_status.toUpperCase();
   }
   if (params.search) {
-    queryParams.query = params.search;
+    queryParams.search = params.search;
   }
   if (params.vehicle_id) {
     queryParams.vehicle_id = params.vehicle_id;

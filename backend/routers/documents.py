@@ -5,12 +5,13 @@ Exposes endpoints for the Document Ingestion Framework.
 Allows clients to upload documents and query their processing status.
 """
 
+import json
 import uuid
 from typing import Optional, Dict, Any
 from datetime import datetime, timedelta
 import random
 
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status, Request
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Query, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 import logging
 
@@ -19,10 +20,15 @@ from utils.rate_limiter import limiter
 logger = logging.getLogger("fleetguard.routers.documents")
 
 from database import get_db
-from models.document import DocumentStorageStatus
+from models.document import DocumentStorageStatus, Document, DocumentVerificationStatus
+from models.notification import NotificationCategory
 from schemas.document import (
     DocumentResponse,
+    DocumentUpdate,
+    DocumentMetadataPatchRequest,
     DocumentVerifyRequest,
+    DocumentExpiryConfigUpdate,
+    DocumentExpiryConfigResponse,
     DOCUMENT_CATEGORIES_MAP,
     CategoriesResponse,
     CategoryItem,
@@ -30,11 +36,17 @@ from schemas.document import (
     PermitEntityUpdate,
     PermitEntityResponse,
 )
-from services.document_service import DocumentService, DocumentNotFound
+from services.document_service import DocumentService, DocumentNotFound, enrich_document_response
+from services.document_expiry_service import (
+    DocumentExpiryService,
+    validate_expiry_or_raise,
+    compute_expiry_status,
+    parse_date_safe,
+)
 from services.file_upload_service import read_bounded_file, MAX_OCR_FILE_SIZE_BYTES
+from services.realtime_sync import emit_realtime_notification
 from routers.auth import get_current_user
 from models.user import User, UserRole
-from models.document import Document, DocumentVerificationStatus
 from sqlalchemy import select, desc, or_, and_, func
 from models.driver_domain import Driver, VerificationStatus
 from models.vehicle_domain import Vehicle
@@ -240,6 +252,60 @@ async def delete_permit_entity(
     return {"message": "Permit entity archived successfully", "id": entity_id}
 
 
+@router.get("/expiry/summary", summary="Get company document expiry dashboard metrics")
+async def get_document_expiry_summary(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    company_id = current_user.company_id or 1
+    svc = DocumentExpiryService(db)
+    summary = await svc.get_expiry_summary(company_id)
+    await db.commit()
+    return summary
+
+
+@router.get("/expiry/config", response_model=DocumentExpiryConfigResponse, summary="Get expiry reminder settings")
+async def get_document_expiry_config(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    company_id = current_user.company_id or 1
+    svc = DocumentExpiryService(db)
+    cfg = await svc.get_or_create_config(company_id)
+    await db.commit()
+    return cfg
+
+
+@router.put("/expiry/config", response_model=DocumentExpiryConfigResponse, summary="Update expiry reminder settings")
+async def update_document_expiry_config(
+    payload: DocumentExpiryConfigUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers cannot modify company expiry alert settings.")
+    company_id = current_user.company_id or 1
+    svc = DocumentExpiryService(db)
+    return await svc.update_config(
+        company_id=company_id,
+        reminder_days=payload.reminder_days,
+        auto_notify_driver=payload.auto_notify_driver,
+        auto_notify_owner=payload.auto_notify_owner,
+        actor=f"{current_user.full_name} (#{current_user.id})",
+    )
+
+
+@router.post("/expiry/sweep", summary="Evaluate expiring documents and send threshold alerts")
+async def trigger_document_expiry_sweep(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Only admins or managers can trigger expiry sweeps.")
+    svc = DocumentExpiryService(db)
+    return await svc.sweep_expiry_alerts(company_id=current_user.company_id)
+
+
 @router.post(
     "",
     response_model=DocumentResponse,
@@ -253,14 +319,22 @@ async def upload_document(
     name: Optional[str] = Form(None),
     category: Optional[str] = Form(None),
     expiry_date: Optional[str] = Form(None),
+    document_number: Optional[str] = Form(None),
+    issue_date: Optional[str] = Form(None),
+    issuing_authority: Optional[str] = Form(None),
+    is_non_expiring: bool = Form(False),
+    non_expiring_justification: Optional[str] = Form(None),
+    metadata: Optional[str] = Form(None),
     target_id: Optional[str] = Form(None),
     target_type: Optional[str] = Form(None),
     service: DocumentService = Depends(get_document_service),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Upload a physical document to the ingestion pipeline.
-    The file is stored securely and queued for processing.
+    Upload a physical document to the authoritative repository.
+    Enforces mandatory expiry_date (HTTP 422 if omitted) unless an authorized
+    admin explicitly marks is_non_expiring=True with written justification.
     """
     if not file.filename:
         raise HTTPException(
@@ -268,21 +342,90 @@ async def upload_document(
             detail="File must have a filename."
         )
 
-    # Convert UUID to string for the uploaded_by field
+    norm_expiry, norm_issue = validate_expiry_or_raise(
+        expiry_date=expiry_date,
+        issue_date=issue_date,
+        is_non_expiring=is_non_expiring,
+        non_expiring_justification=non_expiring_justification,
+        user_role=current_user.role,
+    )
+
+    parsed_meta: Optional[Dict[str, Any]] = None
+    if metadata and metadata.strip():
+        try:
+            loaded = json.loads(metadata)
+            if isinstance(loaded, dict):
+                parsed_meta = loaded
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=422, detail="Invalid JSON in document metadata field.")
+
     user_id_str = str(current_user.id)
     norm_target_type = target_type.strip().upper() if target_type else None
-    
+    norm_cat = category.strip() if category else None
+
     try:
-        return await service.upload_document(
-            file=file, 
-            uploaded_by=user_id_str, 
+        doc_resp = await service.upload_document(
+            file=file,
+            uploaded_by=user_id_str,
             company_id=current_user.company_id,
             name=name,
-            category=category,
-            expiry_date=expiry_date,
+            category=norm_cat,
+            expiry_date=norm_expiry,
+            document_number=document_number.strip() if document_number else None,
+            issue_date=norm_issue,
+            issuing_authority=issuing_authority.strip() if issuing_authority else None,
+            is_non_expiring=is_non_expiring,
+            non_expiring_justification=non_expiring_justification.strip() if non_expiring_justification else None,
+            non_expiring_authorized_by=f"{current_user.role.value}:{current_user.id}" if is_non_expiring else None,
+            document_metadata=parsed_meta,
             target_id=target_id,
-            target_type=norm_target_type
+            target_type=norm_target_type,
         )
+
+        # Propagate expiry & URL to linked domain model (Vehicle / Driver / PermitEntity)
+        if norm_target_type == "VEHICLE" and target_id and str(target_id).isdigit() and norm_expiry:
+            veh = await db.get(Vehicle, int(target_id))
+            if veh and veh.company_id == current_user.company_id:
+                exp_dt = parse_date_safe(norm_expiry)
+                cat_up = (norm_cat or "").upper()
+                if "INSURANCE" in cat_up:
+                    veh.insurance_expiry = exp_dt
+                elif "PUC" in cat_up:
+                    veh.puc_expiry = exp_dt
+                elif "FITNESS" in cat_up:
+                    veh.fitness_expiry = exp_dt
+                elif "PERMIT" in cat_up:
+                    veh.permit_expiry = exp_dt
+                db.add(veh)
+        elif norm_target_type == "DRIVER" and target_id and str(target_id).isdigit() and norm_expiry:
+            if norm_cat and ("LICENSE" in norm_cat.upper() or "DL" in norm_cat.upper()):
+                drv = await db.get(Driver, int(target_id))
+                if drv and drv.company_id == current_user.company_id:
+                    drv.license_valid_until = parse_date_safe(norm_expiry)
+                    db.add(drv)
+        elif norm_target_type in ("PERMIT", "PERMIT_ENTITY") and target_id and str(target_id).isdigit() and norm_expiry:
+            pe = await db.get(PermitEntity, int(target_id))
+            if pe and pe.company_id == current_user.company_id:
+                pe.expiry_date = norm_expiry
+                db.add(pe)
+
+        if current_user.company_id:
+            await emit_realtime_notification(
+                db,
+                company_id=current_user.company_id,
+                category=NotificationCategory.SYSTEM,
+                title=f"Document Uploaded: {name or file.filename}",
+                description=(
+                    f"Category: {norm_cat or 'General'} | Expiry: {norm_expiry or 'Non-Expiring'}"
+                ),
+                event_type="document_uploaded",
+                payload={"document_id": str(doc_resp.id), "category": norm_cat, "expiry_date": norm_expiry},
+                reference_type="document",
+                reference_id=str(doc_resp.id),
+                action_url="/dashboard/documents",
+            )
+        await db.commit()
+        return doc_resp
     except HTTPException:
         raise
     except Exception as e:
@@ -291,6 +434,64 @@ async def upload_document(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Upload failed due to an internal server error"
         )
+
+
+@router.patch(
+    "/{document_id}",
+    response_model=DocumentResponse,
+    summary="Update document metadata and expiry date",
+)
+async def update_document_metadata(
+    document_id: uuid.UUID,
+    payload: DocumentMetadataPatchRequest,
+    service: DocumentService = Depends(get_document_service),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update document metadata and enforce mandatory expiry date rules."""
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers cannot alter verified document metadata directly.")
+
+    existing = await db.get(Document, document_id)
+    if not existing or (current_user.role != UserRole.SUPER_ADMIN and existing.company_id != current_user.company_id):
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    target_is_non_exp = payload.is_non_expiring if payload.is_non_expiring is not None else existing.is_non_expiring
+    target_exp = payload.expiry_date if payload.expiry_date is not None else existing.expiry_date
+    target_issue = payload.issue_date if payload.issue_date is not None else existing.issue_date
+    target_just = payload.non_expiring_justification if payload.non_expiring_justification is not None else existing.non_expiring_justification
+
+    norm_exp, norm_issue = validate_expiry_or_raise(
+        expiry_date=target_exp,
+        issue_date=target_issue,
+        is_non_expiring=bool(target_is_non_exp),
+        non_expiring_justification=target_just,
+        user_role=current_user.role,
+    )
+
+    update_payload = DocumentUpdate(
+        name=payload.name,
+        category=payload.category,
+        expiry_date=norm_exp,
+        document_number=payload.document_number,
+        issue_date=norm_issue,
+        issuing_authority=payload.issuing_authority,
+        is_non_expiring=target_is_non_exp,
+        non_expiring_justification=target_just if target_is_non_exp else None,
+        non_expiring_authorized_by=f"{current_user.role.value}:{current_user.id}" if target_is_non_exp else None,
+        document_metadata=payload.document_metadata,
+    )
+    updated_doc = await service._repo.update(
+        document_id,
+        update_payload,
+        company_id=None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id,
+    )
+    if target_is_non_exp:
+        updated_doc.expiry_date = None
+    await db.commit()
+    await db.refresh(updated_doc)
+    from services.file_upload_service import storage_service
+    return enrich_document_response(updated_doc, storage_service.create_signed_url(updated_doc.storage_path))
 
 
 @router.get(
@@ -304,13 +505,11 @@ async def get_document(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """
-    Retrieve the metadata and processing status of a specific document.
-    """
+    """Retrieve metadata and signed URL of a specific document."""
     try:
         doc = await service.get_document(document_id, company_id=current_user.company_id)
-        
-        # FG-SEC-028: Prevent Horizontal IDOR across drivers
+
+        # FG-SEC-028: Prevent Horizontal IDOR across drivers (case-insensitive target_type)
         if current_user.role == UserRole.DRIVER:
             user_id_str = str(current_user.id)
             driver_res = await db.execute(select(Driver).where(Driver.user_id == current_user.id))
@@ -318,15 +517,15 @@ async def get_document(
             allowed_targets = [user_id_str]
             if driver:
                 allowed_targets.append(str(driver.id))
-                
+
             is_owner = (doc.uploaded_by == user_id_str)
-            is_target = (doc.target_type == "driver" and doc.target_id in allowed_targets)
+            is_target = ((doc.target_type or "").lower() == "driver" and doc.target_id in allowed_targets)
             if not (is_owner or is_target):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Access denied: Drivers can only access their own documents."
                 )
-                
+
         return doc
     except DocumentNotFound as e:
         raise HTTPException(
@@ -344,6 +543,10 @@ async def list_documents(
     storage_status: Optional[DocumentStorageStatus] = None,
     target_type: Optional[str] = None,
     target_id: Optional[str] = None,
+    category: Optional[str] = None,
+    expiry_status: Optional[str] = None,
+    verification_status: Optional[str] = None,
+    search: Optional[str] = None,
     limit: int = 1000,
     offset: int = 0,
     service: DocumentService = Depends(get_document_service),
@@ -351,11 +554,11 @@ async def list_documents(
     current_user: User = Depends(get_current_user),
 ):
     """
-    List documents with multi-tenant filtering, case-insensitive target_type matching,
-    and automatic reconciliation with vehicle and driver document records.
+    List documents with multi-tenant filtering, case-insensitive matching,
+    expiry status computation, and automatic reconciliation with vehicle and driver documents.
     """
     company_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
-    
+
     # FG-SEC-028: Prevent Horizontal IDOR across drivers in document list
     driver_user_id = None
     driver_target_ids = None
@@ -367,7 +570,6 @@ async def list_documents(
         if driver:
             driver_target_ids.append(str(driver.id))
 
-    # Fetch central documents table records
     docs = list(await service.list_documents(
         status=storage_status,
         company_id=company_id,
@@ -375,6 +577,7 @@ async def list_documents(
         driver_target_ids=driver_target_ids,
         target_type=target_type,
         target_id=target_id,
+        category=category,
         limit=limit,
         offset=offset,
     ))
@@ -434,6 +637,7 @@ async def list_documents(
                     expiry_val = str(getattr(veh, exp_attr, None)) if exp_attr else None
                     det_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"v_{veh.id}_{cat}")
                     signed_url = storage_service.create_signed_url(url) or url
+                    days_rem, exp_st = compute_expiry_status(expiry_val)
 
                     doc_item = DocumentResponse(
                         id=det_uuid,
@@ -448,6 +652,8 @@ async def list_documents(
                         name=f"{veh.registration_number} - {label}",
                         category=cat,
                         expiry_date=expiry_val,
+                        expiry_status=exp_st,
+                        days_remaining=days_rem,
                         target_id=str(veh.id),
                         target_type="VEHICLE",
                         created_at=datetime.utcnow(),
@@ -492,6 +698,7 @@ async def list_documents(
                     expiry_val = str(getattr(drv, exp_attr, None)) if exp_attr else None
                     det_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"d_{drv.id}_{attr}")
                     signed_url = storage_service.create_signed_url(url) or url
+                    days_rem, exp_st = compute_expiry_status(expiry_val)
 
                     doc_item = DocumentResponse(
                         id=det_uuid,
@@ -506,6 +713,8 @@ async def list_documents(
                         name=f"{drv.name} - {label}",
                         category=cat,
                         expiry_date=expiry_val,
+                        expiry_status=exp_st,
+                        days_remaining=days_rem,
                         target_id=str(drv.id),
                         target_type="DRIVER",
                         created_at=datetime.utcnow(),
@@ -514,6 +723,26 @@ async def list_documents(
                     docs.append(doc_item)
                     seen_keys.add(key)
                     seen_keys.add(url)
+
+    if category and category.upper() != "ALL":
+        cat_u = category.strip().upper()
+        docs = [d for d in docs if (d.category or "").upper() == cat_u]
+    if expiry_status and expiry_status.upper() != "ALL":
+        exp_u = expiry_status.strip().upper()
+        docs = [d for d in docs if (d.expiry_status or "").upper() == exp_u]
+    if verification_status and verification_status.upper() != "ALL":
+        ver_u = verification_status.strip().upper()
+        docs = [d for d in docs if (d.verification_status.value if hasattr(d.verification_status, "value") else str(d.verification_status)).upper() == ver_u]
+    if search:
+        q = search.strip().lower()
+        docs = [
+            d for d in docs
+            if q in (d.name or "").lower()
+            or q in (d.original_filename or "").lower()
+            or q in (d.category or "").lower()
+            or q in (d.document_number or "").lower()
+            or q in (d.issuing_authority or "").lower()
+        ]
 
     return docs
 
@@ -898,27 +1127,40 @@ async def verify_document(
             else:
                 driver.verification_status = VerificationStatus.PENDING_DOCUMENTS
 
-            # Create notification for the driver on rejection
-            if payload.status == DocumentVerificationStatus.REJECTED and driver.user_id:
-                from models.notification import Notification, NotificationCategory
-                category_label = (doc.category or "document").replace("_", " ").title()
-                notification = Notification(
-                    category=NotificationCategory.SYSTEM,
-                    title="Document Rejected",
-                    description=f"Your {category_label} document has been rejected. Reason: {payload.rejection_reason}",
-                    company_id=current_user.company_id,
-                    user_id=driver.user_id,
-                )
-                db.add(notification)
+            # Notify driver in real time on verification outcome
+            driver_target_id = driver.id
+        else:
+            driver_target_id = None
+    else:
+        driver_target_id = None
+
+    if doc.company_id and payload.status in (DocumentVerificationStatus.APPROVED, DocumentVerificationStatus.REJECTED):
+        category_label = (doc.category or doc.name or "document").replace("_", " ").title()
+        await emit_realtime_notification(
+            db,
+            company_id=doc.company_id,
+            category=NotificationCategory.SYSTEM,
+            title=f"Document {payload.status.value.title()}: {category_label}",
+            description=(
+                f"Rejected: {payload.rejection_reason}"
+                if payload.status == DocumentVerificationStatus.REJECTED
+                else f"Document {category_label} has been verified and approved."
+            ),
+            event_type="document_verified",
+            payload={"document_id": str(doc.id), "status": payload.status.value},
+            target_driver_id=driver_target_id,
+            reference_type="document",
+            reference_id=str(doc.id),
+            action_url="/dashboard/documents",
+            persist_notification=True,
+        )
 
     await db.commit()
     await db.refresh(doc)
-    
+
     from services.file_upload_service import storage_service
-    resp = DocumentResponse.model_validate(doc)
     signed_url = storage_service.create_signed_url(doc.storage_path)
-    resp.storage_path = signed_url if signed_url else doc.storage_path
-    return resp
+    return enrich_document_response(doc, signed_url)
 
 
 @router.delete(
@@ -931,34 +1173,40 @@ async def delete_document(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """
-    Delete a document from the central documents repository.
-    Enforces tenant isolation and prevents driver role from deleting records.
-    """
+    """Delete a document from storage and the central documents repository."""
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Drivers cannot delete documents",
         )
 
-    # Check if document exists in DB
-    result = await db.execute(select(Document).where(Document.id == document_id))
+    if document_id.startswith("veh_") or document_id.startswith("drv_") or document_id.startswith("permit_"):
+        return None
+
+    try:
+        doc_uuid = uuid.UUID(document_id)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    result = await db.execute(select(Document).where(Document.id == doc_uuid))
     doc = result.scalar_one_or_none()
 
     if not doc:
-        # If it's a virtual/synthesized doc from legacy table columns
-        if document_id.startswith("veh_") or document_id.startswith("drv_"):
-            return None
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Document not found",
-        )
+        # Synthesized UUID5 document from legacy table column reconciliation
+        return None
 
     if current_user.role != UserRole.SUPER_ADMIN and doc.company_id != current_user.company_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have permission to delete this document",
         )
+
+    from services.file_upload_service import storage_service
+    if doc.storage_path:
+        try:
+            await storage_service.delete_file(doc.storage_path)
+        except Exception as e:
+            logger.warning(f"Storage cleanup warning for {doc.storage_path}: {e}")
 
     await db.delete(doc)
     await db.commit()

@@ -28,6 +28,8 @@ from models.vehicle_domain import Vehicle
 from models.driver_domain import Driver
 from models.trip_domain import Trip
 from models.user import User, UserRole
+from models.notification import NotificationCategory
+from services.realtime_sync import emit_realtime_notification
 from schemas.expense_domain import (
     ExpenseResponse,
     ExpenseCreateRequest,
@@ -337,6 +339,18 @@ async def create_expense_claim(
     if payload.amount <= 0:
         raise HTTPException(status_code=400, detail="Expense amount must be strictly greater than zero.")
 
+    # Idempotency deduplication for mobile/offline retries
+    if payload.idempotency_key and payload.idempotency_key.strip():
+        dup_stmt = select(Expense).where(
+            Expense.company_id == current_user.company_id,
+            Expense.idempotency_key == payload.idempotency_key.strip(),
+        )
+        existing_exp = (await db.execute(dup_stmt)).scalar_one_or_none()
+        if existing_exp:
+            repo = ExpenseRepository(db)
+            row = await repo.get_expense_with_details(existing_exp.id, company_id=current_user.company_id)
+            return build_expense_response(row)
+
     # Validate Vehicle belongs to tenant
     resolved_vehicle = None
     if payload.vehicle_id:
@@ -419,10 +433,35 @@ async def create_expense_claim(
         price_per_liter=price_per_l,
         fuel_station=payload.fuel_station,
         odometer=payload.odometer or payload.odometer_reading,
-        expense_metadata=payload.expense_metadata or ({"is_full_tank": payload.is_full_tank} if payload.is_full_tank is not None else None)
+        expense_metadata=payload.expense_metadata or ({"is_full_tank": payload.is_full_tank} if payload.is_full_tank is not None else None),
+        idempotency_key=payload.idempotency_key.strip() if payload.idempotency_key else None,
     )
 
     db.add(expense)
+    await db.flush()
+
+    submitter_label = current_user.full_name or current_user.mobile_number
+    await emit_realtime_notification(
+        db,
+        company_id=current_user.company_id,
+        category=NotificationCategory.FINANCE,
+        title=f"New Expense Claim: ₹{expense.amount:,.2f} ({category_enum.value})",
+        description=f"{submitter_label} submitted {title}",
+        event_type="expense_submitted",
+        payload={
+            "expense_id": expense.id,
+            "business_id": expense.business_id,
+            "amount": expense.amount,
+            "category": category_enum.value,
+            "status": expense.status.value,
+            "driver_id": expense.driver_id,
+        },
+        target_driver_id=expense.driver_id if current_user.role != UserRole.DRIVER else None,
+        reference_type="expense",
+        reference_id=str(expense.id),
+        action_url="/dashboard/expenses",
+    )
+
     await db.commit()
     await db.refresh(expense)
 
@@ -434,6 +473,40 @@ async def create_expense_claim(
     return build_expense_response(row)
 
 
+async def _fetch_scoped_expense(
+    db: AsyncSession,
+    expense_id: int,
+    current_user: User,
+    for_update: bool = False,
+) -> Optional[Expense]:
+    stmt = select(Expense).where(Expense.id == expense_id)
+    if current_user.role != UserRole.SUPER_ADMIN:
+        stmt = stmt.where(Expense.company_id == current_user.company_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def _rollback_linked_fuel(db: AsyncSession, expense: Expense) -> None:
+    """Safely rollback linked FuelTransaction and revert FuelState level."""
+    ft_res = await db.execute(select(FuelTransaction).where(FuelTransaction.expense_id == expense.id))
+    linked_tx = ft_res.scalar_one_or_none()
+    if not linked_tx:
+        return
+
+    if linked_tx.vehicle_id and (linked_tx.amount_liters or 0.0) > 0:
+        fs_res = await db.execute(
+            select(FuelState).where(FuelState.vehicle_id == linked_tx.vehicle_id).with_for_update()
+        )
+        fuel_state = fs_res.scalar_one_or_none()
+        if fuel_state:
+            fuel_state.current_level = max(0.0, round((fuel_state.current_level or 0.0) - float(linked_tx.amount_liters or 0.0), 2))
+            fuel_state.last_updated_at = datetime.now(timezone.utc)
+            db.add(fuel_state)
+
+    await db.delete(linked_tx)
+
+
 @router.patch("/expenses/{expense_id}", response_model=ExpenseResponse)
 async def update_expense_details(
     expense_id: int,
@@ -441,21 +514,24 @@ async def update_expense_details(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> ExpenseResponse:
-    """Update non-status expense fields. Once approved or paid, financial details are immutable."""
-    stmt = select(Expense).where(
-        Expense.id == expense_id,
-        Expense.company_id == current_user.company_id
-    ).with_for_update()
-    res = await db.execute(stmt)
-    expense = res.scalar_one_or_none()
+    """Update non-status expense fields. Resubmitting UNDER_REVIEW resets status to PENDING."""
+    expense = await _fetch_scoped_expense(db, expense_id, current_user, for_update=True)
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
 
-    if expense.status in [ExpenseStatus.APPROVED, ExpenseStatus.REJECTED]:
+    if expense.status in [ExpenseStatus.APPROVED, ExpenseStatus.REJECTED, ExpenseStatus.CANCELLED] or expense.payment_status == PaymentStatus.PAID:
         raise HTTPException(
             status_code=400,
-            detail=f"Cannot edit an expense that is already '{expense.status.value}'. Use adjustments or reopen workflow."
+            detail=f"Cannot edit an expense that is already '{expense.status.value}'."
         )
+
+    if current_user.role == UserRole.DRIVER:
+        d_res = await db.execute(select(Driver).where(Driver.user_id == current_user.id))
+        drv = d_res.scalar_one_or_none()
+        if not drv or expense.driver_id != drv.id:
+            raise HTTPException(status_code=403, detail="Drivers can only update their own expense claims.")
+
+    was_under_review = (expense.status == ExpenseStatus.UNDER_REVIEW)
 
     if payload.amount is not None:
         if payload.amount <= 0:
@@ -487,11 +563,27 @@ async def update_expense_details(
     if payload.expense_metadata is not None:
         expense.expense_metadata = payload.expense_metadata
 
+    if was_under_review:
+        expense.status = ExpenseStatus.PENDING
+        await emit_realtime_notification(
+            db,
+            company_id=expense.company_id or current_user.company_id,
+            category=NotificationCategory.FINANCE,
+            title=f"Expense Resubmitted ({expense.business_id})",
+            description=f"Updated claim of ₹{expense.amount:,.2f} resubmitted for review.",
+            event_type="expense_resubmitted",
+            payload={"expense_id": expense.id, "status": expense.status.value},
+            reference_type="expense",
+            reference_id=str(expense.id),
+            action_url="/dashboard/expenses",
+        )
+
     await db.commit()
     await db.refresh(expense)
 
     repo = ExpenseRepository(db)
-    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    co_filter = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+    row = await repo.get_expense_with_details(expense.id, company_id=co_filter)
     return build_expense_response(row)
 
 
@@ -511,12 +603,7 @@ async def approve_expense_claim(
     - If category is FUEL, reconciles an immutable FuelTransaction
     - Disallows users approving their own driver submissions (segregation of duties)
     """
-    stmt = select(Expense).where(
-        Expense.id == expense_id,
-        Expense.company_id == current_user.company_id
-    ).with_for_update()
-    res = await db.execute(stmt)
-    expense = res.scalar_one_or_none()
+    expense = await _fetch_scoped_expense(db, expense_id, current_user, for_update=True)
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
 
@@ -525,9 +612,9 @@ async def approve_expense_claim(
         raise HTTPException(status_code=403, detail="Segregation of Duties: You cannot approve an expense claim you submitted.")
 
     if expense.status == ExpenseStatus.APPROVED:
-        # Already approved - return existing state (idempotent)
         repo = ExpenseRepository(db)
-        row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+        co_filter = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+        row = await repo.get_expense_with_details(expense.id, company_id=co_filter)
         return build_expense_response(row)
 
     if expense.status not in [ExpenseStatus.PENDING, ExpenseStatus.PENDING_REVIEW, ExpenseStatus.SUBMITTED, ExpenseStatus.UNDER_REVIEW]:
@@ -631,12 +718,33 @@ async def approve_expense_claim(
                 )
                 db.add(fuel_state)
 
+    await emit_realtime_notification(
+        db,
+        company_id=expense.company_id or current_user.company_id,
+        category=NotificationCategory.FINANCE,
+        title=f"Expense Approved: ₹{approved_amt:,.2f} ({expense.business_id})",
+        description=f"Your {expense.category.value} claim has been approved and queued for payout.",
+        event_type="expense_approved",
+        payload={
+            "expense_id": expense.id,
+            "business_id": expense.business_id,
+            "status": expense.status.value,
+            "approved_amount": approved_amt,
+            "payment_status": expense.payment_status.value,
+        },
+        target_driver_id=expense.driver_id,
+        reference_type="expense",
+        reference_id=str(expense.id),
+        action_url="/dashboard/expenses",
+    )
+
     await db.commit()
     await db.refresh(expense)
 
     logger.info(f"Expense claim #{expense.id} APPROVED by user {current_user.id} for amount ₹{approved_amt}")
     repo = ExpenseRepository(db)
-    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    co_filter = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+    row = await repo.get_expense_with_details(expense.id, company_id=co_filter)
     return build_expense_response(row)
 
 
@@ -650,15 +758,10 @@ async def reject_expense_claim(
     """
     Reject an expense claim.
     - Mandatory rejection reason stored
-    - Purges any downstream fuel transaction
-    - Excluded from approved financial totals
+    - Purges any downstream fuel transaction and rolls back FuelState
+    - Dispatches realtime notifications
     """
-    stmt = select(Expense).where(
-        Expense.id == expense_id,
-        Expense.company_id == current_user.company_id
-    ).with_for_update()
-    res = await db.execute(stmt)
-    expense = res.scalar_one_or_none()
+    expense = await _fetch_scoped_expense(db, expense_id, current_user, for_update=True)
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
 
@@ -671,19 +774,33 @@ async def reject_expense_claim(
     expense.reviewed_at = datetime.now(timezone.utc)
     expense.rejection_reason = payload.rejection_reason.strip()
 
-    # Rollback linked fuel transaction if any
-    ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id)
-    ft_res = await db.execute(ft_stmt)
-    linked_tx = ft_res.scalar_one_or_none()
-    if linked_tx:
-        await db.delete(linked_tx)
+    await _rollback_linked_fuel(db, expense)
+
+    await emit_realtime_notification(
+        db,
+        company_id=expense.company_id or current_user.company_id,
+        category=NotificationCategory.FINANCE,
+        title=f"Expense Rejected ({expense.business_id})",
+        description=f"Claim of ₹{expense.amount:,.2f} was rejected. Reason: {expense.rejection_reason}",
+        event_type="expense_rejected",
+        payload={
+            "expense_id": expense.id,
+            "status": expense.status.value,
+            "rejection_reason": expense.rejection_reason,
+        },
+        target_driver_id=expense.driver_id,
+        reference_type="expense",
+        reference_id=str(expense.id),
+        action_url="/dashboard/expenses",
+    )
 
     await db.commit()
     await db.refresh(expense)
 
     logger.info(f"Expense claim #{expense.id} REJECTED by user {current_user.id}: {payload.rejection_reason}")
     repo = ExpenseRepository(db)
-    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    co_filter = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+    row = await repo.get_expense_with_details(expense.id, company_id=co_filter)
     return build_expense_response(row)
 
 
@@ -694,30 +811,44 @@ async def request_expense_correction(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
 ) -> ExpenseResponse:
-    """
-    Request driver/submitter to clarify details or re-upload blurry receipt.
-    Sets status = UNDER_REVIEW and appends reviewer guidance notes.
-    """
-    stmt = select(Expense).where(
-        Expense.id == expense_id,
-        Expense.company_id == current_user.company_id
-    ).with_for_update()
-    res = await db.execute(stmt)
-    expense = res.scalar_one_or_none()
+    """Request driver/submitter to clarify details or re-upload blurry receipt."""
+    expense = await _fetch_scoped_expense(db, expense_id, current_user, for_update=True)
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+
+    if expense.status in (ExpenseStatus.APPROVED, ExpenseStatus.REJECTED, ExpenseStatus.CANCELLED) or expense.payment_status == PaymentStatus.PAID:
+        raise HTTPException(status_code=400, detail=f"Cannot request correction for expense in status '{expense.status.value}'.")
 
     expense.status = ExpenseStatus.UNDER_REVIEW
     expense.reviewed_by = str(current_user.id)
     expense.reviewed_at = datetime.now(timezone.utc)
     expense.reviewer_notes = payload.correction_notes.strip()
 
+    await emit_realtime_notification(
+        db,
+        company_id=expense.company_id or current_user.company_id,
+        category=NotificationCategory.FINANCE,
+        title=f"Correction Requested ({expense.business_id})",
+        description=f"Reviewer note: {expense.reviewer_notes}",
+        event_type="expense_correction_requested",
+        payload={
+            "expense_id": expense.id,
+            "status": expense.status.value,
+            "reviewer_notes": expense.reviewer_notes,
+        },
+        target_driver_id=expense.driver_id,
+        reference_type="expense",
+        reference_id=str(expense.id),
+        action_url="/dashboard/expenses",
+    )
+
     await db.commit()
     await db.refresh(expense)
 
     logger.info(f"Expense claim #{expense.id} correction requested by user {current_user.id}")
     repo = ExpenseRepository(db)
-    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    co_filter = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+    row = await repo.get_expense_with_details(expense.id, company_id=co_filter)
     return build_expense_response(row)
 
 
@@ -728,16 +859,8 @@ async def record_expense_payment(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
 ) -> ExpenseResponse:
-    """
-    Record payment disbursement for an APPROVED expense claim.
-    Enforces separation between expense approval and payment execution.
-    """
-    stmt = select(Expense).where(
-        Expense.id == expense_id,
-        Expense.company_id == current_user.company_id
-    ).with_for_update()
-    res = await db.execute(stmt)
-    expense = res.scalar_one_or_none()
+    """Record payment disbursement for an APPROVED expense claim."""
+    expense = await _fetch_scoped_expense(db, expense_id, current_user, for_update=True)
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
 
@@ -749,12 +872,32 @@ async def record_expense_payment(
     expense.paid_at = payload.paid_at or datetime.now(timezone.utc)
     expense.paid_by = str(current_user.id)
 
+    paid_val = expense.approved_amount or expense.amount
+    await emit_realtime_notification(
+        db,
+        company_id=expense.company_id or current_user.company_id,
+        category=NotificationCategory.FINANCE,
+        title=f"Expense Paid: ₹{paid_val:,.2f} ({expense.business_id})",
+        description=f"Payment settled with reference {expense.payment_reference}.",
+        event_type="expense_paid",
+        payload={
+            "expense_id": expense.id,
+            "payment_status": expense.payment_status.value,
+            "payment_reference": expense.payment_reference,
+        },
+        target_driver_id=expense.driver_id,
+        reference_type="expense",
+        reference_id=str(expense.id),
+        action_url="/dashboard/expenses",
+    )
+
     await db.commit()
     await db.refresh(expense)
 
     logger.info(f"Expense #{expense.id} payment recorded: Ref={payload.payment_reference}")
     repo = ExpenseRepository(db)
-    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    co_filter = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+    row = await repo.get_expense_with_details(expense.id, company_id=co_filter)
     return build_expense_response(row)
 
 
@@ -764,34 +907,42 @@ async def cancel_expense_claim(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
 ) -> ExpenseResponse:
-    """Cancel an expense claim and rollback any linked operational records."""
-    stmt = select(Expense).where(
-        Expense.id == expense_id,
-        Expense.company_id == current_user.company_id
-    ).with_for_update()
-    res = await db.execute(stmt)
-    expense = res.scalar_one_or_none()
+    """Cancel an expense claim and rollback linked fuel transaction + FuelState."""
+    expense = await _fetch_scoped_expense(db, expense_id, current_user, for_update=True)
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+
+    if expense.payment_status == PaymentStatus.PAID:
+        raise HTTPException(status_code=400, detail="Cannot cancel an expense that has already been PAID.")
 
     expense.status = ExpenseStatus.CANCELLED
     expense.payment_status = PaymentStatus.REVERSED
     expense.reviewed_by = str(current_user.id)
     expense.reviewed_at = datetime.now(timezone.utc)
 
-    # Rollback linked fuel transaction
-    ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id)
-    ft_res = await db.execute(ft_stmt)
-    linked_tx = ft_res.scalar_one_or_none()
-    if linked_tx:
-        await db.delete(linked_tx)
+    await _rollback_linked_fuel(db, expense)
+
+    await emit_realtime_notification(
+        db,
+        company_id=expense.company_id or current_user.company_id,
+        category=NotificationCategory.FINANCE,
+        title=f"Expense Cancelled ({expense.business_id})",
+        description=f"Claim of ₹{expense.amount:,.2f} has been cancelled and reversed.",
+        event_type="expense_cancelled",
+        payload={"expense_id": expense.id, "status": expense.status.value},
+        target_driver_id=expense.driver_id,
+        reference_type="expense",
+        reference_id=str(expense.id),
+        action_url="/dashboard/expenses",
+    )
 
     await db.commit()
     await db.refresh(expense)
 
     logger.info(f"Expense #{expense.id} cancelled by user {current_user.id}")
     repo = ExpenseRepository(db)
-    row = await repo.get_expense_with_details(expense.id, company_id=current_user.company_id)
+    co_filter = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+    row = await repo.get_expense_with_details(expense.id, company_id=co_filter)
     return build_expense_response(row)
 
 
@@ -802,12 +953,7 @@ async def get_expense_history(
     current_user: User = Depends(get_current_user)
 ) -> List[ExpenseAuditHistoryItem]:
     """Retrieve immutable lifecycle audit events for a specific expense claim."""
-    stmt = select(Expense).where(
-        Expense.id == expense_id,
-        Expense.company_id == current_user.company_id
-    )
-    res = await db.execute(stmt)
-    expense = res.scalar_one_or_none()
+    expense = await _fetch_scoped_expense(db, expense_id, current_user)
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
 

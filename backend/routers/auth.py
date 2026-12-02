@@ -390,5 +390,32 @@ async def resend_otp_endpoint(
     return await resend_otp(req_id=payload.req_id, channel=payload.channel, db=db)
 
 
+from pydantic import BaseModel as _AuthBaseModel
+
+
+class _FCMTokenRequest(_AuthBaseModel):
+    fcm_token: str
+
+
+@router.post("/fcm-token", status_code=status.HTTP_200_OK)
+@router.put("/fcm-token", status_code=status.HTTP_200_OK)
+async def register_user_fcm_token(
+    payload: _FCMTokenRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Register or refresh the authenticated user's (and linked driver's) FCM device token."""
+    current_user.fcm_token = payload.fcm_token.strip()
+    from models.driver_domain import Driver
+    from sqlalchemy import select
+    drv_res = await db.execute(select(Driver).where(Driver.user_id == current_user.id))
+    drv = drv_res.scalar_one_or_none()
+    if drv:
+        drv.fcm_token = payload.fcm_token.strip()
+    await db.commit()
+    return {"status": "ok", "message": "FCM token registered"}
+
+
+
 
 

@@ -10,6 +10,11 @@ import '../../../../core/network/api_client.dart';
 import '../../../../core/services/auth_service.dart';
 import '../../../../core/services/location_service.dart';
 import '../../../../core/services/permission_service.dart';
+import '../../../../core/services/websocket_service.dart';
+import '../../../../services/sync_service.dart';
+import '../../../documents/presentation/providers/documents_provider.dart';
+import '../../../expense/presentation/providers/expense_provider.dart';
+import '../../../notifications/data/notification_repository.dart';
 import '../providers/dashboard_providers.dart';
 
 class DashboardScreen extends ConsumerStatefulWidget {
@@ -22,6 +27,8 @@ class DashboardScreen extends ConsumerStatefulWidget {
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   bool _isOffline = false;
   late StreamSubscription<List<ConnectivityResult>> _connectivitySubscription;
+  final WebSocketService _wsService = WebSocketService();
+  StreamSubscription<Map<String, dynamic>>? _wsSubscription;
 
   @override
   void initState() {
@@ -29,6 +36,41 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final dio = ref.read(apiClientProvider).dio;
       NotificationService.registerFcmToken(dio);
+
+      // Connect real-time driver WebSocket
+      await _wsService.connect();
+      _wsSubscription = _wsService.messages.listen((msg) {
+        if (!mounted) return;
+        final eventType = (msg['event'] ?? msg['type'] ?? '').toString().toLowerCase();
+        final title = (msg['title'] ?? 'Fleet Update').toString();
+        final body = (msg['message'] ?? msg['description'] ?? '').toString();
+        if (title.isNotEmpty && body.isNotEmpty && eventType != 'pong') {
+          NotificationService.show(
+            title: title,
+            body: body,
+            type: eventType.contains('expense')
+                ? 'expense'
+                : (eventType.contains('emergency') ? 'emergency' : 'general'),
+            data: msg,
+            channelId: eventType.contains('expense') ? 'expenses' : 'general',
+          );
+        }
+        if (eventType.contains('expense')) {
+          ref.invalidate(driverExpensesProvider);
+        }
+        if (eventType.contains('document')) {
+          ref.invalidate(documentsProvider);
+          ref.invalidate(assignedVehicleProvider);
+        }
+        if (eventType.contains('trip')) {
+          ref.invalidate(todayTripsProvider);
+        }
+        if (eventType.contains('breakdown') || eventType.contains('maintenance')) {
+          ref.invalidate(assignedVehicleProvider);
+        }
+        ref.invalidate(notificationsProvider);
+        ref.invalidate(unreadNotificationsCountProvider);
+      });
 
       // Automatically request permissions and start background tracking
       try {
@@ -39,16 +81,32 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       }
     });
 
-    _connectivitySubscription = Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> results) {
-      setState(() {
-        _isOffline = results.contains(ConnectivityResult.none);
-      });
+    _connectivitySubscription = Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> results) async {
+      final offline = results.contains(ConnectivityResult.none);
+      if (mounted) {
+        setState(() {
+          _isOffline = offline;
+        });
+      }
+      if (!offline) {
+        try {
+          final syncService = await SyncService.init();
+          await syncService.syncPendingRecords();
+          if (mounted) {
+            ref.invalidate(driverExpensesProvider);
+          }
+        } catch (e) {
+          debugPrint('Offline auto-sync trigger failed: $e');
+        }
+      }
     });
   }
 
   @override
   void dispose() {
     _connectivitySubscription.cancel();
+    _wsSubscription?.cancel();
+    _wsService.dispose();
     super.dispose();
   }
 
@@ -117,12 +175,48 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           ],
         ),
         actions: [
+          Consumer(
+            builder: (context, ref, _) {
+              final unreadAsync = ref.watch(unreadNotificationsCountProvider);
+              final unread = unreadAsync.valueOrNull ?? 0;
+              return Stack(
+                alignment: Alignment.center,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.notifications_outlined),
+                    tooltip: 'Notifications',
+                    onPressed: () => context.push('/notifications'),
+                  ),
+                  if (unread > 0)
+                    Positioned(
+                      right: 8,
+                      top: 8,
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: const BoxDecoration(
+                          color: Colors.red,
+                          shape: BoxShape.circle,
+                        ),
+                        constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                        child: Text(
+                          unread > 99 ? '99+' : '$unread',
+                          style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
             onPressed: () {
               ref.invalidate(driverProfileProvider);
               ref.invalidate(todayTripsProvider);
               ref.invalidate(assignedVehicleProvider);
+              ref.invalidate(unreadNotificationsCountProvider);
+              ref.invalidate(notificationsProvider);
             },
           ),
           PopupMenuButton<String>(

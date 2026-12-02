@@ -35,6 +35,22 @@ class OperationsScreen extends StatelessWidget {
             onTap: () => context.push('/copilot'),
             isDark: isDark,
           ),
+          _buildOpCard(
+            context,
+            icon: Icons.build_circle,
+            title: 'Maintenance & Breakdowns',
+            subtitle: 'Service logs, preventive alerts & breakdowns',
+            onTap: () => context.push('/maintenance'),
+            isDark: isDark,
+          ),
+          _buildOpCard(
+            context,
+            icon: Icons.verified_user,
+            title: 'Documents & Expiry',
+            subtitle: 'Compliance certificates, expiry alerts & approvals',
+            onTap: () => context.push('/documents'),
+            isDark: isDark,
+          ),
         ],
       ),
     );

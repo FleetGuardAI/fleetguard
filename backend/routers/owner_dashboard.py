@@ -232,52 +232,51 @@ async def get_owner_trips(
 @router.patch("/expenses/{expense_id}/approve")
 async def approve_expense(
     expense_id: int,
+    payload: Optional[dict] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Delegate owner app expense approval to authoritative expense_domain logic."""
     from fastapi import HTTPException
-    
+    from schemas.expense_domain import ExpenseApproveRequest
+    from routers.expense_domain import approve_expense_claim
+
     REVIEWER_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN}
     if current_user.role not in REVIEWER_ROLES:
         raise HTTPException(403, "You do not have permission to approve expenses")
-        
-    expense = await db.get(Expense, expense_id)
-    if not expense:
-        raise HTTPException(404, "Expense not found")
-        
-    if expense.company_id != current_user.company_id:
-        raise HTTPException(400, "Unauthorized: Expense belongs to another company")
-        
-    expense.status = ExpenseStatus.APPROVED
-    expense.reviewed_by = str(current_user.id)
-    expense.reviewed_at = datetime.now(timezone.utc)
-    await db.commit()
-    return {"message": "Expense approved", "status": expense.status.value}
+
+    req = ExpenseApproveRequest(
+        approved_amount=payload.get("approved_amount") if isinstance(payload, dict) else None,
+        reviewer_notes=payload.get("reviewer_notes") if isinstance(payload, dict) else None,
+    )
+    res = await approve_expense_claim(expense_id=expense_id, payload=req, db=db, current_user=current_user)
+    return {"message": "Expense approved", "status": res.status, "expense": res.model_dump()}
+
 
 @router.patch("/expenses/{expense_id}/reject")
 async def reject_expense(
     expense_id: int,
+    payload: Optional[dict] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Delegate owner app expense rejection to authoritative expense_domain logic."""
     from fastapi import HTTPException
-    
+    from schemas.expense_domain import ExpenseRejectRequest
+    from routers.expense_domain import reject_expense_claim
+
     REVIEWER_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN}
     if current_user.role not in REVIEWER_ROLES:
         raise HTTPException(403, "You do not have permission to reject expenses")
-        
-    expense = await db.get(Expense, expense_id)
-    if not expense:
-        raise HTTPException(404, "Expense not found")
-        
-    if expense.company_id != current_user.company_id:
-        raise HTTPException(400, "Unauthorized: Expense belongs to another company")
-        
-    expense.status = ExpenseStatus.REJECTED
-    expense.reviewed_by = str(current_user.id)
-    expense.reviewed_at = datetime.now(timezone.utc)
-    await db.commit()
-    return {"message": "Expense rejected", "status": expense.status.value}
+
+    reason = (
+        payload.get("rejection_reason") or payload.get("reason")
+        if isinstance(payload, dict)
+        else None
+    ) or "Rejected by owner via mobile app"
+    req = ExpenseRejectRequest(rejection_reason=str(reason))
+    res = await reject_expense_claim(expense_id=expense_id, payload=req, db=db, current_user=current_user)
+    return {"message": "Expense rejected", "status": res.status, "expense": res.model_dump()}
 
 @router.get("/trips/{trip_id}/pod")
 async def get_owner_trip_pod(

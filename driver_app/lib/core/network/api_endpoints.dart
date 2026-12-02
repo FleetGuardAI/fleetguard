@@ -34,6 +34,7 @@ class ApiEndpoints {
 
   // --- Expenses ---
   static const String driverExpenses = '/api/v1/driver-app/expenses';
+  static const String myExpenses = '/api/v1/expenses/driver/my-expenses';
   static const String expenseOcr = '/api/v1/driver-app/expenses/ocr';
 
   // --- Inspections ---
@@ -42,10 +43,12 @@ class ApiEndpoints {
   // --- POD ---
   static String pod(int tripId) => '/api/v1/driver-app/pod/$tripId';
 
-  // --- Emergency & Support ---
+  // --- Emergency, Breakdowns & Support ---
   static const String sos = '/api/v1/driver-app/sos';
+  static const String sosResolveActive = '/api/v1/driver-app/sos/resolve-active';
   static const String activeSos = '/api/v1/driver-app/sos/active';
   static const String assistance = '/api/v1/driver-app/assistance';
+  static const String breakdowns = '/api/v1/driver-app/breakdowns';
 
   // --- Wallet ---
   static const String wallet = '/api/v1/driver-app/wallet';

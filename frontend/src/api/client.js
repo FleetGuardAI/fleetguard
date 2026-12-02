@@ -395,13 +395,18 @@ const api = {
 
   maintenance: {
     list: (params = {}) => {
-      const query = new URLSearchParams(params).toString();
+      const cleanParams = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+      const query = new URLSearchParams(cleanParams).toString();
       return request(`/v1/maintenance${query ? `?${query}` : ''}`);
     },
     get: (id) => request(`/v1/maintenance/${id}`),
     create: (data) => request('/v1/maintenance', { method: 'POST', body: data }),
+    update: (id, data) => request(`/v1/maintenance/${id}`, { method: 'PATCH', body: data }),
+    complete: (id, data = {}) => request(`/v1/maintenance/${id}/complete`, { method: 'POST', body: data }),
+    serviceTypes: () => request('/v1/maintenance/service-types'),
     search: (params = {}) => {
-      const query = new URLSearchParams(params).toString();
+      const cleanParams = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+      const query = new URLSearchParams(cleanParams).toString();
       return request(`/v1/maintenance/search${query ? `?${query}` : ''}`);
     },
     byVehicle: (vehicleId, params = {}) => {
@@ -409,16 +414,50 @@ const api = {
       return request(`/v1/vehicles/${vehicleId}/maintenance${query ? `?${query}` : ''}`);
     },
     analytics: (params = {}) => {
-      const query = new URLSearchParams(params).toString();
+      const cleanParams = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+      const query = new URLSearchParams(cleanParams).toString();
       return request(`/v1/maintenance/analytics${query ? `?${query}` : ''}`);
     },
+    addTask: (id, data) => request(`/v1/maintenance/${id}/tasks`, { method: 'POST', body: data }),
+    updateTask: (id, taskId, data) => request(`/v1/maintenance/${id}/tasks/${taskId}`, { method: 'PATCH', body: data }),
+    removeTask: (id, taskId) => request(`/v1/maintenance/${id}/tasks/${taskId}`, { method: 'DELETE' }),
     addPart: (id, data) => request(`/v1/maintenance/${id}/parts`, { method: 'POST', body: data }),
+    updatePart: (id, partId, data) => request(`/v1/maintenance/${id}/parts/${partId}`, { method: 'PATCH', body: data }),
     removePart: (id, partId) => request(`/v1/maintenance/${id}/parts/${partId}`, { method: 'DELETE' }),
     addLabour: (id, data) => request(`/v1/maintenance/${id}/labour`, { method: 'POST', body: data }),
+    updateLabour: (id, labourId, data) => request(`/v1/maintenance/${id}/labour/${labourId}`, { method: 'PATCH', body: data }),
     removeLabour: (id, labourId) => request(`/v1/maintenance/${id}/labour/${labourId}`, { method: 'DELETE' }),
     addDocument: (id, data) => request(`/v1/maintenance/${id}/documents`, { method: 'POST', body: data }),
     getDocuments: (id) => request(`/v1/maintenance/${id}/documents`),
     removeDocument: (id, docId) => request(`/v1/maintenance/${id}/documents/${docId}`, { method: 'DELETE' }),
+    schedules: (params = {}) => {
+      const query = new URLSearchParams(params).toString();
+      return request(`/v1/maintenance/schedules${query ? `?${query}` : ''}`);
+    },
+    createSchedule: (data) => request('/v1/maintenance/schedules', { method: 'POST', body: data }),
+    updateSchedule: (id, data) => request(`/v1/maintenance/schedules/${id}`, { method: 'PATCH', body: data }),
+    deleteSchedule: (id) => request(`/v1/maintenance/schedules/${id}`, { method: 'DELETE' }),
+    evaluateDue: () => request('/v1/maintenance/evaluate-due', { method: 'POST' }),
+    inventory: (params = {}) => {
+      const cleanParams = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+      const query = new URLSearchParams(cleanParams).toString();
+      return request(`/v1/maintenance/inventory${query ? `?${query}` : ''}`);
+    },
+    createInventoryPart: (data) => request('/v1/maintenance/inventory', { method: 'POST', body: data }),
+    updateInventoryPart: (id, data) => request(`/v1/maintenance/inventory/${id}`, { method: 'PATCH', body: data }),
+    deleteInventoryPart: (id) => request(`/v1/maintenance/inventory/${id}`, { method: 'DELETE' }),
+    adjustInventoryStock: (id, data) => request(`/v1/maintenance/inventory/${id}/stock`, { method: 'POST', body: data }),
+    inventoryMovements: (params = {}) => {
+      const query = new URLSearchParams(params).toString();
+      return request(`/v1/maintenance/inventory/movements${query ? `?${query}` : ''}`);
+    },
+    breakdowns: (params = {}) => {
+      const cleanParams = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+      const query = new URLSearchParams(cleanParams).toString();
+      return request(`/v1/maintenance/breakdowns${query ? `?${query}` : ''}`);
+    },
+    createBreakdown: (data) => request('/v1/maintenance/breakdowns', { method: 'POST', body: data }),
+    updateBreakdown: (id, data) => request(`/v1/maintenance/breakdowns/${id}`, { method: 'PATCH', body: data }),
   },
 
   // (duplicate expenses block removed — see expenses definition above)
@@ -527,28 +566,45 @@ const api = {
   // ── Documents (NEW - /api/v1/documents) ────────────────────
   documents: {
     list: (params = {}) => {
-      const query = new URLSearchParams(params).toString();
+      const cleanParams = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+      const query = new URLSearchParams(cleanParams).toString();
       return request(`/v1/documents${query ? `?${query}` : ''}`);
     },
     get: (id) => request(`/v1/documents/${id}`),
-    upload: (formData) => {
-      // Special case: don't set Content-Type, let browser set multipart boundary
+    update: (id, data) => request(`/v1/documents/${id}`, { method: 'PATCH', body: data }),
+    remove: (id) => request(`/v1/documents/${id}`, { method: 'DELETE' }),
+    expirySummary: () => request('/v1/documents/expiry/summary'),
+    expiryConfig: () => request('/v1/documents/expiry/config'),
+    updateExpiryConfig: (data) => request('/v1/documents/expiry/config', { method: 'PUT', body: data }),
+    sweepExpiry: () => request('/v1/documents/expiry/sweep', { method: 'POST' }),
+    upload: async (formData) => {
       const localToken = localStorage.getItem('fleetguard_token');
       const sessionToken = sessionStorage.getItem('fleetguard_token');
       const token = localToken || sessionToken;
       const tokenType = localToken
         ? localStorage.getItem('fleetguard_token_type') || 'bearer'
         : sessionStorage.getItem('fleetguard_token_type') || 'bearer';
-      
+
       const headers = {};
       if (token) {
         headers['Authorization'] = `${tokenType} ${token}`;
       }
-      return fetch(`${API_BASE}/v1/documents`, {
+      const res = await fetch(`${API_BASE}/v1/documents`, {
         method: 'POST',
         headers,
         body: formData,
-      }).then(r => r.json());
+      });
+      if (!res.ok) {
+        let msg = `Upload failed (${res.status})`;
+        try {
+          const errData = await res.json();
+          msg = errData.detail || errData.message || msg;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      return await res.json();
     },
   },
 

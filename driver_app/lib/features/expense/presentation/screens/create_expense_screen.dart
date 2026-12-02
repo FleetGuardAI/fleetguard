@@ -12,7 +12,8 @@ import '../../data/expense_repository.dart';
 import '../providers/expense_provider.dart';
 
 class CreateExpenseScreen extends ConsumerStatefulWidget {
-  const CreateExpenseScreen({super.key});
+  const CreateExpenseScreen({super.key, this.existingExpense});
+  final Map<String, dynamic>? existingExpense;
 
   @override
   ConsumerState<CreateExpenseScreen> createState() => _CreateExpenseScreenState();
@@ -66,6 +67,17 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
     super.initState();
     _amountController.addListener(_recalculate);
     _litersController.addListener(_recalculate);
+    final existing = widget.existingExpense;
+    if (existing != null) {
+      _category = (existing['category'] ?? 'FUEL').toString().toUpperCase();
+      _amountController.text = existing['amount'] != null ? existing['amount'].toString() : '';
+      _descriptionController.text = (existing['description'] ?? '').toString();
+      if (existing['fuel_liters'] != null) _litersController.text = existing['fuel_liters'].toString();
+      if (existing['odometer'] != null) _odometerController.text = existing['odometer'].toString();
+      if (existing['fuel_station'] != null) _stationController.text = existing['fuel_station'].toString();
+      if (existing['fuel_type'] != null) _fuelType = existing['fuel_type'].toString();
+      _uploadedReceiptUrl = (existing['receipt_url'] ?? existing['receipt_reference'])?.toString();
+    }
   }
 
   void _recalculate() {
@@ -151,8 +163,10 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
   void _submitExpense() async {
     if (!_formKey.currentState!.validate()) return;
 
-    // Strict validation: Fuel, Repair, and Fine require a physical receipt photo
-    if ((_category == 'FUEL' || _category == 'REPAIR' || _category == 'FINE') && _receiptImage == null) {
+    // Strict validation: Fuel, Repair, and Fine require a physical receipt photo unless already attached on resubmit
+    if ((_category == 'FUEL' || _category == 'REPAIR' || _category == 'FINE') &&
+        _receiptImage == null &&
+        (_uploadedReceiptUrl == null || _uploadedReceiptUrl!.isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('A receipt photo is strictly required for $_category expense verification.'),
@@ -174,6 +188,14 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
 
       final assignedVehicle = ref.read(assignedVehicleProvider).valueOrNull;
       final int? vehicleId = assignedVehicle?['id'] is int ? assignedVehicle!['id'] as int : null;
+      final tripsList = ref.read(todayTripsProvider).valueOrNull ?? [];
+      int? activeTripId;
+      for (final t in tripsList) {
+        if (t is Map && (t['status'] == 'IN_PROGRESS' || t['status'] == 'DISPATCHED') && t['id'] is int) {
+          activeTripId = t['id'] as int;
+          break;
+        }
+      }
 
       final double amount = double.tryParse(_amountController.text) ?? 0;
       final double? liters = double.tryParse(_litersController.text);
@@ -217,22 +239,43 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
         metadata['vendor_name'] = _vendorController.text;
       }
 
-      await repo.createExpense(
-        category: _category,
-        title: title,
-        amount: amount,
-        description: _descriptionController.text.isNotEmpty ? _descriptionController.text : title,
-        base64ReceiptImage: base64Image,
-        receiptUrl: _uploadedReceiptUrl,
-        vehicleId: vehicleId,
-        fuelQuantityLiters: _category == 'FUEL' ? liters : null,
-        fuelType: _category == 'FUEL' ? _fuelType : null,
-        pricePerLiter: _category == 'FUEL' ? _calculatedPricePerLiter : null,
-        fuelStation: _category == 'FUEL' ? _stationController.text : null,
-        odometerReading: odometer,
-        isFullTank: _category == 'FUEL' ? _isFullTank : null,
-        expenseMetadata: metadata,
-      );
+      if (widget.existingExpense != null && widget.existingExpense!['id'] is int) {
+        await repo.updateAndResubmitExpense(
+          widget.existingExpense!['id'] as int,
+          {
+            'category': _category,
+            'title': title,
+            'amount': amount,
+            'description': _descriptionController.text.isNotEmpty ? _descriptionController.text : title,
+            if (vehicleId != null) 'vehicle_id': vehicleId,
+            if (activeTripId != null) 'trip_id': activeTripId,
+            if (_category == 'FUEL' && liters != null) 'fuel_liters': liters,
+            if (_category == 'FUEL') 'fuel_type': _fuelType,
+            if (_category == 'FUEL' && _calculatedPricePerLiter != null) 'price_per_liter': _calculatedPricePerLiter,
+            if (_category == 'FUEL' && _stationController.text.isNotEmpty) 'fuel_station': _stationController.text,
+            if (odometer != null) 'odometer': odometer,
+            'expense_metadata': metadata,
+          },
+        );
+      } else {
+        await repo.createExpense(
+          category: _category,
+          title: title,
+          amount: amount,
+          description: _descriptionController.text.isNotEmpty ? _descriptionController.text : title,
+          base64ReceiptImage: base64Image,
+          receiptUrl: _uploadedReceiptUrl,
+          vehicleId: vehicleId,
+          tripId: activeTripId,
+          fuelQuantityLiters: _category == 'FUEL' ? liters : null,
+          fuelType: _category == 'FUEL' ? _fuelType : null,
+          pricePerLiter: _category == 'FUEL' ? _calculatedPricePerLiter : null,
+          fuelStation: _category == 'FUEL' ? _stationController.text : null,
+          odometerReading: odometer,
+          isFullTank: _category == 'FUEL' ? _isFullTank : null,
+          expenseMetadata: metadata,
+        );
+      }
 
       setState(() => _isSubmitting = false);
 

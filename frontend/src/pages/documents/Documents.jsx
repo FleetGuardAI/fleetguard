@@ -14,7 +14,12 @@ import {
   deletePermitEntity,
   verifyDocument,
   uploadDocument,
-  deleteDocument
+  deleteDocument,
+  updateDocumentMetadata,
+  getExpirySummary,
+  getExpiryConfig,
+  updateExpiryConfig,
+  triggerExpirySweep
 } from '@/api/documentApi';
 import { getVehicles } from '@/api/vehicleApi';
 import { getDrivers } from '@/api/driverApi';
@@ -61,12 +66,27 @@ export default function Documents() {
   const [docName, setDocName] = useState('');
   const [category, setCategory] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
+  const [documentNumber, setDocumentNumber] = useState('');
+  const [issueDate, setIssueDate] = useState('');
+  const [issuingAuthority, setIssuingAuthority] = useState('');
+  const [isNonExpiring, setIsNonExpiring] = useState(false);
+  const [nonExpiringJustification, setNonExpiringJustification] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
   const [dragOver, setDragOver] = useState(false);
   const [fileError, setFileError] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const fileInputRef = useRef(null);
+
+  // Expiry Dashboard & Reminder Settings State
+  const [expirySummary, setExpirySummary] = useState(null);
+  const [reminderModalOpen, setReminderModalOpen] = useState(false);
+  const [reminderDaysInput, setReminderDaysInput] = useState('30, 15, 7, 1, 0');
+  const [autoNotifyDriver, setAutoNotifyDriver] = useState(true);
+  const [autoNotifyOwner, setAutoNotifyOwner] = useState(true);
+  const [editExpiryDoc, setEditExpiryDoc] = useState(null);
+  const [editExpiryDateVal, setEditExpiryDateVal] = useState('');
+  const [editDocNumberVal, setEditDocNumberVal] = useState('');
 
   // Document Preview Modal State
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
@@ -99,7 +119,7 @@ export default function Documents() {
     setLoading(true);
     setErr(null);
     try {
-      const [vData, dData, pData, docsData, catsVehicle, catsDriver, catsPermit] = await Promise.all([
+      const [vData, dData, pData, docsData, catsVehicle, catsDriver, catsPermit, expSum, expCfg] = await Promise.all([
         getVehicles().catch(e => { console.warn('getVehicles failed:', e); return []; }),
         getDrivers().catch(e => { console.warn('getDrivers failed:', e); return []; }),
         getPermitEntities().catch(e => { console.warn('getPermitEntities failed:', e); return []; }),
@@ -107,16 +127,24 @@ export default function Documents() {
         getDocumentCategories('vehicle').catch(() => null),
         getDocumentCategories('driver').catch(() => null),
         getDocumentCategories('permit_entity').catch(() => null),
+        getExpirySummary().catch(() => null),
+        getExpiryConfig().catch(() => null),
       ]);
 
       setVehicles(Array.isArray(vData) ? vData : []);
       setDrivers(Array.isArray(dData) ? dData : []);
       setPermitEntities(Array.isArray(pData) ? pData : []);
       setAllDocs(Array.isArray(docsData) ? docsData : []);
+      if (expSum) setExpirySummary(expSum);
+      if (expCfg) {
+        setReminderDaysInput((expCfg.reminder_days || [30, 15, 7, 1, 0]).join(', '));
+        setAutoNotifyDriver(Boolean(expCfg.auto_notify_driver));
+        setAutoNotifyOwner(Boolean(expCfg.auto_notify_owner));
+      }
       setCategoriesMap({
-        vehicle: catsVehicle?.categories || [],
-        driver: catsDriver?.categories || [],
-        permit_entity: catsPermit?.categories || [],
+        vehicle: catsVehicle?.vehicle || catsVehicle?.categories || [],
+        driver: catsDriver?.driver || catsDriver?.categories || [],
+        permit_entity: catsPermit?.permit_entity || catsPermit?.categories || [],
       });
     } catch (e) {
       console.error('Error loading documents module:', e);
@@ -209,9 +237,12 @@ export default function Documents() {
   };
 
   // --- Expiration Status Computation ---
-  const getExpiryStatus = (expiryDateStr) => {
+  const getExpiryStatus = (expiryDateStr, isNonExpiringFlag = false) => {
+    if (isNonExpiringFlag) {
+      return { status: 'non_expiring', label: 'Non-Expiring (Authorized)', variant: 'neutral', days: null };
+    }
     if (!expiryDateStr || expiryDateStr === 'N/A' || expiryDateStr === 'null') {
-      return { status: 'none', label: 'No Expiration Date', variant: 'neutral', days: null };
+      return { status: 'none', label: 'Missing Expiry Date', variant: 'warning', days: null };
     }
     const expDate = new Date(expiryDateStr);
     if (isNaN(expDate.getTime())) {
@@ -341,8 +372,9 @@ export default function Documents() {
 
     const entityType = resolvedTarget.type || (activeTab === 'permits' ? 'permit' : activeTab.slice(0, -1));
     const cats = getCategoriesForType(entityType);
-    const initialCategory = cats[0]?.key || 'other';
-    const defaultTitle = cats[0]?.default_title || `${resolvedTarget.displayName || resolvedTarget.name} Document`;
+    const firstCat = cats[0] || {};
+    const initialCategory = firstCat.code || firstCat.key || 'OTHER';
+    const defaultTitle = firstCat.default_title || firstCat.label || `${resolvedTarget.displayName || resolvedTarget.name} Document`;
 
     setUploadTarget({
       ...resolvedTarget,
@@ -352,6 +384,11 @@ export default function Documents() {
     setCategory(initialCategory);
     setDocName(defaultTitle);
     setExpiryDate('');
+    setDocumentNumber('');
+    setIssueDate('');
+    setIssuingAuthority('');
+    setIsNonExpiring(false);
+    setNonExpiringJustification('');
     setSelectedFile(null);
     setFileError(null);
     setUploadProgress(0);
@@ -361,7 +398,7 @@ export default function Documents() {
   const handleCategorySelectChange = (newCatKey) => {
     setCategory(newCatKey);
     const cats = getCategoriesForType(uploadTarget?.type || activeTab);
-    const item = cats.find(c => c.key === newCatKey);
+    const item = cats.find(c => (c.code || c.key) === newCatKey);
     if (item) {
       setDocName(item.default_title || item.label);
     }
@@ -403,11 +440,23 @@ export default function Documents() {
     validateAndSetFile(file);
   };
 
-  // --- Upload Execution ---
+  // --- Upload Execution (Mandatory Expiry Date Enforced) ---
   const handleUploadSubmit = async (e) => {
     e.preventDefault();
     if (!docName.trim()) {
       error('Validation Failed', 'Please provide a document title name.');
+      return;
+    }
+    if (!isNonExpiring && !expiryDate) {
+      error('Expiration Date Required', 'Please provide a mandatory document expiration date (or mark non-expiring with justification).');
+      return;
+    }
+    if (isNonExpiring && nonExpiringJustification.trim().length < 5) {
+      error('Justification Required', 'Authorized admins must provide written justification (5+ chars) for non-expiring documents.');
+      return;
+    }
+    if (issueDate && expiryDate && new Date(expiryDate) < new Date(issueDate)) {
+      error('Invalid Dates', 'Expiration date cannot be earlier than the issue date.');
       return;
     }
     if (!selectedFile) {
@@ -426,7 +475,12 @@ export default function Documents() {
       const metadata = {
         name: docName.trim(),
         category: category,
-        expiry_date: expiryDate || null,
+        expiry_date: isNonExpiring ? null : expiryDate,
+        document_number: documentNumber.trim() || null,
+        issue_date: issueDate || null,
+        issuing_authority: issuingAuthority.trim() || null,
+        is_non_expiring: isNonExpiring,
+        non_expiring_justification: isNonExpiring ? nonExpiringJustification.trim() : null,
         target_id: uploadTarget.id === 'company' ? '0' : String(uploadTarget.id),
         target_type: (uploadTarget.type === 'permit' ? 'PERMIT_ENTITY' : uploadTarget.type).toUpperCase(),
       };
@@ -435,22 +489,76 @@ export default function Documents() {
       clearInterval(progressTimer);
       setUploadProgress(100);
 
-      // Prepend newly uploaded document
       setAllDocs(prev => [newDoc, ...prev]);
+      getExpirySummary().then(s => s && setExpirySummary(s)).catch(() => {});
 
-      success('Document Uploaded', `"${docName}" has been successfully added.`);
+      success('Document Uploaded', `"${docName}" has been saved with expiry tracking.`);
       setUploadModalOpen(false);
 
-      // Reset form
       setSelectedFile(null);
       setDocName('');
       setCategory('');
       setExpiryDate('');
+      setDocumentNumber('');
+      setIssueDate('');
+      setIssuingAuthority('');
+      setIsNonExpiring(false);
+      setNonExpiringJustification('');
       setUploadProgress(0);
     } catch (e) {
       error('Upload Failed', e.message || 'Could not upload document to repository.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSaveReminderConfig = async (e) => {
+    e.preventDefault();
+    const parsedDays = reminderDaysInput
+      .split(',')
+      .map(s => parseInt(s.trim(), 10))
+      .filter(n => !isNaN(n) && n >= 0);
+    try {
+      await updateExpiryConfig({
+        reminder_days: parsedDays.length ? parsedDays : [30, 15, 7, 1, 0],
+        auto_notify_driver: autoNotifyDriver,
+        auto_notify_owner: autoNotifyOwner,
+      });
+      setReminderModalOpen(false);
+      success('Settings Saved', 'Automated document expiry alert thresholds updated.');
+      loadData();
+    } catch (errCfg) {
+      error('Error', errCfg.message || 'Could not save expiry settings.');
+    }
+  };
+
+  const handleRunExpirySweep = async () => {
+    try {
+      const res = await triggerExpirySweep();
+      success('Expiry Scan Complete', `Dispatched ${res?.alerts_sent || 0} new expiry alert notifications.`);
+      loadData();
+    } catch {
+      error('Scan Failed', 'Could not trigger expiry sweep.');
+    }
+  };
+
+  const handleSaveEditedExpiry = async (e) => {
+    e.preventDefault();
+    if (!editExpiryDoc || !editExpiryDateVal) {
+      error('Validation', 'Please provide a valid expiration date.');
+      return;
+    }
+    try {
+      const updated = await updateDocumentMetadata(editExpiryDoc.id, {
+        expiry_date: editExpiryDateVal,
+        document_number: editDocNumberVal || undefined,
+      });
+      setAllDocs(prev => prev.map(d => (d.id === editExpiryDoc.id ? updated : d)));
+      setEditExpiryDoc(null);
+      success('Updated', 'Document expiration date and compliance status updated.');
+      getExpirySummary().then(s => s && setExpirySummary(s)).catch(() => {});
+    } catch (errUpd) {
+      error('Update Failed', errUpd.message || 'Could not update document expiry.');
     }
   };
 
@@ -755,7 +863,17 @@ export default function Documents() {
             Secure multi-tenant repository for Vehicle compliance, Driver KYC records, and Corporate Permits.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {!isDriver && (
+            <>
+              <Button variant="outline" size="sm" icon={<Clock className="h-4 w-4" />} onClick={() => setReminderModalOpen(true)}>
+                Expiry Settings
+              </Button>
+              <Button variant="outline" size="sm" icon={<AlertTriangle className="h-4 w-4 text-amber-600" />} onClick={handleRunExpirySweep}>
+                Run Expiry Scan
+              </Button>
+            </>
+          )}
           <Button
             variant="outline"
             icon={<RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />}
@@ -777,6 +895,32 @@ export default function Documents() {
           )}
         </div>
       </div>
+
+      {/* Compliance & Expiry Monitoring KPI Bar */}
+      {expirySummary && (
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <Card className="p-3.5">
+            <span className="text-[11px] font-semibold uppercase text-content-secondary">Tracked Docs</span>
+            <p className="text-xl font-bold text-content mt-1">{expirySummary.total || 0}</p>
+          </Card>
+          <Card className="p-3.5 border-emerald-200 bg-emerald-50/40">
+            <span className="text-[11px] font-semibold uppercase text-emerald-700">Valid Compliance</span>
+            <p className="text-xl font-bold text-emerald-700 mt-1">{(expirySummary.valid || 0) + (expirySummary.non_expiring || 0)}</p>
+          </Card>
+          <Card className="p-3.5 border-amber-200 bg-amber-50/40">
+            <span className="text-[11px] font-semibold uppercase text-amber-700">Expiring Soon</span>
+            <p className="text-xl font-bold text-amber-700 mt-1">{expirySummary.expiring_soon || 0}</p>
+          </Card>
+          <Card className="p-3.5 border-red-200 bg-red-50/40">
+            <span className="text-[11px] font-semibold uppercase text-red-700">Expired</span>
+            <p className="text-xl font-bold text-red-700 mt-1">{expirySummary.expired || 0}</p>
+          </Card>
+          <Card className="p-3.5">
+            <span className="text-[11px] font-semibold uppercase text-content-secondary">Pending Verification</span>
+            <p className="text-xl font-bold text-brand-700 mt-1">{expirySummary.pending_verification || 0}</p>
+          </Card>
+        </div>
+      )}
 
       {/* Tabs Navigation */}
       <div className="flex border-b border-border gap-2 overflow-x-auto pb-px">
@@ -948,7 +1092,7 @@ export default function Documents() {
             ) : (
               <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
                 {currentEntityDocs.map((doc) => {
-                  const expInfo = getExpiryStatus(doc.expiry_date);
+                  const expInfo = getExpiryStatus(doc.expiry_date, Boolean(doc.is_non_expiring));
                   const isApproved = (doc.verification_status || '').toUpperCase() === 'APPROVED';
                   const isRejected = (doc.verification_status || '').toUpperCase() === 'REJECTED';
 
@@ -1015,6 +1159,21 @@ export default function Documents() {
                           )}
                           {!isDriver && (
                             <>
+                              {!String(doc.uploaded_by || '').startsWith('system_') && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="text-brand-600 hover:bg-brand-50"
+                                  icon={<Edit2 className="h-3.5 w-3.5" />}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditExpiryDoc(doc);
+                                    setEditExpiryDateVal(doc.expiry_date || '');
+                                    setEditDocNumberVal(doc.document_number || '');
+                                  }}
+                                  title="Edit Expiry & Metadata"
+                                />
+                              )}
                               {!isApproved && (
                                 <Button
                                   variant="ghost"
@@ -1102,12 +1261,12 @@ export default function Documents() {
             </div>
           )}
 
-          {/* Dynamic Category Dropdown */}
+          {/* Dynamic Category Dropdown + Mandatory Expiry */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Select
-              label="Document Category"
+              label="Document Category *"
               options={getCategoriesForType(uploadTarget?.type || activeTab).map(c => ({
-                value: c.key,
+                value: c.code || c.key,
                 label: c.label,
               }))}
               value={category}
@@ -1115,12 +1274,58 @@ export default function Documents() {
               required
             />
             <Input
-              label="Expiration Date (Optional)"
+              label={isNonExpiring ? 'Expiration Date (Disabled - Non-Expiring)' : 'Expiration Date *'}
               type="date"
               value={expiryDate}
+              disabled={isNonExpiring}
+              required={!isNonExpiring}
               onChange={(e) => setExpiryDate(e.target.value)}
             />
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              label="Document / Policy No."
+              placeholder="e.g. DL-042026-9981"
+              value={documentNumber}
+              onChange={(e) => setDocumentNumber(e.target.value)}
+            />
+            <Input
+              label="Issue Date"
+              type="date"
+              value={issueDate}
+              onChange={(e) => setIssueDate(e.target.value)}
+            />
+            <Input
+              label="Issuing Authority"
+              placeholder="e.g. RTO Delhi / HDFC ERGO"
+              value={issuingAuthority}
+              onChange={(e) => setIssuingAuthority(e.target.value)}
+            />
+          </div>
+
+          {!isDriver && (
+            <div className="p-3 rounded-lg bg-surface-secondary/60 border border-border space-y-2">
+              <label className="flex items-center gap-2 text-xs font-semibold text-content cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isNonExpiring}
+                  onChange={(e) => setIsNonExpiring(e.target.checked)}
+                  className="h-4 w-4 accent-brand-600"
+                />
+                Authorize as Non-Expiring Document (e.g., Permanent Aadhaar / Chassis Registration)
+              </label>
+              {isNonExpiring && (
+                <Input
+                  label="Non-Expiring Audit Justification *"
+                  placeholder="Explain statutory reason this document does not expire..."
+                  value={nonExpiringJustification}
+                  onChange={(e) => setNonExpiringJustification(e.target.value)}
+                  required
+                />
+              )}
+            </div>
+          )}
 
           {/* Document Title Input */}
           <Input
@@ -1440,6 +1645,62 @@ export default function Documents() {
             onChange={(e) => setEntityForm(prev => ({ ...prev, description: e.target.value }))}
             rows={2}
           />
+        </form>
+      </Modal>
+
+      {/* EXPIRY REMINDER CONFIGURATION MODAL */}
+      <Modal
+        open={reminderModalOpen}
+        onClose={() => setReminderModalOpen(false)}
+        title="Automated Expiry Alert Thresholds"
+        size="sm"
+      >
+        <form onSubmit={handleSaveReminderConfig} className="space-y-4">
+          <Input
+            label="Reminder Thresholds (days before expiry, comma-separated)"
+            value={reminderDaysInput}
+            onChange={(e) => setReminderDaysInput(e.target.value)}
+            placeholder="30, 15, 7, 1, 0"
+          />
+          <label className="flex items-center gap-2 text-xs font-medium text-content">
+            <input type="checkbox" checked={autoNotifyOwner} onChange={(e) => setAutoNotifyOwner(e.target.checked)} className="h-4 w-4 accent-brand-600" />
+            Notify Fleet Owner / Admins on expiry thresholds
+          </label>
+          <label className="flex items-center gap-2 text-xs font-medium text-content">
+            <input type="checkbox" checked={autoNotifyDriver} onChange={(e) => setAutoNotifyDriver(e.target.checked)} className="h-4 w-4 accent-brand-600" />
+            Notify Linked Driver in Mobile App
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setReminderModalOpen(false)}>Cancel</Button>
+            <Button type="submit" variant="primary">Save Settings</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* EDIT DOCUMENT EXPIRY MODAL */}
+      <Modal
+        open={Boolean(editExpiryDoc)}
+        onClose={() => setEditExpiryDoc(null)}
+        title="Update Document Expiry & Number"
+        size="sm"
+      >
+        <form onSubmit={handleSaveEditedExpiry} className="space-y-4">
+          <Input
+            label="Expiration Date *"
+            type="date"
+            value={editExpiryDateVal}
+            onChange={(e) => setEditExpiryDateVal(e.target.value)}
+            required
+          />
+          <Input
+            label="Document / Policy Number"
+            value={editDocNumberVal}
+            onChange={(e) => setEditDocNumberVal(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setEditExpiryDoc(null)}>Cancel</Button>
+            <Button type="submit" variant="primary">Save Expiry</Button>
+          </div>
         </form>
       </Modal>
     </div>

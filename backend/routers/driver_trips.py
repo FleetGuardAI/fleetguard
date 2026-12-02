@@ -509,6 +509,8 @@ async def get_assigned_vehicle(
     if vehicle is None:
         raise HTTPException(404, "No vehicle assigned to this driver")
 
+    from services.document_expiry_service import compute_entity_doc_compliance_status
+
     return VehicleDetailResponse(
         id=vehicle.id,
         registration_number=vehicle.registration_number,
@@ -517,11 +519,11 @@ async def get_assigned_vehicle(
         year=vehicle.year,
         tank_capacity=vehicle.tank_capacity,
         vin=vehicle.vin,
-        fuel_type="DIESEL",
-        insurance_status="VALID",
-        fitness_status="VALID",
-        puc_status="VALID",
-        permit_status="NATIONAL_PERMIT",
+        fuel_type=vehicle.fuel_type or "DIESEL",
+        insurance_status=compute_entity_doc_compliance_status(vehicle.insurance_url, vehicle.insurance_expiry),
+        fitness_status=compute_entity_doc_compliance_status(vehicle.fitness_url, vehicle.fitness_expiry),
+        puc_status=compute_entity_doc_compliance_status(vehicle.puc_url, vehicle.puc_expiry),
+        permit_status=compute_entity_doc_compliance_status(vehicle.permit_url, vehicle.permit_expiry),
         assigned_dispatcher="Fleet Operations Center",
         image_url=None,
         status=vehicle.status.value if vehicle.status else "ACTIVE",

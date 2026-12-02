@@ -3,11 +3,12 @@ FleetGuard — Maintenance Domain ORM Models
 Represents maintenance records and tasks.
 """
 
-from sqlalchemy import Integer, String, Enum, DateTime, ForeignKey, Boolean, Text, Float
+from sqlalchemy import Integer, String, Enum, DateTime, ForeignKey, Boolean, Text, Float, JSON
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.sql import func
 import uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from typing import Optional, TYPE_CHECKING
+from typing import Optional, List, TYPE_CHECKING
 import enum
 from datetime import datetime
 
@@ -22,11 +23,32 @@ if TYPE_CHECKING:
 
 
 class MaintenanceStatus(str, enum.Enum):
+    DRAFT = "DRAFT"
     CREATED = "CREATED"
     SCHEDULED = "SCHEDULED"
+    CONFIRMED = "CONFIRMED"
     STARTED = "STARTED"
+    IN_PROGRESS = "IN_PROGRESS"
+    ON_HOLD = "ON_HOLD"
     COMPLETED = "COMPLETED"
     CANCELLED = "CANCELLED"
+
+    @classmethod
+    def normalize(cls, val: Optional[str]) -> "MaintenanceStatus":
+        if not val:
+            return cls.SCHEDULED
+        cleaned = str(val).strip().upper().replace(" ", "_")
+        aliases = {
+            "OPEN": cls.SCHEDULED,
+            "PENDING": cls.SCHEDULED,
+            "ACTIVE": cls.IN_PROGRESS,
+        }
+        if cleaned in aliases:
+            return aliases[cleaned]
+        for member in cls:
+            if member.value == cleaned:
+                return member
+        return cls.SCHEDULED
 
 
 class MaintenanceCategory(str, enum.Enum):
@@ -34,6 +56,22 @@ class MaintenanceCategory(str, enum.Enum):
     CORRECTIVE = "CORRECTIVE"
     EMERGENCY = "EMERGENCY"
     INSPECTION = "INSPECTION"
+    SCHEDULED = "SCHEDULED"
+    BREAKDOWN = "BREAKDOWN"
+    REPAIR = "REPAIR"
+    TYRE = "TYRE"
+    OIL_CHANGE = "OIL_CHANGE"
+    BODY_WORK = "BODY_WORK"
+    ELECTRICAL = "ELECTRICAL"
+    ENGINE = "ENGINE"
+    OTHER = "OTHER"
+
+
+class MaintenancePriority(str, enum.Enum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+    CRITICAL = "CRITICAL"
 
 
 class TaskStatus(str, enum.Enum):
@@ -82,18 +120,34 @@ class MaintenanceRecord(Base):
 
     # --- Timing ---
     scheduled_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    downtime_hours: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    next_service_due_km: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    next_service_due_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # --- Financial & Operational ---
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), nullable=False, index=True)
     driver_id: Mapped[Optional[int]] = mapped_column(ForeignKey("drivers.id"), nullable=True, index=True)
     trip_id: Mapped[Optional[int]] = mapped_column(ForeignKey("trips.id"), nullable=True, index=True)
     expense_id: Mapped[Optional[int]] = mapped_column(ForeignKey("expenses.id"), nullable=True, index=True)
-    
+    vendor_id: Mapped[Optional[int]] = mapped_column(ForeignKey("vendors.id", ondelete="SET NULL"), nullable=True, index=True)
+    breakdown_ticket_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+
+    service_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    priority: Mapped[str] = mapped_column(String(20), nullable=False, default="MEDIUM")
+    invoice_number: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     odometer: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     cost: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    parts_cost: Mapped[float] = mapped_column(Float, default=0.0)
+    labour_cost: Mapped[float] = mapped_column(Float, default=0.0)
     other_cost: Mapped[float] = mapped_column(Float, default=0.0)
+    created_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     company: Mapped[Optional["Company"]] = relationship("Company", lazy="selectin")
     driver: Mapped[Optional["Driver"]] = relationship("Driver", lazy="selectin")
@@ -166,6 +220,8 @@ class MaintenancePart(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     maintenance_record_id: Mapped[int] = mapped_column(ForeignKey("maintenance_records.id", ondelete="CASCADE"), nullable=False, index=True)
     maintenance_record: Mapped["MaintenanceRecord"] = relationship("MaintenanceRecord", back_populates="parts")
+    spare_part_id: Mapped[Optional[int]] = mapped_column(ForeignKey("spare_parts.id", ondelete="SET NULL"), nullable=True, index=True)
+    stock_deducted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     part_number: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -191,3 +247,118 @@ class MaintenanceDocument(Base):
     maintenance_record: Mapped["MaintenanceRecord"] = relationship("MaintenanceRecord", back_populates="documents")
     
     document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+
+
+class SparePart(Base):
+    """Fleet spare parts & consumables SKU inventory."""
+    __tablename__ = "spare_parts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    sku: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False, default="GENERAL", index=True)
+    unit: Mapped[str] = mapped_column(String(30), nullable=False, default="PCS")
+    current_stock: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    reorder_level: Mapped[float] = mapped_column(Float, nullable=False, default=5.0)
+    min_stock: Mapped[float] = mapped_column(Float, nullable=False, default=2.0)
+    unit_cost: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    supplier_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    vendor_id: Mapped[Optional[int]] = mapped_column(ForeignKey("vendors.id", ondelete="SET NULL"), nullable=True, index=True)
+    warehouse_location: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
+    compatible_models: Mapped[Optional[list]] = mapped_column(JSON, nullable=True, default=list)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class SparePartMovement(Base):
+    """Audit ledger of every stock movement (purchase, issue, return, adjustment, consumption)."""
+    __tablename__ = "spare_part_movements"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    spare_part_id: Mapped[int] = mapped_column(ForeignKey("spare_parts.id", ondelete="CASCADE"), nullable=False, index=True)
+    movement_type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    quantity_delta: Mapped[float] = mapped_column(Float, nullable=False)
+    previous_stock: Mapped[float] = mapped_column(Float, nullable=False)
+    new_stock: Mapped[float] = mapped_column(Float, nullable=False)
+    unit_cost: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    reference_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    reference_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    vehicle_id: Mapped[Optional[int]] = mapped_column(ForeignKey("vehicles.id", ondelete="SET NULL"), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    performed_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class MaintenanceSchedule(Base):
+    """Preventive Maintenance Engine service interval rules per vehicle."""
+    __tablename__ = "maintenance_schedules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    vehicle_id: Mapped[int] = mapped_column(ForeignKey("vehicles.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    service_type: Mapped[str] = mapped_column(String(100), nullable=False, default="PREVENTIVE_SERVICE")
+    interval_km: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    interval_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    last_performed_odometer: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    last_performed_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_due_odometer: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    next_due_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    estimated_cost: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    reminder_km_before: Mapped[float] = mapped_column(Float, nullable=False, default=500.0)
+    reminder_days_before: Mapped[int] = mapped_column(Integer, nullable=False, default=7)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class BreakdownTicket(Base):
+    """Breakdown & Roadside Incident Tickets reported by drivers or fleet managers."""
+    __tablename__ = "breakdown_tickets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    business_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    vehicle_id: Mapped[int] = mapped_column(ForeignKey("vehicles.id", ondelete="CASCADE"), nullable=False, index=True)
+    driver_id: Mapped[Optional[int]] = mapped_column(ForeignKey("drivers.id", ondelete="SET NULL"), nullable=True, index=True)
+    trip_id: Mapped[Optional[int]] = mapped_column(ForeignKey("trips.id", ondelete="SET NULL"), nullable=True, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(String(30), nullable=False, default="HIGH", index=True)
+    status: Mapped[str] = mapped_column(String(40), nullable=False, default="REPORTED", index=True)
+    latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    location_text: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    odometer: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    photo_urls: Mapped[Optional[list]] = mapped_column(JSON, nullable=True, default=list)
+    assigned_mechanic: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    assigned_vendor_id: Mapped[Optional[int]] = mapped_column(ForeignKey("vendors.id", ondelete="SET NULL"), nullable=True)
+    maintenance_record_id: Mapped[Optional[int]] = mapped_column(ForeignKey("maintenance_records.id", ondelete="SET NULL"), nullable=True, index=True)
+    resolution_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    estimated_cost: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    reported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class MaintenanceAuditLog(Base):
+    """Immutable audit log of maintenance and breakdown workflow transitions."""
+    __tablename__ = "maintenance_audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    maintenance_record_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    breakdown_ticket_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    action: Mapped[str] = mapped_column(String(80), nullable=False)
+    previous_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    new_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

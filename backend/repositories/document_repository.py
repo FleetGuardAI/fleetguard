@@ -1,14 +1,12 @@
 """
 FleetGuard — Document Repository
-
-Handles all database operations for the Document model.
-Isolates SQLAlchemy 2.x async queries from the Service layer.
+Handles database operations for the Document model.
 """
 
 import uuid
 from typing import Sequence, Optional
 
-from sqlalchemy import select, update, or_, and_, func
+from sqlalchemy import select, or_, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.document import Document, DocumentStorageStatus
@@ -23,16 +21,11 @@ class DocumentNotFoundError(Exception):
 
 
 class DocumentRepository:
-    """
-    CRUD repository for the Document model.
-    """
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
     async def create(self, payload: DocumentCreate) -> Document:
-        """
-        Create a new Document record.
-        """
+        """Create a new Document record."""
         doc = Document(
             original_filename=payload.original_filename,
             mime_type=payload.mime_type,
@@ -42,6 +35,15 @@ class DocumentRepository:
             name=payload.name,
             category=payload.category,
             expiry_date=payload.expiry_date,
+            document_number=payload.document_number,
+            issue_date=payload.issue_date,
+            issuing_authority=payload.issuing_authority,
+            is_non_expiring=payload.is_non_expiring,
+            non_expiring_justification=payload.non_expiring_justification,
+            non_expiring_authorized_by=payload.non_expiring_authorized_by,
+            document_metadata=payload.document_metadata,
+            version=payload.version,
+            previous_version_id=payload.previous_version_id,
             target_id=payload.target_id,
             target_type=payload.target_type,
         )
@@ -50,20 +52,14 @@ class DocumentRepository:
         return doc
 
     async def get_by_id(self, document_id: uuid.UUID, company_id: Optional[int] = None) -> Document:
-        """
-        Retrieve a document by its UUID.
-        Raises DocumentNotFoundError if not found.
-        """
         stmt = select(Document).where(Document.id == document_id)
         if company_id is not None:
             stmt = stmt.where(Document.company_id == company_id)
-            
+
         result = await self._session.execute(stmt)
         doc = result.scalar_one_or_none()
-        
         if not doc:
             raise DocumentNotFoundError(document_id)
-            
         return doc
 
     async def list_documents(
@@ -75,28 +71,23 @@ class DocumentRepository:
         driver_target_ids: Optional[Sequence[str]] = None,
         target_type: Optional[str] = None,
         target_id: Optional[str] = None,
+        category: Optional[str] = None,
         limit: int = 1000,
         offset: int = 0
     ) -> Sequence[Document]:
-        """
-        List documents, optionally filtered by status, company_id, target_type, target_id, and driver scoping.
-        Ordered by creation time descending.
-        """
         stmt = select(Document).order_by(Document.created_at.desc())
-        
+
         if status:
             stmt = stmt.where(Document.status == status)
-            
         if company_id is not None:
             stmt = stmt.where(Document.company_id == company_id)
-
         if target_type:
             stmt = stmt.where(func.lower(Document.target_type) == target_type.lower())
-
         if target_id:
             stmt = stmt.where(Document.target_id == target_id)
+        if category:
+            stmt = stmt.where(func.upper(Document.category) == category.strip().upper())
 
-        # FG-SEC-028: Enforce horizontal IDOR protection for drivers
         if driver_user_id is not None:
             target_ids = list(driver_target_ids or [])
             if target_ids:
@@ -111,20 +102,24 @@ class DocumentRepository:
                 )
             else:
                 stmt = stmt.where(Document.uploaded_by == driver_user_id)
-            
+
         stmt = stmt.limit(limit).offset(offset)
         result = await self._session.execute(stmt)
         return result.scalars().all()
 
     async def update(self, document_id: uuid.UUID, payload: DocumentUpdate, company_id: Optional[int] = None) -> Document:
-        """
-        Update an existing document status.
-        """
         doc = await self.get_by_id(document_id, company_id=company_id)
-        
-        if payload.status is not None:
-            doc.status = payload.status
-            
+
+        for field in (
+            "status", "verification_status", "rejection_reason", "verified_by", "verified_at",
+            "name", "category", "expiry_date", "document_number", "issue_date",
+            "issuing_authority", "is_non_expiring", "non_expiring_justification",
+            "non_expiring_authorized_by", "document_metadata",
+        ):
+            val = getattr(payload, field, None)
+            if val is not None:
+                setattr(doc, field, val)
+
         await self._session.flush()
         await self._session.refresh(doc)
         return doc

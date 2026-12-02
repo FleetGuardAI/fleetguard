@@ -1,16 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-class InspectionScreen extends StatefulWidget { // PRE_TRIP or POST_TRIP
+import '../../../../core/network/api_client.dart';
+import '../../../../core/network/api_endpoints.dart';
+import '../../../dashboard/presentation/providers/dashboard_providers.dart';
 
+class InspectionScreen extends ConsumerStatefulWidget {
   const InspectionScreen({super.key, required this.type});
   final String type;
 
   @override
-  State<InspectionScreen> createState() => _InspectionScreenState();
+  ConsumerState<InspectionScreen> createState() => _InspectionScreenState();
 }
 
-class _InspectionScreenState extends State<InspectionScreen> {
+class _InspectionScreenState extends ConsumerState<InspectionScreen> {
   final Map<String, bool> _checklist = {
     'Tyres': true,
     'Brakes': true,
@@ -20,28 +24,78 @@ class _InspectionScreenState extends State<InspectionScreen> {
     'Leaks': true,
     'Battery': true,
   };
-
+  final _notesController = TextEditingController();
   bool _isSubmitting = false;
 
-  void _submitInspection() async {
+  @override
+  void dispose() {
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitInspection() async {
+    final vehicleData = ref.read(assignedVehicleProvider).valueOrNull;
+    final vehicleId = vehicleData?['id'] as int?;
+    if (vehicleId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No assigned vehicle found for inspection.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+
     setState(() => _isSubmitting = true);
-    await Future.delayed(const Duration(seconds: 1));
-    setState(() => _isSubmitting = false);
+    final dio = ref.read(apiClientProvider).dio;
+    final items = _checklist.entries
+        .map((e) => {'name': e.key, 'passed': e.value, 'notes': e.value ? null : 'Reported failed in ${widget.type}'})
+        .toList();
+    final failedNames = _checklist.entries.where((e) => !e.value).map((e) => e.key).toList();
 
-    final hasFailed = _checklist.values.any((passed) => !passed);
+    try {
+      await dio.post(
+        ApiEndpoints.driverInspections,
+        data: {
+          'vehicle_id': vehicleId,
+          'inspection_type': widget.type,
+          'items': items,
+          if (_notesController.text.trim().isNotEmpty) 'notes': _notesController.text.trim(),
+        },
+      );
 
-    if (mounted) {
+      if (failedNames.isNotEmpty) {
+        try {
+          await dio.post(
+            ApiEndpoints.breakdowns,
+            data: {
+              'vehicle_id': vehicleId,
+              'title': '${widget.type} Inspection Failure: ${failedNames.join(", ")}',
+              'description': _notesController.text.trim().isNotEmpty
+                  ? _notesController.text.trim()
+                  : 'Driver inspection reported failures on: ${failedNames.join(", ")}',
+              'severity': 'HIGH',
+            },
+          );
+        } catch (_) {}
+      }
+
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            hasFailed
-                ? 'Inspection submitted. Maintenance ticket auto-generated for failed items!'
-                : '${widget.type} inspection passed successfully!',
+            failedNames.isNotEmpty
+                ? 'Inspection logged. Maintenance & breakdown alert sent for ${failedNames.join(", ")}.'
+                : '${widget.type} inspection submitted & passed!',
           ),
-          backgroundColor: hasFailed ? Colors.orange : Colors.green,
+          backgroundColor: failedNames.isNotEmpty ? Colors.orange : Colors.green,
         ),
       );
       context.pop();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to submit inspection: $e'), backgroundColor: Colors.red),
+      );
     }
   }
 
@@ -73,20 +127,31 @@ class _InspectionScreenState extends State<InspectionScreen> {
           Expanded(
             child: ListView(
               padding: const EdgeInsets.all(16),
-              children: _checklist.keys.map((item) {
-                final passed = _checklist[item]!;
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  child: SwitchListTile(
-                    title: Text(item, style: const TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text(passed ? 'Condition: PASS' : 'Condition: FAIL (Auto-Ticket)'),
-                    value: passed,
-                    activeThumbColor: Colors.green,
-                    inactiveThumbColor: Colors.red,
-                    onChanged: (val) => setState(() => _checklist[item] = val),
+              children: [
+                ..._checklist.keys.map((item) {
+                  final passed = _checklist[item]!;
+                  return Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: SwitchListTile(
+                      title: Text(item, style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Text(passed ? 'Condition: PASS' : 'Condition: FAIL (Auto-Alert)'),
+                      value: passed,
+                      activeThumbColor: Colors.green,
+                      inactiveThumbColor: Colors.red,
+                      onChanged: (val) => setState(() => _checklist[item] = val),
+                    ),
+                  );
+                }),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _notesController,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Inspector Notes (Optional)',
+                    border: OutlineInputBorder(),
                   ),
-                );
-              }).toList(),
+                ),
+              ],
             ),
           ),
           Padding(
@@ -95,7 +160,9 @@ class _InspectionScreenState extends State<InspectionScreen> {
               width: double.infinity,
               child: ElevatedButton(
                 onPressed: _isSubmitting ? null : _submitInspection,
-                child: _isSubmitting ? const CircularProgressIndicator() : const Text('Submit Inspection Report'),
+                child: _isSubmitting
+                    ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Text('Submit Inspection Report'),
               ),
             ),
           ),

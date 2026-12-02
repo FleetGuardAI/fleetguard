@@ -749,7 +749,10 @@ async def create_fleet_transfer(
                     mime_type=doc.mime_type,
                     status=doc.status,
                     verification_status=DocumentVerificationStatus.APPROVED,
-                    metadata_extracted=doc.metadata_extracted,
+                    expiry_date=doc.expiry_date,
+                    is_non_expiring=doc.is_non_expiring,
+                    non_expiring_justification=doc.non_expiring_justification,
+                    document_metadata=doc.document_metadata,
                     uploaded_by=f"driver_transfer_{driver.id}",
                 )
                 db.add(reused_doc)

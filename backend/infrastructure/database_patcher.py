@@ -73,12 +73,62 @@ async def apply_schema_patches(session: AsyncSession):
             ("fuel_station", "VARCHAR(255)"),
             ("odometer", "FLOAT"),
             ("expense_metadata", "JSONB"),
+            ("idempotency_key", "VARCHAR(128)"),
+        ],
+        "maintenance_parts": [
+            ("spare_part_id", "INTEGER"),
+            ("stock_deducted", "BOOLEAN DEFAULT FALSE"),
         ],
         "fuel_logs": [
             ("alert_status", "VARCHAR(50) DEFAULT 'CRITICAL'"),
             ("resolution_notes", "TEXT"),
             ("resolved_by", "VARCHAR(100)"),
             ("resolved_at", "TIMESTAMP WITH TIME ZONE"),
+        ],
+        "documents": [
+            ("document_number", "VARCHAR(150)"),
+            ("issue_date", "VARCHAR(50)"),
+            ("issuing_authority", "VARCHAR(255)"),
+            ("is_non_expiring", "BOOLEAN DEFAULT FALSE"),
+            ("non_expiring_justification", "TEXT"),
+            ("non_expiring_authorized_by", "VARCHAR(255)"),
+            ("document_metadata", "JSONB"),
+            ("version", "INTEGER DEFAULT 1"),
+            ("previous_version_id", "UUID"),
+        ],
+        "notifications": [
+            ("reference_type", "VARCHAR(64)"),
+            ("reference_id", "VARCHAR(100)"),
+            ("action_url", "VARCHAR(255)"),
+        ],
+        "users": [
+            ("fcm_token", "VARCHAR(500)"),
+        ],
+        "maintenance_records": [
+            ("company_id", "INTEGER"),
+            ("driver_id", "INTEGER"),
+            ("trip_id", "INTEGER"),
+            ("expense_id", "INTEGER"),
+            ("vendor_id", "INTEGER"),
+            ("breakdown_ticket_id", "INTEGER"),
+            ("description", "TEXT"),
+            ("notes", "TEXT"),
+            ("odometer", "DOUBLE PRECISION"),
+            ("cost", "DOUBLE PRECISION"),
+            ("parts_cost", "DOUBLE PRECISION DEFAULT 0.0"),
+            ("labour_cost", "DOUBLE PRECISION DEFAULT 0.0"),
+            ("other_cost", "DOUBLE PRECISION DEFAULT 0.0"),
+            ("service_type", "VARCHAR(100)"),
+            ("priority", "VARCHAR(20) DEFAULT 'MEDIUM'"),
+            ("invoice_number", "VARCHAR(120)"),
+            ("started_date", "TIMESTAMP WITH TIME ZONE"),
+            ("downtime_hours", "DOUBLE PRECISION"),
+            ("next_service_due_km", "DOUBLE PRECISION"),
+            ("next_service_due_date", "TIMESTAMP WITH TIME ZONE"),
+            ("created_by", "VARCHAR(100)"),
+            ("updated_by", "VARCHAR(100)"),
+            ("created_at", "TIMESTAMP WITH TIME ZONE DEFAULT NOW()"),
+            ("updated_at", "TIMESTAMP WITH TIME ZONE DEFAULT NOW()"),
         ],
     }
     
@@ -298,7 +348,169 @@ async def apply_schema_patches(session: AsyncSession):
                     reversal_of_id INTEGER,
                     posted_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
                 )
-            """)
+            """),
+            ("spare_parts", """
+                CREATE TABLE IF NOT EXISTS spare_parts (
+                    id SERIAL PRIMARY KEY,
+                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    sku VARCHAR(100) NOT NULL,
+                    name VARCHAR(255) NOT NULL,
+                    category VARCHAR(80) NOT NULL DEFAULT 'GENERAL',
+                    unit VARCHAR(30) NOT NULL DEFAULT 'PCS',
+                    current_stock DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    reorder_level DOUBLE PRECISION NOT NULL DEFAULT 5.0,
+                    min_stock DOUBLE PRECISION NOT NULL DEFAULT 2.0,
+                    unit_cost DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    supplier_name VARCHAR(255),
+                    vendor_id INTEGER REFERENCES vendors(id) ON DELETE SET NULL,
+                    warehouse_location VARCHAR(150),
+                    compatible_models JSONB DEFAULT '[]'::jsonb,
+                    notes TEXT,
+                    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+                )
+            """),
+            ("spare_part_movements", """
+                CREATE TABLE IF NOT EXISTS spare_part_movements (
+                    id SERIAL PRIMARY KEY,
+                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    spare_part_id INTEGER NOT NULL REFERENCES spare_parts(id) ON DELETE CASCADE,
+                    movement_type VARCHAR(40) NOT NULL,
+                    quantity_delta DOUBLE PRECISION NOT NULL,
+                    previous_stock DOUBLE PRECISION NOT NULL,
+                    new_stock DOUBLE PRECISION NOT NULL,
+                    unit_cost DOUBLE PRECISION,
+                    reference_type VARCHAR(50),
+                    reference_id INTEGER,
+                    vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+                    notes TEXT,
+                    performed_by VARCHAR(120),
+                    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+                )
+            """),
+            ("maintenance_parts", """
+                CREATE TABLE IF NOT EXISTS maintenance_parts (
+                    id SERIAL PRIMARY KEY,
+                    maintenance_record_id INTEGER NOT NULL REFERENCES maintenance_records(id) ON DELETE CASCADE,
+                    spare_part_id INTEGER REFERENCES spare_parts(id) ON DELETE SET NULL,
+                    stock_deducted BOOLEAN NOT NULL DEFAULT FALSE,
+                    name VARCHAR(255) NOT NULL,
+                    part_number VARCHAR(255),
+                    quantity INTEGER NOT NULL DEFAULT 1,
+                    unit_cost DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    total_cost DOUBLE PRECISION NOT NULL DEFAULT 0.0
+                )
+            """),
+            ("maintenance_labour", """
+                CREATE TABLE IF NOT EXISTS maintenance_labour (
+                    id SERIAL PRIMARY KEY,
+                    maintenance_record_id INTEGER NOT NULL REFERENCES maintenance_records(id) ON DELETE CASCADE,
+                    description VARCHAR(255) NOT NULL,
+                    hours DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+                    hourly_rate DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    total_cost DOUBLE PRECISION NOT NULL DEFAULT 0.0
+                )
+            """),
+            ("maintenance_documents", """
+                CREATE TABLE IF NOT EXISTS maintenance_documents (
+                    id SERIAL PRIMARY KEY,
+                    maintenance_record_id INTEGER NOT NULL REFERENCES maintenance_records(id) ON DELETE CASCADE,
+                    document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE
+                )
+            """),
+            ("maintenance_schedules", """
+                CREATE TABLE IF NOT EXISTS maintenance_schedules (
+                    id SERIAL PRIMARY KEY,
+                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+                    title VARCHAR(255) NOT NULL,
+                    service_type VARCHAR(100) NOT NULL DEFAULT 'PREVENTIVE_SERVICE',
+                    interval_km DOUBLE PRECISION,
+                    interval_days INTEGER,
+                    last_performed_odometer DOUBLE PRECISION,
+                    last_performed_date TIMESTAMP WITH TIME ZONE,
+                    next_due_odometer DOUBLE PRECISION,
+                    next_due_date TIMESTAMP WITH TIME ZONE,
+                    estimated_cost DOUBLE PRECISION,
+                    reminder_km_before DOUBLE PRECISION NOT NULL DEFAULT 500.0,
+                    reminder_days_before INTEGER NOT NULL DEFAULT 7,
+                    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+                )
+            """),
+            ("breakdown_tickets", """
+                CREATE TABLE IF NOT EXISTS breakdown_tickets (
+                    id SERIAL PRIMARY KEY,
+                    business_id VARCHAR(64) UNIQUE NOT NULL,
+                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+                    driver_id INTEGER REFERENCES drivers(id) ON DELETE SET NULL,
+                    trip_id INTEGER REFERENCES trips(id) ON DELETE SET NULL,
+                    title VARCHAR(255) NOT NULL,
+                    description TEXT NOT NULL,
+                    severity VARCHAR(30) NOT NULL DEFAULT 'HIGH',
+                    status VARCHAR(40) NOT NULL DEFAULT 'REPORTED',
+                    latitude DOUBLE PRECISION,
+                    longitude DOUBLE PRECISION,
+                    location_text VARCHAR(255),
+                    odometer DOUBLE PRECISION,
+                    photo_urls JSONB DEFAULT '[]'::jsonb,
+                    assigned_mechanic VARCHAR(255),
+                    assigned_vendor_id INTEGER REFERENCES vendors(id) ON DELETE SET NULL,
+                    maintenance_record_id INTEGER REFERENCES maintenance_records(id) ON DELETE SET NULL,
+                    resolution_notes TEXT,
+                    estimated_cost DOUBLE PRECISION,
+                    reported_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                    acknowledged_at TIMESTAMP WITH TIME ZONE,
+                    resolved_at TIMESTAMP WITH TIME ZONE,
+                    closed_at TIMESTAMP WITH TIME ZONE,
+                    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+                )
+            """),
+            ("maintenance_audit_logs", """
+                CREATE TABLE IF NOT EXISTS maintenance_audit_logs (
+                    id SERIAL PRIMARY KEY,
+                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    maintenance_record_id INTEGER,
+                    breakdown_ticket_id INTEGER,
+                    actor VARCHAR(120) NOT NULL,
+                    action VARCHAR(80) NOT NULL,
+                    previous_status VARCHAR(50),
+                    new_status VARCHAR(50),
+                    notes TEXT,
+                    timestamp TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+                )
+            """),
+            ("document_expiry_configs", """
+                CREATE TABLE IF NOT EXISTS document_expiry_configs (
+                    id SERIAL PRIMARY KEY,
+                    company_id INTEGER UNIQUE NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    reminder_days JSONB NOT NULL DEFAULT '[30, 15, 7, 1, 0]'::jsonb,
+                    auto_notify_driver BOOLEAN NOT NULL DEFAULT TRUE,
+                    auto_notify_owner BOOLEAN NOT NULL DEFAULT TRUE,
+                    updated_by VARCHAR(255),
+                    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+                )
+            """),
+            ("document_expiry_alerts", """
+                CREATE TABLE IF NOT EXISTS document_expiry_alerts (
+                    id SERIAL PRIMARY KEY,
+                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    document_id VARCHAR(120),
+                    target_type VARCHAR(50),
+                    target_id VARCHAR(100),
+                    category VARCHAR(100) NOT NULL,
+                    expiry_date VARCHAR(50) NOT NULL,
+                    threshold_days INTEGER NOT NULL,
+                    status VARCHAR(50) NOT NULL DEFAULT 'EXPIRING_SOON',
+                    notified_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                    acknowledged_by VARCHAR(255),
+                    acknowledged_at TIMESTAMP WITH TIME ZONE
+                )
+            """),
         ]
 
         for tbl_name, ddl in financial_tables:

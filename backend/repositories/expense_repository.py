@@ -21,6 +21,12 @@ class ExpenseRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    async def upsert_expense(self, expense: Expense) -> Expense:
+        self.db.add(expense)
+        await self.db.flush()
+        await self.db.refresh(expense)
+        return expense
+
     async def get_expense_with_details(self, expense_id: int, company_id: Optional[int] = None) -> Optional[Tuple[Expense, Optional[str], Optional[str]]]:
         """Fetch expense by ID with joined vehicle registration and driver name."""
         stmt = (

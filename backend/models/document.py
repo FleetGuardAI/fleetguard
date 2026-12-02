@@ -9,9 +9,9 @@ Serves as the foundation for the Document Intelligence Pipeline.
 import enum
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 
-from sqlalchemy import String, Enum, func
+from sqlalchemy import String, Enum, Integer, Boolean, Text, DateTime, ForeignKey, func
 from sqlalchemy.types import JSON
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -103,7 +103,64 @@ class Document(Base):
     expiry_date: Mapped[str | None] = mapped_column(
         String(50),
         nullable=True,
-        doc="Expiration date if applicable.",
+        doc="Expiration date if applicable (YYYY-MM-DD).",
+    )
+
+    document_number: Mapped[str | None] = mapped_column(
+        String(150),
+        nullable=True,
+        index=True,
+        doc="Document/Certificate/Policy/License number.",
+    )
+
+    issue_date: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+        doc="Document issue/effective date (YYYY-MM-DD).",
+    )
+
+    issuing_authority: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        doc="Issuing authority, RTO, insurer, or board.",
+    )
+
+    is_non_expiring: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        doc="Explicitly marked as non-expiring by authorized personnel.",
+    )
+
+    non_expiring_justification: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        doc="Mandatory written justification when expiry_date is omitted.",
+    )
+
+    non_expiring_authorized_by: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        doc="Role/User identifier authorizing non-expiring status.",
+    )
+
+    document_metadata: Mapped[dict | None] = mapped_column(
+        JSON,
+        nullable=True,
+        doc="Structured category-specific metadata and OCR extraction payload.",
+    )
+
+    version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        doc="Document revision number.",
+    )
+
+    previous_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=True,
+        doc="Previous Document UUID superseded by this upload.",
     )
 
     target_id: Mapped[str | None] = mapped_column(
@@ -156,5 +213,41 @@ class Document(Base):
         nullable=False,
     )
 
+    @property
+    def metadata_extracted(self) -> Optional[dict]:
+        """Compatibility alias for legacy readers accessing metadata_extracted."""
+        return self.document_metadata
+
     def __repr__(self) -> str:
         return f"<Document id={self.id} status={self.status.value}>"
+
+
+class DocumentExpiryConfig(Base):
+    """Per-company configuration for automated document expiry reminders."""
+    __tablename__ = "document_expiry_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    reminder_days: Mapped[list] = mapped_column(JSON, nullable=False, default=lambda: [30, 15, 7, 1, 0])
+    auto_notify_driver: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    auto_notify_owner: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class DocumentExpiryAlert(Base):
+    """Deduplication and audit trail for scheduled document expiry threshold notifications."""
+    __tablename__ = "document_expiry_alerts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    document_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
+    target_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    target_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    category: Mapped[str] = mapped_column(String(100), nullable=False)
+    expiry_date: Mapped[str] = mapped_column(String(50), nullable=False)
+    threshold_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(50), nullable=False, default="EXPIRING_SOON")
+    notified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    acknowledged_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -398,3 +398,206 @@ async def list_active_sos(
         )
         for a in alerts
     ]
+
+
+@router.post("/sos/{sos_id}/resolve", status_code=status.HTTP_200_OK)
+async def resolve_driver_sos(
+    sos_id: int,
+    driver: Driver = Depends(get_current_driver),
+    db: AsyncSession = Depends(get_db),
+):
+    """Allow driver to mark their active SOS alert as resolved."""
+    sos = await db.get(EmergencyAlert, sos_id)
+    if not sos or sos.driver_id != driver.id:
+        raise HTTPException(status_code=404, detail="SOS alert not found")
+    sos.status = EmergencyStatus.RESOLVED
+    sos.resolved_at = datetime.now(timezone.utc)
+    db.add(sos)
+    await db.commit()
+    return {"status": "RESOLVED", "sos_id": sos.id}
+
+
+@router.post("/sos/resolve-active", status_code=status.HTTP_200_OK)
+async def resolve_all_active_driver_sos(
+    driver: Driver = Depends(get_current_driver),
+    db: AsyncSession = Depends(get_db),
+):
+    """Mark any active SOS alerts for current driver as resolved."""
+    res = await db.execute(
+        select(EmergencyAlert).where(
+            EmergencyAlert.driver_id == driver.id,
+            EmergencyAlert.status == EmergencyStatus.ACTIVE,
+        )
+    )
+    alerts = list(res.scalars().all())
+    now = datetime.now(timezone.utc)
+    for a in alerts:
+        a.status = EmergencyStatus.RESOLVED
+        a.resolved_at = now
+        db.add(a)
+    await db.commit()
+    return {"status": "RESOLVED", "resolved_count": len(alerts)}
+
+
+from models.maintenance_domain import BreakdownTicket, MaintenanceAuditLog
+from models.vehicle_domain import Vehicle
+from models.notification import NotificationCategory
+from schemas.maintenance_domain import BreakdownTicketCreate, BreakdownTicketResponse
+from services.realtime_sync import emit_realtime_notification
+
+
+@router.get("/breakdowns", response_model=List[BreakdownTicketResponse])
+async def list_driver_breakdowns(
+    driver: Driver = Depends(get_current_driver),
+    db: AsyncSession = Depends(get_db),
+):
+    """List breakdown tickets reported by the authenticated driver."""
+    rows = list(
+        (
+            await db.execute(
+                select(BreakdownTicket)
+                .where(BreakdownTicket.driver_id == driver.id)
+                .order_by(BreakdownTicket.id.desc())
+                .limit(50)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    out: List[BreakdownTicketResponse] = []
+    for t in rows:
+        veh = await db.get(Vehicle, t.vehicle_id) if t.vehicle_id else None
+        out.append(
+            BreakdownTicketResponse(
+                id=t.id,
+                business_id=t.business_id,
+                company_id=t.company_id,
+                vehicle_id=t.vehicle_id,
+                vehicle_plate=veh.registration_number if veh else None,
+                driver_id=t.driver_id,
+                driver_name=driver.name,
+                trip_id=t.trip_id,
+                title=t.title,
+                description=t.description,
+                severity=t.severity,
+                status=t.status,
+                latitude=t.latitude,
+                longitude=t.longitude,
+                location_text=t.location_text,
+                odometer=t.odometer,
+                photo_urls=t.photo_urls or [],
+                assigned_mechanic=t.assigned_mechanic,
+                assigned_vendor_id=t.assigned_vendor_id,
+                maintenance_record_id=t.maintenance_record_id,
+                resolution_notes=t.resolution_notes,
+                estimated_cost=t.estimated_cost,
+                reported_at=t.reported_at,
+                acknowledged_at=t.acknowledged_at,
+                resolved_at=t.resolved_at,
+                closed_at=t.closed_at,
+            )
+        )
+    return out
+
+
+@router.post("/breakdowns", response_model=BreakdownTicketResponse, status_code=status.HTTP_201_CREATED)
+async def report_driver_breakdown(
+    payload: BreakdownTicketCreate,
+    driver: Driver = Depends(get_current_driver),
+    db: AsyncSession = Depends(get_db),
+):
+    """Driver reports a roadside breakdown; persists ticket & alerts fleet owner in real time."""
+    vehicle_id = payload.vehicle_id
+    if not vehicle_id:
+        assigned_veh = (
+            await db.execute(
+                select(Vehicle).where(
+                    Vehicle.company_id == driver.company_id,
+                    Vehicle.assigned_driver_id == driver.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if assigned_veh:
+            vehicle_id = assigned_veh.id
+    if not vehicle_id:
+        raise HTTPException(status_code=400, detail="vehicle_id is required to report a breakdown.")
+
+    veh = await db.get(Vehicle, vehicle_id)
+    if not veh or veh.company_id != driver.company_id:
+        raise HTTPException(status_code=404, detail="Vehicle not found")
+
+    ticket = BreakdownTicket(
+        business_id=f"BRK-{uuid.uuid4().hex[:8].upper()}",
+        company_id=driver.company_id,
+        vehicle_id=veh.id,
+        driver_id=driver.id,
+        trip_id=payload.trip_id,
+        title=payload.title.strip(),
+        description=payload.description.strip(),
+        severity=payload.severity.strip().upper(),
+        status="REPORTED",
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        location_text=payload.location_text,
+        odometer=payload.odometer,
+        photo_urls=payload.photo_urls or [],
+    )
+    db.add(ticket)
+    await db.flush()
+
+    db.add(
+        MaintenanceAuditLog(
+            company_id=driver.company_id,
+            breakdown_ticket_id=ticket.id,
+            actor=f"driver_{driver.id} ({driver.name})",
+            action="DRIVER_BREAKDOWN_REPORTED",
+            new_status="REPORTED",
+            notes=ticket.title,
+        )
+    )
+
+    await emit_realtime_notification(
+        db,
+        company_id=driver.company_id,
+        category=NotificationCategory.ALERT,
+        title=f"Driver Breakdown Alert: {veh.registration_number}",
+        description=f"{driver.name}: {ticket.title} ({ticket.severity})",
+        event_type="breakdown_reported",
+        payload={"breakdown_id": ticket.id, "vehicle_id": veh.id, "driver_id": driver.id},
+        target_driver_id=driver.id,
+        reference_type="breakdown",
+        reference_id=str(ticket.id),
+        action_url="/dashboard/maintenance",
+    )
+
+    await db.commit()
+    await db.refresh(ticket)
+    return BreakdownTicketResponse(
+        id=ticket.id,
+        business_id=ticket.business_id,
+        company_id=ticket.company_id,
+        vehicle_id=ticket.vehicle_id,
+        vehicle_plate=veh.registration_number,
+        driver_id=ticket.driver_id,
+        driver_name=driver.name,
+        trip_id=ticket.trip_id,
+        title=ticket.title,
+        description=ticket.description,
+        severity=ticket.severity,
+        status=ticket.status,
+        latitude=ticket.latitude,
+        longitude=ticket.longitude,
+        location_text=ticket.location_text,
+        odometer=ticket.odometer,
+        photo_urls=ticket.photo_urls or [],
+        assigned_mechanic=ticket.assigned_mechanic,
+        assigned_vendor_id=ticket.assigned_vendor_id,
+        maintenance_record_id=ticket.maintenance_record_id,
+        resolution_notes=ticket.resolution_notes,
+        estimated_cost=ticket.estimated_cost,
+        reported_at=ticket.reported_at,
+        acknowledged_at=ticket.acknowledged_at,
+        resolved_at=ticket.resolved_at,
+        closed_at=ticket.closed_at,
+    )
+

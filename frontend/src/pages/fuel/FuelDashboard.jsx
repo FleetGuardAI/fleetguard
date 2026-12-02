@@ -320,7 +320,11 @@ export default function FuelDashboard() {
 
   // ── CSV Export ───────────────────────────────────────────────────
   const handleExportCSV = () => {
-    const token = localStorage.getItem('auth_token') || localStorage.getItem('token');
+    const token =
+      localStorage.getItem('fleetguard_token') ||
+      sessionStorage.getItem('fleetguard_token') ||
+      localStorage.getItem('auth_token') ||
+      localStorage.getItem('token');
     const baseUrl = import.meta.env.VITE_API_URL || '';
     const url = `${baseUrl}/api/fuel/reports/export?period=${period}`;
     const a = document.createElement('a');

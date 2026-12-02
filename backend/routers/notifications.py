@@ -1,8 +1,8 @@
 import logging
-from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, or_
+from sqlalchemy import select, update, or_, func
 
 from database import get_db
 from models.user import User
@@ -20,9 +20,31 @@ class NotificationResponse(BaseModel):
     title: str
     description: str
     is_read: bool
+    reference_type: Optional[str] = None
+    reference_id: Optional[str] = None
+    action_url: Optional[str] = None
     created_at: datetime
     
     model_config = ConfigDict(from_attributes=True)
+
+@router.get("/api/v1/notifications/unread-count")
+async def get_unread_notification_count(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Return unread notification count for the current user."""
+    res = await db.execute(
+        select(func.count(Notification.id))
+        .where(
+            Notification.company_id == current_user.company_id,
+            Notification.is_read == False,
+            or_(
+                Notification.user_id == current_user.id,
+                Notification.user_id.is_(None),
+            ),
+        )
+    )
+    return {"unread_count": int(res.scalar() or 0)}
 
 @router.get("/api/v1/notifications", response_model=List[NotificationResponse])
 async def get_notifications(

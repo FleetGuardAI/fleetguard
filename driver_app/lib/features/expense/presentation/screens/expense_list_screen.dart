@@ -395,7 +395,7 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
               ),
 
               // CRITICAL REJECTION / REMARKS BANNER
-              if (rejectionReason != null && rejectionReason.toString().isNotEmpty && (status == 'REJECTED' || status == 'CORRECTION_REQUESTED')) ...[
+              if (rejectionReason != null && rejectionReason.toString().isNotEmpty && (status == 'REJECTED' || status == 'CORRECTION_REQUESTED' || status == 'UNDER_REVIEW')) ...[
                 const SizedBox(height: 12),
                 Container(
                   width: double.infinity,
@@ -437,6 +437,18 @@ class _ExpenseListScreenState extends ConsumerState<ExpenseListScreen> {
                                 color: status == 'REJECTED' ? const Color(0xFF991B1B) : const Color(0xFF581C87),
                               ),
                             ),
+                            if (status == 'UNDER_REVIEW' || status == 'CORRECTION_REQUESTED')
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8.0),
+                                child: OutlinedButton.icon(
+                                  onPressed: () async {
+                                    await context.push('/expense/create', extra: exp);
+                                    ref.refresh(driverExpensesProvider);
+                                  },
+                                  icon: const Icon(Icons.edit, size: 14),
+                                  label: const Text('Edit & Resubmit'),
+                                ),
+                              ),
                           ],
                         ),
                       ),

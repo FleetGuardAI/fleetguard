@@ -134,22 +134,47 @@ class UnifiedPipelineService:
 
         # Step 5: Extract Expiry Data and update models
         if extracted_fields:
-            await self._update_entity_expiry(entity_type, entity_id, document_type, extracted_fields)
+            await self._update_entity_expiry(entity_type, entity_id, document_type, extracted_fields, doc_id=doc_id)
 
         return url, extracted_fields
 
-    async def _update_entity_expiry(self, entity_type: EntityType, entity_id: str, document_type: str, fields: Dict[str, Any]):
-        """Update Expiry dates on domain models based on OCR extraction."""
-        expiry_str = fields.get("DateOfExpiration") or fields.get("ExpiryDate")
-        if not expiry_str:
-            return
+    async def _update_entity_expiry(
+        self,
+        entity_type: EntityType,
+        entity_id: str,
+        document_type: str,
+        fields: Dict[str, Any],
+        doc_id: Optional[Any] = None,
+    ):
+        """Update Expiry dates on Document and domain models based on OCR extraction."""
+        expiry_str = (
+            fields.get("DateOfExpiration")
+            or fields.get("ExpiryDate")
+            or fields.get("valid_until")
+            or fields.get("expiry_date")
+        )
+        parsed_expiry = None
+        if expiry_str:
+            try:
+                parsed_expiry = parser.parse(str(expiry_str)).date()
+            except Exception as e:
+                logger.warning(f"Could not parse expiry date '{expiry_str}': {e}")
 
-        try:
-            # Safely parse date
-            expiry_date = parser.parse(str(expiry_str)).date()
-        except Exception as e:
-            logger.warning(f"Could not parse expiry date '{expiry_str}': {e}")
+        if doc_id:
+            from models.document import Document
+            doc_obj = await self.db.get(Document, doc_id)
+            if doc_obj:
+                if parsed_expiry and not doc_obj.expiry_date:
+                    doc_obj.expiry_date = parsed_expiry.isoformat()
+                merged_meta = dict(doc_obj.document_metadata or {})
+                merged_meta["ocr_fields"] = fields
+                doc_obj.document_metadata = merged_meta
+                self.db.add(doc_obj)
+                await self.db.commit()
+
+        if not parsed_expiry:
             return
+        expiry_date = parsed_expiry
 
         if entity_type == EntityType.DRIVER:
             if document_type in ["driving_license", "license_front", "license"]:

@@ -350,7 +350,36 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.warning(f"⚠️ Could not start in-process outbox worker: {e}")
 
+    # Periodic Document Expiry & Preventive Maintenance Sweeper (skipped in TESTING mode)
+    import asyncio
+    sweeper_task = None
+    if os.environ.get("TESTING", "").lower() != "true":
+        async def _periodic_compliance_sweeper():
+            await asyncio.sleep(20)
+            while True:
+                try:
+                    from services.document_expiry_service import DocumentExpiryService
+                    from services.maintenance_due_service import MaintenanceDueService
+                    async with async_session_factory() as s_db:
+                        await DocumentExpiryService(s_db).sweep_expiry_alerts()
+                        await MaintenanceDueService(s_db).sweep_maintenance_status()
+                except asyncio.CancelledError:
+                    break
+                except Exception as sweep_err:
+                    logger.warning(f"Periodic compliance sweeper notice: {sweep_err}")
+                await asyncio.sleep(3600)
+
+        sweeper_task = asyncio.create_task(_periodic_compliance_sweeper())
+        logger.info("✅ Periodic Document Expiry & Preventive Maintenance sweeper started.")
+
     yield
+
+    if sweeper_task:
+        sweeper_task.cancel()
+        try:
+            await sweeper_task
+        except asyncio.CancelledError:
+            pass
 
     logger.info("🛑 FleetGuard TMS shutting down.")
     if settings.KAFKA_ENABLED:

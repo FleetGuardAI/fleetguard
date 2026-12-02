@@ -220,7 +220,7 @@ async def list_fuel_transactions_with_details(
     company_id = current_user.company_id
 
     query = (
-        select(FuelTransaction, Vehicle.registration_number, Driver.full_name)
+        select(FuelTransaction, Vehicle.registration_number, Driver.name)
         .outerjoin(Vehicle, FuelTransaction.vehicle_id == Vehicle.id)
         .outerjoin(Driver, FuelTransaction.driver_id == Driver.id)
         .where(FuelTransaction.company_id == company_id)
@@ -911,7 +911,7 @@ async def export_fuel_report_csv(
     start_time, end_time = parse_period_range(period)
 
     res = await db.execute(
-        select(FuelTransaction, Vehicle.registration_number, Driver.full_name)
+        select(FuelTransaction, Vehicle.registration_number, Driver.name)
         .outerjoin(Vehicle, FuelTransaction.vehicle_id == Vehicle.id)
         .outerjoin(Driver, FuelTransaction.driver_id == Driver.id)
         .where(

@@ -114,6 +114,14 @@ export async function uploadDocument(file, metadata = {}) {
   if (metadata.name) formData.append('name', metadata.name);
   if (metadata.category) formData.append('category', metadata.category);
   if (metadata.expiry_date) formData.append('expiry_date', metadata.expiry_date);
+  if (metadata.document_number) formData.append('document_number', metadata.document_number);
+  if (metadata.issue_date) formData.append('issue_date', metadata.issue_date);
+  if (metadata.issuing_authority) formData.append('issuing_authority', metadata.issuing_authority);
+  if (metadata.is_non_expiring) formData.append('is_non_expiring', 'true');
+  if (metadata.non_expiring_justification) formData.append('non_expiring_justification', metadata.non_expiring_justification);
+  if (metadata.document_metadata) {
+    formData.append('metadata', JSON.stringify(metadata.document_metadata));
+  }
   if (metadata.target_id) formData.append('target_id', String(metadata.target_id));
   if (metadata.target_type) formData.append('target_type', metadata.target_type.toUpperCase());
   
@@ -173,4 +181,24 @@ export async function getDocumentById(documentId) {
  */
 export async function deleteDocument(documentId) {
   return await api.delete(`/v1/documents/${documentId}`);
+}
+
+export async function updateDocumentMetadata(documentId, payload) {
+  return await api.documents.update(documentId, payload);
+}
+
+export async function getExpirySummary() {
+  return await api.documents.expirySummary();
+}
+
+export async function getExpiryConfig() {
+  return await api.documents.expiryConfig();
+}
+
+export async function updateExpiryConfig(payload) {
+  return await api.documents.updateExpiryConfig(payload);
+}
+
+export async function triggerExpirySweep() {
+  return await api.documents.sweepExpiry();
 }

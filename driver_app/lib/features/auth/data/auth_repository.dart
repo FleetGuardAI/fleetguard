@@ -178,12 +178,32 @@ class AuthRepository {
     }
   }
 
-  Future<Map<String, dynamic>> uploadDocument(File file, String documentType) async {
+  Future<Map<String, dynamic>> uploadDocument(
+    File file,
+    String documentType, {
+    String? expiryDate,
+    bool isNonExpiring = false,
+    String? nonExpiringJustification,
+    String? documentNumber,
+  }) async {
     try {
-      final formData = FormData.fromMap({
+      final formMap = <String, dynamic>{
         'document_type': documentType,
         'file': await MultipartFile.fromFile(file.path),
-      });
+      };
+      if (expiryDate != null && expiryDate.isNotEmpty) {
+        formMap['expiry_date'] = expiryDate;
+      }
+      if (isNonExpiring) {
+        formMap['is_non_expiring'] = 'true';
+      }
+      if (nonExpiringJustification != null && nonExpiringJustification.isNotEmpty) {
+        formMap['non_expiring_justification'] = nonExpiringJustification;
+      }
+      if (documentNumber != null && documentNumber.isNotEmpty) {
+        formMap['document_number'] = documentNumber;
+      }
+      final formData = FormData.fromMap(formMap);
 
       final response = await _dio.post(
         '/api/v1/driver-app/upload-document',

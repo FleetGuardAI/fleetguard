@@ -43,6 +43,8 @@ class OfflineExpense {
   final String category;
   final String description;
   final String base64ReceiptImage;
+  final String? payloadJson;
+  final String? idempotencyKey;
   final bool isSynced;
   final DateTime createdAt;
 
@@ -52,6 +54,8 @@ class OfflineExpense {
     required this.category,
     required this.description,
     required this.base64ReceiptImage,
+    this.payloadJson,
+    this.idempotencyKey,
     required this.isSynced,
     required this.createdAt,
   });
@@ -62,6 +66,8 @@ class OfflineExpense {
         'category': category,
         'description': description,
         'base64ReceiptImage': base64ReceiptImage,
+        'payloadJson': payloadJson ?? '',
+        'idempotencyKey': idempotencyKey ?? '',
         'isSynced': isSynced ? 1 : 0,
         'createdAt': createdAt.toIso8601String(),
       };
@@ -71,7 +77,9 @@ class OfflineExpense {
         amount: (map['amount'] as num).toDouble(),
         category: map['category'] as String,
         description: map['description'] as String,
-        base64ReceiptImage: map['base64ReceiptImage'] as String,
+        base64ReceiptImage: (map['base64ReceiptImage'] as String?) ?? '',
+        payloadJson: (map['payloadJson'] as String?)?.isNotEmpty == true ? map['payloadJson'] as String : null,
+        idempotencyKey: (map['idempotencyKey'] as String?)?.isNotEmpty == true ? map['idempotencyKey'] as String : null,
         isSynced: (map['isSynced'] as int) == 1,
         createdAt: DateTime.parse(map['createdAt'] as String),
       );

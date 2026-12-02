@@ -63,6 +63,7 @@ class ExpenseResponse(BaseModel):
     fuel_station: Optional[str] = None
     odometer: Optional[float] = None
     expense_metadata: Optional[Dict[str, Any]] = None
+    idempotency_key: Optional[str] = Field(None, max_length=128)
     
     created_at: datetime
     updated_at: datetime
@@ -126,6 +127,7 @@ class ExpenseCreateRequest(BaseModel):
     is_full_tank: Optional[bool] = None
     
     expense_metadata: Optional[Dict[str, Any]] = None
+    idempotency_key: Optional[str] = Field(None, max_length=128)
 
 
 class ExpenseUpdateRequest(BaseModel):
@@ -145,6 +147,7 @@ class ExpenseUpdateRequest(BaseModel):
     fuel_station: Optional[str] = None
     odometer: Optional[float] = None
     expense_metadata: Optional[Dict[str, Any]] = None
+    idempotency_key: Optional[str] = Field(None, max_length=128)
 
 
 class ExpenseCategoryBreakdown(BaseModel):

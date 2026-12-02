@@ -11,13 +11,27 @@ import '../../../trip/presentation/screens/trip_detail_screen.dart';
 final notificationsProvider = FutureProvider<List<dynamic>>((ref) async {
   final dio = ref.watch(apiClientProvider).dio;
   try {
-    final response = await dio.get('/api/v1/notifications/');
+    final response = await dio.get('/api/v1/notifications');
     return response.data as List<dynamic>;
   } on DioException catch (e) {
     if (e.response?.statusCode == 404) {
-      return []; // Return empty if not found
+      return [];
     }
-    throw e;
+    rethrow;
+  }
+});
+
+final unreadNotificationsCountProvider = FutureProvider<int>((ref) async {
+  final dio = ref.watch(apiClientProvider).dio;
+  try {
+    final response = await dio.get('/api/v1/notifications/unread-count');
+    final data = response.data;
+    if (data is Map && data['unread_count'] != null) {
+      return int.tryParse(data['unread_count'].toString()) ?? 0;
+    }
+    return 0;
+  } catch (_) {
+    return 0;
   }
 });
 
@@ -35,6 +49,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     try {
       await dio.put('/api/v1/notifications/$notificationId/read');
       ref.invalidate(notificationsProvider);
+      ref.invalidate(unreadNotificationsCountProvider);
     } catch (e) {
       if (mounted) {
         String msg = 'Failed to mark as read';
@@ -51,6 +66,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     try {
       await dio.put('/api/v1/notifications/read-all');
       ref.invalidate(notificationsProvider);
+      ref.invalidate(unreadNotificationsCountProvider);
     } catch (e) {
       if (mounted) {
         String msg = 'Failed to mark all as read';
@@ -128,7 +144,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                     children: [
                       const SizedBox(height: 4),
                       Text(
-                        notif['message'] ?? '',
+                        (notif['description'] ?? notif['message'] ?? '').toString(),
                         style: TextStyle(color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant),
                       ),
                       const SizedBox(height: 4),
@@ -142,6 +158,8 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                     if (!isRead) {
                       _markAsRead(notif['id']);
                     }
+                    final refType = (notif['reference_type'] ?? '').toString().toLowerCase();
+                    final titleLower = (notif['title'] ?? '').toString().toLowerCase();
                     final data = notif['data'];
                     int? tripId;
                     if (data is Map && data['trip_id'] != null) {
@@ -160,6 +178,12 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                       } catch (_) {
                         if (mounted) context.push('/trips');
                       }
+                    } else if ((refType == 'expense' || titleLower.contains('expense')) && mounted) {
+                      context.push('/finance');
+                    } else if ((refType == 'maintenance' || refType == 'breakdown' || titleLower.contains('maintenance') || titleLower.contains('breakdown')) && mounted) {
+                      context.push('/maintenance');
+                    } else if ((refType == 'document' || titleLower.contains('document') || titleLower.contains('expir')) && mounted) {
+                      context.push('/documents');
                     } else if ((notif['title']?.toString().contains('Deviation') ?? false) && mounted) {
                       context.push('/trips');
                     }

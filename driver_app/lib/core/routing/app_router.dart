@@ -186,7 +186,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/expense/create',
-        builder: (context, state) => const CreateExpenseScreen(),
+        builder: (context, state) {
+          final existing = state.extra as Map<String, dynamic>?;
+          return CreateExpenseScreen(existingExpense: existing);
+        },
       ),
       GoRoute(
         path: '/inspection',

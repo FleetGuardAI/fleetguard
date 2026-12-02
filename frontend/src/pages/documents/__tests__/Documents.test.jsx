@@ -86,9 +86,27 @@ vi.mock('@/api/documentApi', () => ({
     target_type: 'VEHICLE',
     target_id: '44',
     storage_path: 'https://example.com/new.pdf',
-    verification_status: 'PENDING'
+    verification_status: 'PENDING',
+    expiry_date: '2027-06-30',
   }),
-  deleteDocument: vi.fn().mockResolvedValue({ success: true })
+  deleteDocument: vi.fn().mockResolvedValue({ success: true }),
+  updateDocumentMetadata: vi.fn().mockResolvedValue({ id: 'doc-1', expiry_date: '2029-01-01' }),
+  getExpirySummary: vi.fn().mockResolvedValue({
+    total: 5,
+    valid: 3,
+    expiring_soon: 1,
+    expired: 0,
+    non_expiring: 0,
+    pending_verification: 1,
+  }),
+  getExpiryConfig: vi.fn().mockResolvedValue({
+    company_id: 1,
+    reminder_days: [30, 15, 7, 1, 0],
+    auto_notify_driver: true,
+    auto_notify_owner: true,
+  }),
+  updateExpiryConfig: vi.fn().mockResolvedValue({ reminder_days: [30, 15, 7] }),
+  triggerExpirySweep: vi.fn().mockResolvedValue({ alerts_sent: 1 }),
 }));
 
 vi.mock('@/api/vehicleApi', () => ({

@@ -1,10 +1,13 @@
+import 'dart:async';
+import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:fleetguard_owner/l10n/app_localizations.dart';
 import '../../../../core/theme/app_colors.dart';
-import 'dart:ui';
+import '../../../../core/services/owner_realtime_service.dart';
 
-class ScaffoldWithNavBar extends StatelessWidget {
+class ScaffoldWithNavBar extends ConsumerStatefulWidget {
   const ScaffoldWithNavBar({
     required this.child,
     super.key,
@@ -13,13 +16,68 @@ class ScaffoldWithNavBar extends StatelessWidget {
   final Widget child;
 
   @override
+  ConsumerState<ScaffoldWithNavBar> createState() => _ScaffoldWithNavBarState();
+}
+
+class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
+  StreamSubscription<Map<String, dynamic>>? _eventSub;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final svc = ref.read(ownerRealtimeServiceProvider);
+      svc.start();
+      _eventSub = svc.events.listen((msg) {
+        if (!mounted) return;
+        final title = msg['title']?.toString() ?? 'Fleet Update';
+        final body = (msg['message'] ?? msg['description'] ?? '').toString();
+        if (title.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(body.isNotEmpty ? '$title: $body' : title),
+              duration: const Duration(seconds: 3),
+            ),
+          );
+        }
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _eventSub?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final loc = AppLocalizations.of(context)!;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final currentIndex = _calculateSelectedIndex(context);
+    final isOffline = ref.watch(ownerConnectionLostProvider);
 
     return Scaffold(
-      body: child,
+      body: Column(
+        children: [
+          if (isOffline)
+            MaterialBanner(
+              backgroundColor: Colors.orange.shade100,
+              leading: const Icon(Icons.wifi_off, color: Colors.deepOrange),
+              content: const Text(
+                'Live fleet connection interrupted. Reconnecting...',
+                style: TextStyle(color: Colors.deepOrange, fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => ref.read(ownerRealtimeServiceProvider).start(),
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          Expanded(child: widget.child),
+        ],
+      ),
       extendBody: true, // Allow body to flow behind the bottom nav bar
       bottomNavigationBar: SafeArea(
         bottom: true,

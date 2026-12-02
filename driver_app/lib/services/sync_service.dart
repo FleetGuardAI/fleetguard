@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import 'package:workmanager/workmanager.dart';
@@ -42,7 +43,7 @@ class SyncService {
     final dbPath = await getDatabasesPath();
     final db = await openDatabase(
       join(dbPath, 'fleetguard_offline.db'),
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE offline_pods (
@@ -61,6 +62,8 @@ class SyncService {
             category TEXT NOT NULL,
             description TEXT NOT NULL,
             base64ReceiptImage TEXT NOT NULL,
+            payloadJson TEXT NOT NULL DEFAULT '',
+            idempotencyKey TEXT NOT NULL DEFAULT '',
             isSynced INTEGER NOT NULL DEFAULT 0,
             createdAt TEXT NOT NULL
           )
@@ -76,6 +79,16 @@ class SyncService {
             timestamp TEXT NOT NULL
           )
         ''');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          try {
+            await db.execute("ALTER TABLE offline_expenses ADD COLUMN payloadJson TEXT NOT NULL DEFAULT ''");
+          } catch (_) {}
+          try {
+            await db.execute("ALTER TABLE offline_expenses ADD COLUMN idempotencyKey TEXT NOT NULL DEFAULT ''");
+          } catch (_) {}
+        }
       },
     );
     return SyncService(db);
@@ -199,17 +212,24 @@ class SyncService {
     for (final expense in pendingExpenses) {
       if (expense.id == null) continue;
       try {
-        final payload = <String, dynamic>{
-          'category': expense.category.toUpperCase(),
-          'amount': expense.amount,
-          'description': expense.description,
-          'title': expense.description.isNotEmpty ? expense.description : 'Expense - ${expense.category}',
-        };
-
-        if (expense.base64ReceiptImage.isNotEmpty) {
-          payload['receipt_reference'] = expense.base64ReceiptImage.startsWith('http')
-              ? expense.base64ReceiptImage
-              : 'data:image/jpeg;base64,${expense.base64ReceiptImage}';
+        Map<String, dynamic> payload;
+        if (expense.payloadJson != null && expense.payloadJson!.isNotEmpty) {
+          payload = Map<String, dynamic>.from(jsonDecode(expense.payloadJson!) as Map);
+        } else {
+          payload = <String, dynamic>{
+            'category': expense.category.toUpperCase(),
+            'amount': expense.amount,
+            'description': expense.description,
+            'title': expense.description.isNotEmpty ? expense.description : 'Expense - ${expense.category}',
+          };
+          if (expense.base64ReceiptImage.isNotEmpty) {
+            payload['receipt_reference'] = expense.base64ReceiptImage.startsWith('http')
+                ? expense.base64ReceiptImage
+                : 'data:image/jpeg;base64,${expense.base64ReceiptImage}';
+          }
+        }
+        if (expense.idempotencyKey != null && expense.idempotencyKey!.isNotEmpty) {
+          payload['idempotency_key'] = expense.idempotencyKey;
         }
 
         final response = await dio.post('/api/v1/driver-app/expenses', data: payload);

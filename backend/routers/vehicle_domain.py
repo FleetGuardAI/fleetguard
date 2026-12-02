@@ -313,8 +313,9 @@ async def upload_vehicle_document(
         logger.error(f"Failed to process vehicle document upload: {e}")
         raise HTTPException(500, "Failed to upload and process document")
 
-    # Update vehicle record
-    setattr(vehicle, f"{document_type}_url", url)
+    # Update vehicle record (fitness_certificate maps to Vehicle.fitness_url)
+    url_attr = "fitness_url" if document_type == "fitness_certificate" else f"{document_type}_url"
+    setattr(vehicle, url_attr, url)
 
     await db.commit()
     await db.refresh(vehicle)
