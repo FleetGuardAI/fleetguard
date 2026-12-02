@@ -9,6 +9,7 @@ import math
 import polyline
 from datetime import datetime, timezone, timedelta
 from unittest.mock import AsyncMock, patch
+from pydantic import ValidationError
 
 from sqlalchemy import select, desc
 from models.company import Company
@@ -488,32 +489,44 @@ async def test_scenario_10_completed_trip_no_new_deviation_alerts(db_session):
 
 @pytest.mark.asyncio
 async def test_gps_coordinate_validation_and_future_timestamp_handling(db_session):
-    """Validates coordinate bounds (-90 to 90, -180 to 180) and future timestamp clamping."""
+    """Rejects invalid coordinates and skips samples recorded too far in the future."""
     ctx = await setup_test_trip(db_session, trip_code="TRP-GPS-VAL")
 
     now = datetime.now(timezone.utc)
     future_ts = (now + timedelta(days=5)).isoformat()
     valid_ts = now.isoformat()
 
+    with pytest.raises(ValidationError):
+        LocationPoint(
+            latitude=120.0,
+            longitude=77.05,
+            accuracy=10.0,
+            timestamp=valid_ts,
+        )
+    with pytest.raises(ValidationError):
+        LocationPoint(
+            latitude=28.60,
+            longitude=-200.0,
+            accuracy=10.0,
+            timestamp=valid_ts,
+        )
+
     payload = LocationBatchRequest(
         locations=[
             LocationPoint(latitude=28.60, longitude=77.05, accuracy=10.0, timestamp=valid_ts),
-            LocationPoint(latitude=120.0, longitude=77.05, accuracy=10.0, timestamp=valid_ts),  # INVALID LAT
-            LocationPoint(latitude=28.60, longitude=-200.0, accuracy=10.0, timestamp=valid_ts), # INVALID LNG
-            LocationPoint(latitude=28.60, longitude=77.06, accuracy=10.0, timestamp=future_ts),  # FUTURE TS
+            LocationPoint(latitude=28.60, longitude=77.06, accuracy=10.0, timestamp=future_ts),
         ]
     )
 
     res = await batch_upload_locations(payload=payload, driver=ctx["driver"], db=db_session)
 
-    # 3 valid coordinates (1 valid + 1 future clamped = 2 valid saved)
-    assert res["message"] == "2 locations recorded"
+    assert res["message"] == "1 locations recorded"
 
     # Query persisted points
     points = (await db_session.execute(
         select(DriverLocation).where(DriverLocation.driver_id == ctx["driver"].id)
     )).scalars().all()
-    assert len(points) == 2
+    assert len(points) == 1
 
 
 @pytest.mark.asyncio

@@ -6,12 +6,12 @@ import 'package:dio/dio.dart';
 import '../config/app_config.dart';
 import '../network/api_client.dart';
 import '../utils/logger.dart';
+import '../utils/location_payload.dart';
 import 'local_database.dart';
 
 /// Manages offline-to-online data synchronization.
 /// Watches connectivity and automatically syncs pending items when online.
 class SyncManager {
-
   SyncManager(this._apiClient) {
     _connectivity.onConnectivityChanged.listen((dynamic results) {
       final isOnline = results is List
@@ -35,7 +35,9 @@ class SyncManager {
       const Duration(seconds: AppConfig.locationSyncIntervalSeconds),
       (_) => syncAll(),
     );
-    AppLogger.info('Periodic sync started (every ${AppConfig.locationSyncIntervalSeconds}s)');
+    AppLogger.info(
+      'Periodic sync started (every ${AppConfig.locationSyncIntervalSeconds}s)',
+    );
   }
 
   /// Stop periodic sync
@@ -71,16 +73,24 @@ class SyncManager {
       final response = await _apiClient.post(
         '/api/v1/driver-app/location/batch',
         data: {
-          'locations': locations.map((l) => {
+          'locations': locations
+              .map(
+                (l) => {
             'latitude': l['latitude'],
             'longitude': l['longitude'],
             'speed': l['speed'],
             'heading': l['heading'],
             'accuracy': l['accuracy'],
+                  'altitude': l['altitude'],
             'timestamp': l['timestamp'],
-            'battery_percent': l['battery_percent'],
+                  'device_id': l['device_id'],
+                  'event_id': l['event_id'],
+                  'sequence_number': l['sequence_number'],
+                  'battery_percent': validBatteryPercent(l['battery_percent']),
             'activity_state': l['activity_state'],
-          }).toList(),
+                },
+              )
+              .toList(),
         },
       );
 
@@ -105,7 +115,8 @@ class SyncManager {
 
     for (final item in items) {
       try {
-        final payload = jsonDecode(item['payload'] as String) as Map<String, dynamic>;
+        final payload =
+            jsonDecode(item['payload'] as String) as Map<String, dynamic>;
         final action = item['action'] as String;
         final endpoint = item['endpoint'] as String;
 

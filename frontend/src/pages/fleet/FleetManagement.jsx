@@ -36,7 +36,7 @@ export default function FleetManagement() {
       const [vehiclesData, driversData, trackingData] = await Promise.all([
         getVehicles(),
         getDrivers(),
-        getLiveTracking().catch(() => []),
+        getLiveTracking(),
       ]);
       setVehicles(vehiclesData);
       setDrivers(driversData);

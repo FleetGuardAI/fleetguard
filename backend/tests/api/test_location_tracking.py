@@ -65,12 +65,21 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
         status=VehicleStatus.ACTIVE
     )
     db_session.add(vehicle)
+    trip_vehicle = Vehicle(
+        id=602,
+        registration_number="HR26DX5678",
+        make="Ashok Leyland",
+        model="Ecomet",
+        company_id=10,
+        status=VehicleStatus.ACTIVE,
+    )
+    db_session.add(trip_vehicle)
 
     trip = Trip(
         id=701,
         trip_id="TRP-TEST-001",
         driver_id=501,
-        vehicle_id=601,
+        vehicle_id=602,
         company_id=10,
         status=TripStatus.IN_PROGRESS,
         origin_location="Delhi Gateway",
@@ -109,9 +118,43 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
     d_match = next((d for d in drivers_data if d["id"] == 501), None)
     assert d_match is not None
     assert d_match["name"] == "Ramesh Sharma"
-    assert d_match["vehicle_registration"] == "HR26DX1234"
+    assert d_match["vehicle_registration"] == "HR26DX5678"
     assert d_match["total_trips"] == 1
     assert d_match["gps_point_count"] == 5
+
+    res_live = client.get("/api/v1/tracking/driver/501/live")
+    assert res_live.status_code == 200
+    assert res_live.json()["vehicle_id"] == 602
+    assert res_live.json()["vehicle_registration"] == "HR26DX5678"
+    assert res_live.json()["trip_id"] == "TRP-TEST-001"
+
+    ambiguous_trip = Trip(
+        id=702,
+        trip_id="TRP-TEST-AMBIGUOUS",
+        driver_id=501,
+        vehicle_id=601,
+        company_id=10,
+        status=TripStatus.IN_PROGRESS,
+        actual_start_time=datetime(2026, 9, 22, 18, 1, 0, tzinfo=timezone.utc),
+    )
+    db_session.add(ambiguous_trip)
+    await db_session.commit()
+
+    res_ambiguous_live = client.get("/api/v1/tracking/driver/501/live")
+    assert res_ambiguous_live.status_code == 200
+    assert res_ambiguous_live.json()["vehicle_id"] is None
+    assert res_ambiguous_live.json()["trip_id"] is None
+
+    res_ambiguous_drivers = client.get("/api/v1/tracking/drivers")
+    assert res_ambiguous_drivers.status_code == 200
+    ambiguous_driver = next(
+        d for d in res_ambiguous_drivers.json() if d["id"] == 501
+    )
+    assert ambiguous_driver["vehicle_id"] is None
+    assert ambiguous_driver["vehicle_registration"] is None
+
+    await db_session.delete(ambiguous_trip)
+    await db_session.commit()
 
     # --- Test 2: List driver trips ---
     res_trips = client.get(f"/api/v1/tracking/driver/501/trips")
@@ -119,6 +162,7 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
     trips_data = res_trips.json()
     assert len(trips_data) == 1
     assert trips_data[0]["trip_id"] == "TRP-TEST-001"
+    assert trips_data[0]["vehicle_registration"] == "HR26DX5678"
     assert trips_data[0]["gps_point_count"] == 5
     assert trips_data[0]["has_gps_data"] is True
 
@@ -215,4 +259,3 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
     app.dependency_overrides.pop(get_current_user, None)
     res_unauth = client.get("/v1/tracking/drivers")
     assert res_unauth.status_code == 401
-

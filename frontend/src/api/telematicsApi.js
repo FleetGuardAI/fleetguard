@@ -24,32 +24,25 @@ function toFetchOptions(optionsOrSignal) {
  * @returns {Promise<Array>}
  */
 export async function getLiveTracking(optionsOrSignal = null) {
-  try {
-    const liveLocations = await api.telematics.getLiveFleet(toFetchOptions(optionsOrSignal));
-    return (liveLocations || []).map(loc => ({
-      id: loc.driver_id,
-      driver_name: loc.driver_name,
-      vehicle_id: loc.vehicle_id,
-      vehicle_registration: loc.vehicle_registration,
-      trip_id: loc.trip_id,
-      lat: loc.latitude,
-      lng: loc.longitude,
-      speed: loc.speed !== undefined && loc.speed !== null ? loc.speed : null,
-      speed_kmh: loc.speed_kmh !== undefined && loc.speed_kmh !== null
-        ? loc.speed_kmh
-        : (loc.speed !== undefined && loc.speed !== null ? Math.round(loc.speed * 3.6 * 10) / 10 : null),
-      heading: loc.heading ?? null,
-      battery: loc.battery_percent ?? null,
-      status: loc.duty_status === 'ON_DUTY' ? 'active' : (loc.duty_status ? 'idle' : 'unknown'),
-      duty_status: loc.duty_status,
-      lastUpdate: loc.last_updated,
-    }));
-  } catch (err) {
-    if (err.name !== 'AbortError') {
-      console.error("Failed to fetch live telematics data", err);
-    }
-    return [];
-  }
+  const liveLocations = await api.telematics.getLiveFleet(toFetchOptions(optionsOrSignal));
+  return (liveLocations || []).map(loc => ({
+    id: loc.driver_id,
+    driver_name: loc.driver_name,
+    vehicle_id: loc.vehicle_id,
+    vehicle_registration: loc.vehicle_registration,
+    trip_id: loc.trip_id,
+    lat: loc.latitude,
+    lng: loc.longitude,
+    speed: loc.speed !== undefined && loc.speed !== null ? loc.speed : null,
+    speed_kmh: loc.speed_kmh !== undefined && loc.speed_kmh !== null
+      ? loc.speed_kmh
+      : (loc.speed !== undefined && loc.speed !== null ? Math.round(loc.speed * 3.6 * 10) / 10 : null),
+    heading: loc.heading ?? null,
+    battery: loc.battery_percent ?? null,
+    status: loc.duty_status === 'ON_DUTY' ? 'active' : (loc.duty_status ? 'idle' : 'unknown'),
+    duty_status: loc.duty_status,
+    lastUpdate: loc.last_updated,
+  }));
 }
 
 /**

@@ -22,7 +22,7 @@ class LocalDatabase {
 
     return await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: _createTables,
       onUpgrade: _onUpgrade,
     );
@@ -38,7 +38,11 @@ class LocalDatabase {
         speed REAL,
         heading REAL,
         accuracy REAL,
+        altitude REAL,
         timestamp TEXT NOT NULL,
+        device_id TEXT,
+        event_id TEXT,
+        sequence_number INTEGER,
         battery_percent INTEGER,
         activity_state TEXT,
         synced INTEGER DEFAULT 0,
@@ -118,8 +122,19 @@ class LocalDatabase {
     AppLogger.info('Local database tables created');
   }
 
-  static Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    // Handle future schema migrations here
+  static Future<void> _onUpgrade(
+    Database db,
+    int oldVersion,
+    int newVersion,
+  ) async {
+    if (oldVersion < 2) {
+      await db.execute('ALTER TABLE location_queue ADD COLUMN altitude REAL');
+      await db.execute('ALTER TABLE location_queue ADD COLUMN device_id TEXT');
+      await db.execute('ALTER TABLE location_queue ADD COLUMN event_id TEXT');
+      await db.execute(
+        'ALTER TABLE location_queue ADD COLUMN sequence_number INTEGER',
+      );
+    }
     AppLogger.info('Database upgrade from v$oldVersion to v$newVersion');
   }
 
@@ -127,10 +142,19 @@ class LocalDatabase {
 
   static Future<int> insertLocation(Map<String, dynamic> location) async {
     final db = await database;
-    return await db.insert('location_queue', location);
+    final id = await db.insert('location_queue', location);
+    await db.update(
+      'location_queue',
+      {'sequence_number': id},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    return id;
   }
 
-  static Future<List<Map<String, dynamic>>> getUnSyncedLocations({int limit = 50}) async {
+  static Future<List<Map<String, dynamic>>> getUnSyncedLocations({
+    int limit = 50,
+  }) async {
     final db = await database;
     return await db.query(
       'location_queue',
@@ -144,7 +168,12 @@ class LocalDatabase {
     final db = await database;
     final batch = db.batch();
     for (final id in ids) {
-      batch.update('location_queue', {'synced': 1}, where: 'id = ?', whereArgs: [id]);
+      batch.update(
+        'location_queue',
+        {'synced': 1},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
     }
     await batch.commit(noResult: true);
   }
@@ -173,7 +202,9 @@ class LocalDatabase {
     });
   }
 
-  static Future<List<Map<String, dynamic>>> getPendingSyncItems({int limit = 20}) async {
+  static Future<List<Map<String, dynamic>>> getPendingSyncItems({
+    int limit = 20,
+  }) async {
     final db = await database;
     return await db.query(
       'sync_queue',
@@ -196,14 +227,17 @@ class LocalDatabase {
 
   static Future<void> markSyncItemFailed(int id, String error) async {
     final db = await database;
-    await db.rawUpdate('''
+    await db.rawUpdate(
+      '''
       UPDATE sync_queue 
       SET retry_count = retry_count + 1,
           error_message = ?,
           last_attempt_at = datetime('now'),
           status = CASE WHEN retry_count + 1 >= max_retries THEN 'FAILED' ELSE 'PENDING' END
       WHERE id = ?
-    ''', [error, id]);
+    ''',
+      [error, id],
+    );
   }
 
   // --- Cache Operations ---
@@ -224,16 +258,17 @@ class LocalDatabase {
   static Future<List<Map<String, dynamic>>> getCachedTrips() async {
     final db = await database;
     final rows = await db.query('cached_trips');
-    return rows.map((r) => jsonDecode(r['data'] as String) as Map<String, dynamic>).toList();
+    return rows
+        .map((r) => jsonDecode(r['data'] as String) as Map<String, dynamic>)
+        .toList();
   }
 
   static Future<void> cacheDriverProfile(Map<String, dynamic> profile) async {
     final db = await database;
-    await db.insert(
-      'driver_profile_cache',
-      {'id': 1, 'data': jsonEncode(profile)},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('driver_profile_cache', {
+      'id': 1,
+      'data': jsonEncode(profile),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   static Future<Map<String, dynamic>?> getCachedDriverProfile() async {
@@ -260,7 +295,9 @@ class LocalDatabase {
     });
   }
 
-  static Future<List<Map<String, dynamic>>> getNotifications({int limit = 50}) async {
+  static Future<List<Map<String, dynamic>>> getNotifications({
+    int limit = 50,
+  }) async {
     final db = await database;
     return await db.query(
       'notifications',
@@ -271,13 +308,20 @@ class LocalDatabase {
 
   static Future<int> getUnreadNotificationCount() async {
     final db = await database;
-    final result = await db.rawQuery('SELECT COUNT(*) as count FROM notifications WHERE read = 0');
+    final result = await db.rawQuery(
+      'SELECT COUNT(*) as count FROM notifications WHERE read = 0',
+    );
     return result.first['count'] as int;
   }
 
   static Future<void> markNotificationRead(int id) async {
     final db = await database;
-    await db.update('notifications', {'read': 1}, where: 'id = ?', whereArgs: [id]);
+    await db.update(
+      'notifications',
+      {'read': 1},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 
   // --- Reset ---

@@ -64,3 +64,16 @@ To add a new GPS provider (e.g. `CalAmp`):
 ## Anti-Patterns
 - **Injecting `vehicle_id`**: Do NOT attempt to query the database inside the provider or executor to resolve the FleetGuard `vehicle_id`. The GPS layer operates strictly on device IDs. Downstream systems resolve the vehicle.
 - **Overlapping Events**: Emitting `VehicleLocationUpdated` in addition to `PositionRecorded` breaks single-responsibility event boundaries. Keep events strictly factual.
+
+## Driver App Location Pipeline
+
+The Driver App uses a separate authenticated upload path from hardware-provider webhooks:
+
+1. The background location service persists each GPS fix in the local SQLite queue before attempting upload. Offline fixes remain queued.
+2. Uploads include a per-sample event ID, a per-install device ID, and a local sequence number. Retries are deduplicated by the backend; unavailable or out-of-range battery readings are sent as `null`.
+3. The backend derives the driver and company from the authenticated session. It associates a sample with a trip only when its recorded timestamp falls within one unambiguous trip interval, and it does not replace a newer live position with an older queued point.
+4. `timestamp` is the device-recorded time; `received_at` is the server receipt time. Use the former for trip history and the latter for ingestion diagnostics.
+
+Android map tiles require a Google Maps key supplied through the untracked `android/local.properties` file (`MAPS_API_KEY=...`) or the build environment (`MAPS_API_KEY`). Do not commit the key. A build without it still supports location capture and upload, but the navigation screen reports that the map is not configured rather than presenting an empty map as working navigation.
+
+The Owner Dashboard consumes company-scoped location WebSocket events and polls the live tracking endpoint every 30 seconds as a recovery path. It rejects invalid coordinates before map rendering and keeps the last known map state visible with an error notice if a refresh fails.

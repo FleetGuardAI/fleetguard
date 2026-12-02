@@ -74,11 +74,17 @@ class DriverLocation(Base):
         nullable=False, index=True,
     )
 
+    vehicle_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("vehicles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    device_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     latitude: Mapped[float] = mapped_column(Float, nullable=False)
     longitude: Mapped[float] = mapped_column(Float, nullable=False)
     speed: Mapped[Optional[float]] = mapped_column(Float, nullable=True, comment="Speed in m/s")
     heading: Mapped[Optional[float]] = mapped_column(Float, nullable=True, comment="Heading in degrees")
     accuracy: Mapped[Optional[float]] = mapped_column(Float, nullable=True, comment="GPS accuracy in meters")
+    altitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True, comment="Altitude in meters")
+    sequence_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True,
@@ -100,6 +106,11 @@ class DriverLocation(Base):
     trip_id: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True, index=True,
         comment="Associated trip ID if known"
+    )
+
+    event_fingerprint: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True, unique=True, index=True,
+        comment="Stable fingerprint used to deduplicate retried location samples"
     )
 
     created_at: Mapped[datetime] = mapped_column(

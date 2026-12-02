@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -17,6 +17,7 @@ import { getDashboardData, getFleetHealth, getUpcomingAlerts } from '@/api/dashb
 import { getLiveTracking } from '@/api/telematicsApi';
 import { FleetMap } from './dashboard-ai/FleetMap';
 import { OperationsEngine } from '@/components/dashboard/OperationsEngine';
+import { useFleetWebSocket } from '@/hooks/useFleetWebSocket';
 // ── KPI Icon Map ──
 const kpiIcons = {
   Truck: Truck,
@@ -53,6 +54,7 @@ export default function DashboardOverview() {
   const [health, setHealth] = useState({});
   const [alerts, setAlerts] = useState([]);
   const [searchValue, setSearchValue] = useState('');
+  const [trackingError, setTrackingError] = useState(null);
 
   // Real data state
   const [dashboardData, setDashboardData] = useState({
@@ -75,17 +77,116 @@ export default function DashboardOverview() {
   };
 
   const [fetchError, setFetchError] = useState(null);
+  const trackingRequestRef = useRef(null);
+
+  const refreshLiveTracking = useCallback(async () => {
+    if (trackingRequestRef.current) return null;
+
+    const controller = new AbortController();
+    trackingRequestRef.current = controller;
+    try {
+      const tracking = await getLiveTracking(controller.signal);
+      if (controller.signal.aborted) return null;
+      const currentTracking = Array.isArray(tracking) ? tracking : [];
+      setLiveTrucks((current) => {
+        const currentById = new Map(
+          current.map((truck) => [String(truck.id), truck]),
+        );
+        return currentTracking.map((truck) => {
+          const currentTruck = currentById.get(String(truck.id));
+          const responseTime = Date.parse(truck.lastUpdate || '');
+          const currentTime = Date.parse(currentTruck?.lastUpdate || '');
+          return Number.isFinite(currentTime) &&
+            (!Number.isFinite(responseTime) || currentTime > responseTime)
+            ? currentTruck
+            : truck;
+        });
+      });
+      setTrackingError(null);
+      return true;
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return null;
+      setTrackingError(err?.message || 'Live GPS locations are unavailable.');
+      return false;
+    } finally {
+      if (trackingRequestRef.current === controller) {
+        trackingRequestRef.current = null;
+      }
+    }
+  }, []);
+
+  const handleLocationUpdate = useCallback((message) => {
+    if (
+      message?.type !== 'location_update' ||
+      message.driver_id == null ||
+      message.latitude == null ||
+      message.longitude == null ||
+      !Number.isFinite(Number(message.driver_id)) ||
+      !Number.isFinite(Number(message.latitude)) ||
+      !Number.isFinite(Number(message.longitude)) ||
+      Number(message.latitude) < -90 ||
+      Number(message.latitude) > 90 ||
+      Number(message.longitude) < -180 ||
+      Number(message.longitude) > 180
+    ) {
+      return;
+    }
+
+    const timestamp = message.last_updated || message.received_at;
+    const updateTime = Date.parse(timestamp);
+    if (!Number.isFinite(updateTime)) return;
+
+    setLiveTrucks((current) =>
+      current.map((truck) => {
+        if (String(truck.id) !== String(message.driver_id)) return truck;
+        const currentTime = Date.parse(truck.lastUpdate || '');
+        if (Number.isFinite(currentTime) && currentTime > updateTime) return truck;
+        const speed =
+          message.speed != null && Number.isFinite(Number(message.speed))
+            ? Number(message.speed)
+            : null;
+        const dutyStatus = message.duty_status ?? truck.duty_status;
+        return {
+          ...truck,
+          lat: Number(message.latitude),
+          lng: Number(message.longitude),
+          speed,
+          speed_kmh: speed === null ? null : Math.round(speed * 36) / 10,
+          heading: message.heading ?? truck.heading,
+          battery: message.battery_percent ?? truck.battery,
+          trip_id: message.trip_id ?? truck.trip_id,
+          duty_status: dutyStatus,
+          status: dutyStatus === 'ON_DUTY' ? 'active' : dutyStatus ? 'idle' : truck.status,
+          lastUpdate: timestamp,
+        };
+      }),
+    );
+    setTrackingError(null);
+  }, []);
+
+  useFleetWebSocket(handleLocationUpdate, { enabled: true });
+
+  useEffect(() => {
+    void refreshLiveTracking();
+    const interval = window.setInterval(() => {
+      void refreshLiveTracking();
+    }, 30_000);
+    return () => {
+      window.clearInterval(interval);
+      trackingRequestRef.current?.abort();
+      trackingRequestRef.current = null;
+    };
+  }, [refreshLiveTracking]);
 
   const loadData = async (isSilent = false) => {
     if (isSilent) setRefreshing(true);
     else setLoading(true);
     setFetchError(null);
     try {
-      const [healthData, alertsData, dbData, tracking] = await Promise.all([
+      const [healthData, alertsData, dbData] = await Promise.all([
         getFleetHealth().catch(() => ({})),
         getUpcomingAlerts().catch(() => []),
         getDashboardData(), // Throws error now if real API fails
-        getLiveTracking().catch(() => [])
       ]);
       setHealth(healthData || {});
       setAlerts(alertsData || []);
@@ -94,7 +195,6 @@ export default function DashboardOverview() {
         recentActivity: dbData.recentActivity || [],
         fuelChart: dbData.fuelChart || []
       });
-      setLiveTrucks(tracking || []);
     } catch (e) {
       console.error('[Dashboard] Failed to load real data:', e);
       setFetchError(e.message || 'Unable to load dashboard data. Check network connection.');
@@ -111,11 +211,9 @@ export default function DashboardOverview() {
   const refreshMap = async () => {
     setMapRefreshing(true);
     try {
-      const tracking = await getLiveTracking();
-      setLiveTrucks(tracking || []);
-      success('Driver locations updated');
-    } catch (e) {
-      error("Failed to refresh map locations");
+      const wasSuccessful = await refreshLiveTracking();
+      if (wasSuccessful === true) success('Driver locations updated');
+      if (wasSuccessful === false) error('Failed to refresh map locations');
     } finally {
       setMapRefreshing(false);
     }
@@ -253,6 +351,24 @@ export default function DashboardOverview() {
             </div>
           </div>
           <div className="lg:col-span-7 h-[540px] relative">
+             {trackingError && (
+               <div
+                 role="alert"
+                 className="absolute top-3 right-3 z-[1000] max-w-sm rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 shadow-md"
+               >
+                 <div className="flex items-center gap-2">
+                   <span>Live GPS unavailable: {trackingError}</span>
+                   <button
+                     type="button"
+                     onClick={refreshMap}
+                     disabled={mapRefreshing}
+                     className="shrink-0 font-semibold underline disabled:opacity-50"
+                   >
+                     Retry
+                   </button>
+                 </div>
+               </div>
+             )}
              <FleetMap trucks={liveTrucks} onRefresh={refreshMap} isRefreshing={mapRefreshing} />
           </div>
         </div>

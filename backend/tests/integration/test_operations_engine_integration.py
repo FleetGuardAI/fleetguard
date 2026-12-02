@@ -122,6 +122,19 @@ async def test_scenario_a_gps_tracking_and_freshness(db_session):
     # 1. Submit initial GPS location at T = now - 10 minutes
     now = datetime.now(timezone.utc)
     t_initial = now - timedelta(minutes=10)
+    trip = Trip(
+        trip_id=f"TRP-GPS-{uuid.uuid4().hex[:8]}",
+        driver_id=driver.id,
+        vehicle_id=vehicle.id,
+        company_id=company_id,
+        status=TripStatus.COMPLETED,
+        origin_location="Jodhpur",
+        destination_location="Dehradun",
+        actual_start_time=now - timedelta(hours=1),
+        actual_end_time=now - timedelta(minutes=1),
+    )
+    db_session.add(trip)
+    await db_session.commit()
 
     from routers.location_tracking import batch_upload_locations, LocationBatchRequest, LocationPoint
     payload = LocationBatchRequest(
@@ -140,6 +153,8 @@ async def test_scenario_a_gps_tracking_and_freshness(db_session):
 
     resp = await batch_upload_locations(payload=payload, driver=driver, db=db_session)
     assert "1 locations recorded" in resp["message"]
+    assert resp["locations_added"] == 1
+    assert resp["duplicates"] == 0
 
     # Verify DriverLocation stored
     loc_res = await db_session.execute(
@@ -149,6 +164,13 @@ async def test_scenario_a_gps_tracking_and_freshness(db_session):
     assert len(locs) == 1
     assert locs[0].latitude == 19.0760
     assert locs[0].longitude == 72.8777
+    assert locs[0].vehicle_id == vehicle.id
+    assert locs[0].trip_id == trip.trip_id
+    assert locs[0].event_fingerprint
+
+    duplicate_resp = await batch_upload_locations(payload=payload, driver=driver, db=db_session)
+    assert duplicate_resp["locations_added"] == 0
+    assert duplicate_resp["duplicates"] == 1
 
     # Verify VehicleCurrentLocation stored
     vcl_res = await db_session.execute(
@@ -181,6 +203,9 @@ async def test_scenario_a_gps_tracking_and_freshness(db_session):
     await db_session.refresh(vcl)
     assert vcl.latitude == 19.0760
     assert vcl.longitude == 72.8777
+    await db_session.refresh(driver)
+    assert driver.last_known_lat == 19.0760
+    assert driver.last_known_lng == 72.8777
 
     # 3. Submit newer telemetry point at T = now - 2 minutes
     t_newer = now - timedelta(minutes=2)
@@ -203,6 +228,9 @@ async def test_scenario_a_gps_tracking_and_freshness(db_session):
     await db_session.refresh(vcl)
     assert vcl.latitude == 19.1200
     assert vcl.longitude == 72.9000
+    await db_session.refresh(driver)
+    assert driver.last_known_lat == 19.1200
+    assert driver.last_known_lng == 72.9000
 
     # 4. Verify FleetIntelligenceEngine uses freshest coordinates
     uow = MockUnitOfWork(db_session)
@@ -1339,4 +1367,3 @@ async def test_scenario_l_worker_lifecycle_and_fastapi_lifespan(db_session):
 
     # After exiting lifespan context, outbox worker should be cleanly stopped
     assert outbox_worker._task is None
-

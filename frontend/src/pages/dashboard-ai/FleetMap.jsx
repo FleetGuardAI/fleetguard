@@ -80,7 +80,14 @@ function MapBoundsController({ trucks, routeBounds, fitTrigger }) {
         map.fitBounds(routeBounds, { padding: [60, 60], maxZoom: 16 });
       } catch (e) {}
     } else if (trucks && trucks.length > 0) {
-      const validTrucks = trucks.filter(t => t.lat && t.lng && !isNaN(t.lat) && !isNaN(t.lng));
+      const validTrucks = trucks.filter((truck) =>
+        Number.isFinite(truck.lat) &&
+        Number.isFinite(truck.lng) &&
+        truck.lat >= -90 &&
+        truck.lat <= 90 &&
+        truck.lng >= -180 &&
+        truck.lng <= 180
+      );
       if (validTrucks.length > 0) {
         const bounds = validTrucks.map(t => [t.lat, t.lng]);
         if (bounds.length === 1) {
@@ -232,6 +239,19 @@ export function FleetMap({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [analyticsDrawerOpen, setAnalyticsDrawerOpen] = useState(false);
   const [showAllPointDots, setShowAllPointDots] = useState(false);
+  const validLiveTrucks = useMemo(
+    () =>
+      (trucks || []).filter(
+        (truck) =>
+          Number.isFinite(truck.lat) &&
+          Number.isFinite(truck.lng) &&
+          truck.lat >= -90 &&
+          truck.lat <= 90 &&
+          truck.lng >= -180 &&
+          truck.lng <= 180,
+      ),
+    [trucks],
+  );
 
   // ── Historical Tracking State ──────────────────────────────────────────────
   const [drivers, setDrivers] = useState([]);
@@ -260,6 +280,43 @@ export function FleetMap({
   const [tripsError, setTripsError] = useState(null);
   const [telemetryError, setTelemetryError] = useState(null);
 
+  useEffect(() => {
+    const liveByDriver = new Map(
+      (trucks || []).map((truck) => [String(truck.id), truck]),
+    );
+    const mergeLocation = (driver) => {
+      const live = liveByDriver.get(String(driver.id));
+      const liveTime = Date.parse(live?.lastUpdate || '');
+      const driverTime = Date.parse(driver.last_location_at || '');
+      if (
+        !live ||
+        !Number.isFinite(liveTime) ||
+        (Number.isFinite(driverTime) && driverTime >= liveTime)
+      ) {
+        return driver;
+      }
+      return {
+        ...driver,
+        last_location_at: live.lastUpdate,
+        last_known_lat: live.lat,
+        last_known_lng: live.lng,
+        vehicle_id: live.vehicle_id ?? driver.vehicle_id,
+        vehicle_registration: live.vehicle_registration ?? driver.vehicle_registration,
+      };
+    };
+
+    setDrivers((current) => {
+      let changed = false;
+      const updated = current.map((driver) => {
+        const merged = mergeLocation(driver);
+        if (merged !== driver) changed = true;
+        return merged;
+      });
+      return changed ? updated : current;
+    });
+    setSelectedDriver((current) => (current ? mergeLocation(current) : current));
+  }, [trucks]);
+
   // Driver Sidebar filter controls
   const [driverSearchTerm, setDriverSearchTerm] = useState('');
   const [driverDutyStatus, setDriverDutyStatus] = useState('all');
@@ -281,11 +338,11 @@ export function FleetMap({
 
   // Default center (India centroid or first reported truck coordinates)
   const defaultCenter = useMemo(() => {
-    if (trucks.length > 0 && trucks[0].lat && trucks[0].lng) {
-      return [trucks[0].lat, trucks[0].lng];
+    if (validLiveTrucks.length > 0) {
+      return [validLiveTrucks[0].lat, validLiveTrucks[0].lng];
     }
     return [22.5937, 78.9629];
-  }, [trucks]);
+  }, [validLiveTrucks]);
 
   // Clean up timers and in-flight requests on component unmount
   useEffect(() => {
@@ -847,7 +904,7 @@ export function FleetMap({
 
             {/* Bounds Controller */}
             <MapBoundsController 
-              trucks={trucks} 
+              trucks={validLiveTrucks}
               routeBounds={isExpanded ? routeBounds : null} 
               fitTrigger={fitTrigger} 
             />
@@ -858,7 +915,7 @@ export function FleetMap({
             )}
 
             {/* NORMAL MODE: Live Fleet Markers */}
-            {!isExpanded && trucks.map(truck => (
+            {!isExpanded && validLiveTrucks.map(truck => (
               <Marker 
                 key={truck.id} 
                 position={[truck.lat, truck.lng]} 

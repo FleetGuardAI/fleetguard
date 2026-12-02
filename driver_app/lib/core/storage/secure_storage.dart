@@ -1,4 +1,5 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:uuid/uuid.dart';
 
 /// Encrypted key-value storage for sensitive data (JWT tokens, credentials)
 class SecureStorage {
@@ -20,6 +21,7 @@ class SecureStorage {
   static const _keyDutyStatus = 'duty_status';
   static const _keyCompanyName = 'company_name';
   static const _keyInviteToken = 'invite_token';
+  static const _keyTrackingDeviceId = 'tracking_device_id';
 
   // --- Access Token ---
   static Future<void> setAccessToken(String token) async {
@@ -47,6 +49,15 @@ class SecureStorage {
   static Future<int?> getDriverId() async {
     final val = await _storage.read(key: _keyDriverId);
     return val != null ? int.tryParse(val) : null;
+  }
+
+  static Future<String> getOrCreateTrackingDeviceId() async {
+    final existingId = await _storage.read(key: _keyTrackingDeviceId);
+    if (existingId != null && existingId.isNotEmpty) return existingId;
+
+    final deviceId = const Uuid().v4();
+    await _storage.write(key: _keyTrackingDeviceId, value: deviceId);
+    return deviceId;
   }
 
   // --- User ID ---

@@ -29,20 +29,29 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
     ref.invalidate(tripHistoryProvider);
   }
 
-  Future<void> _runAction(Future<void> Function() action, {String? successMessage}) async {
+  Future<void> _runAction(
+    Future<void> Function() action, {
+    String? successMessage,
+  }) async {
     setState(() => _isLoading = true);
     try {
       await action();
       _refreshTrip();
       if (mounted && successMessage != null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(successMessage), backgroundColor: AppColors.success),
+          SnackBar(
+            content: Text(successMessage),
+            backgroundColor: AppColors.success,
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(extractErrorMessage(e)), backgroundColor: AppColors.error),
+          SnackBar(
+            content: Text(extractErrorMessage(e)),
+            backgroundColor: AppColors.error,
+          ),
         );
       }
     } finally {
@@ -86,14 +95,17 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
               maxLines: 2,
               decoration: const InputDecoration(
                 labelText: 'Delay Reason *',
-                hintText: 'e.g. Heavy fog, border checkpost queue, loading wait',
+                hintText:
+                    'e.g. Heavy fog, border checkpost queue, loading wait',
               ),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: minsCtrl,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Estimated Delay (minutes)'),
+              decoration: const InputDecoration(
+                labelText: 'Estimated Delay (minutes)',
+              ),
             ),
             const SizedBox(height: 16),
             PrimaryButton(
@@ -103,10 +115,14 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                 if (reasonCtrl.text.trim().isEmpty) return;
                 setSheet(() => saving = true);
                 try {
-                  await ref.read(tripRepositoryProvider).delayTrip(
+                  await ref
+                      .read(tripRepositoryProvider)
+                      .delayTrip(
                     widget.tripId,
                     reason: reasonCtrl.text.trim(),
-                    estimatedDelayMinutes: int.tryParse(minsCtrl.text.trim()),
+                        estimatedDelayMinutes: int.tryParse(
+                          minsCtrl.text.trim(),
+                        ),
                   );
                   if (ctx.mounted) Navigator.pop(ctx);
                   _refreshTrip();
@@ -114,7 +130,10 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                   setSheet(() => saving = false);
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(extractErrorMessage(e)), backgroundColor: AppColors.error),
+                      SnackBar(
+                        content: Text(extractErrorMessage(e)),
+                        backgroundColor: AppColors.error,
+                      ),
                     );
                   }
                 }
@@ -130,7 +149,8 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
     final confirmed = await ConfirmationDialog.show(
       context,
       title: 'Complete Trip?',
-      message: 'Ensure cargo is delivered and Proof of Delivery (POD) is submitted before completing this trip.',
+      message:
+          'Ensure cargo is delivered and Proof of Delivery (POD) is submitted before completing this trip.',
       confirmLabel: 'Complete Trip',
     );
     if (!confirmed || !mounted) return;
@@ -140,10 +160,18 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
     );
   }
 
-  Future<void> _launchTurnByTurn(double lat, double lng) async {
-    final uri = Uri.parse(
-      'https://www.google.com/maps/dir/?api=1&destination=$lat,$lng&travelmode=driving',
-    );
+  Future<void> _launchTurnByTurn(
+    double originLat,
+    double originLng,
+    double destLat,
+    double destLng,
+  ) async {
+    final uri = Uri.https('www.google.com', '/maps/dir/', {
+      'api': '1',
+      'origin': '$originLat,$originLng',
+      'destination': '$destLat,$destLng',
+      'travelmode': 'driving',
+    });
     if (await canLaunchUrl(uri)) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } else if (mounted) {
@@ -162,7 +190,10 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
         title: 'Trip #${widget.tripId}',
         showBack: true,
         actions: [
-          IconButton(icon: const Icon(Icons.refresh_rounded), onPressed: _refreshTrip),
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: _refreshTrip,
+          ),
         ],
       ),
       body: tripAsync.when(
@@ -174,9 +205,13 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
         data: (trip) {
           final status = (trip['status'] ?? 'CREATED').toString().toUpperCase();
           final canAccept = status == 'CREATED' || status == 'ASSIGNED';
-          final canStart = status == 'CREATED' || status == 'ASSIGNED' || status == 'ACCEPTED';
+          final canStart =
+              status == 'CREATED' ||
+              status == 'ASSIGNED' ||
+              status == 'ACCEPTED';
           final isInProgress = status == 'IN_PROGRESS';
-          final isPausedOrDelayed = status == 'PAUSED' ||
+          final isPausedOrDelayed =
+              status == 'PAUSED' ||
               status == 'DELAYED' ||
               status == 'ON_HOLD' ||
               status == 'OBSTRUCTION_REPORTED';
@@ -184,6 +219,21 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
 
           final destLat = (trip['destination_lat'] as num?)?.toDouble();
           final destLng = (trip['destination_lng'] as num?)?.toDouble();
+          final originLat = (trip['origin_lat'] as num?)?.toDouble();
+          final originLng = (trip['origin_lng'] as num?)?.toDouble();
+          final hasTripCoordinates =
+              originLat != null &&
+              originLng != null &&
+              destLat != null &&
+              destLng != null &&
+              originLat >= -90 &&
+              originLat <= 90 &&
+              destLat >= -90 &&
+              destLat <= 90 &&
+              originLng >= -180 &&
+              originLng <= 180 &&
+              destLng >= -180 &&
+              destLng <= 180;
 
           return Stack(
             children: [
@@ -201,16 +251,35 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              trip['trip_id']?.toString() ?? 'TRIP-${widget.tripId}',
-                              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.primaryDark),
+                              trip['trip_id']?.toString() ??
+                                  'TRIP-${widget.tripId}',
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.primaryDark,
+                              ),
                             ),
                             StatusBadge.fromStatus(status),
                           ],
                         ),
                         const SizedBox(height: 12),
-                        _RoutePoint(icon: Icons.radio_button_checked, color: AppColors.primary, label: 'Pickup', value: trip['origin_location']?.toString() ?? 'Not specified'),
+                        _RoutePoint(
+                          icon: Icons.radio_button_checked,
+                          color: AppColors.primary,
+                          label: 'Pickup',
+                          value:
+                              trip['origin_location']?.toString() ??
+                              'Not specified',
+                        ),
                         const SizedBox(height: 10),
-                        _RoutePoint(icon: Icons.location_on_rounded, color: AppColors.error, label: 'Destination', value: trip['destination_location']?.toString() ?? 'Not specified'),
+                        _RoutePoint(
+                          icon: Icons.location_on_rounded,
+                          color: AppColors.error,
+                          label: 'Destination',
+                          value:
+                              trip['destination_location']?.toString() ??
+                              'Not specified',
+                        ),
                         const Divider(height: 22),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -231,30 +300,51 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                             ),
                             _StatCol(
                               label: 'Toll Est.',
-                              value: trip['route_toll_estimate'] != null ? '₹${trip['route_toll_estimate']}' : 'N/A',
+                              value: trip['route_toll_estimate'] != null
+                                  ? '₹${trip['route_toll_estimate']}'
+                                  : 'N/A',
                             ),
                           ],
                         ),
                       ],
                     ),
                   ),
-                  if (trip['customer_name'] != null || trip['receiver_name'] != null)
+                  if (trip['customer_name'] != null ||
+                      trip['receiver_name'] != null)
                     InformationCard(
                       margin: const EdgeInsets.only(bottom: 14),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Consignee & Receiver', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                          const Text(
+                            'Consignee & Receiver',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 15,
+                            ),
+                          ),
                           const SizedBox(height: 8),
                           if (trip['customer_name'] != null)
-                            Text('Customer: ${trip['customer_name']}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                            Text(
+                              'Customer: ${trip['customer_name']}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                           if (trip['receiver_name'] != null)
                             Text('Receiver: ${trip['receiver_name']}'),
                           if (trip['receiver_phone'] != null)
                             Text('Phone: ${trip['receiver_phone']}'),
-                          if (trip['instructions'] != null && trip['instructions'].toString().isNotEmpty) ...[
+                          if (trip['instructions'] != null &&
+                              trip['instructions'].toString().isNotEmpty) ...[
                             const SizedBox(height: 6),
-                            Text('Instructions: ${trip['instructions']}', style: const TextStyle(color: AppColors.coolGray, fontSize: 13)),
+                            Text(
+                              'Instructions: ${trip['instructions']}',
+                              style: const TextStyle(
+                                color: AppColors.coolGray,
+                                fontSize: 13,
+                              ),
+                            ),
                           ],
                           const SizedBox(height: 10),
                           Row(
@@ -265,19 +355,30 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                                     label: 'Call Receiver',
                                     icon: Icons.phone_outlined,
                                     onPressed: () async {
-                                      final url = Uri.parse('tel:${trip['receiver_phone']}');
-                                      if (await canLaunchUrl(url)) await launchUrl(url);
+                                      final url = Uri.parse(
+                                        'tel:${trip['receiver_phone']}',
+                                      );
+                                      if (await canLaunchUrl(url)) {
+                                        await launchUrl(url);
+                                      }
                                     },
                                   ),
                                 ),
-                              if (trip['receiver_phone'] != null && destLat != null && destLng != null)
+                              if (trip['receiver_phone'] != null &&
+                                  destLat != null &&
+                                  destLng != null)
                                 const SizedBox(width: 10),
-                              if (destLat != null && destLng != null)
+                              if (hasTripCoordinates)
                                 Expanded(
                                   child: SecondaryButton(
                                     label: 'Navigate',
                                     icon: Icons.directions_rounded,
-                                    onPressed: () => _launchTurnByTurn(destLat, destLng),
+                                    onPressed: () => _launchTurnByTurn(
+                                      originLat,
+                                      originLng,
+                                      destLat,
+                                      destLng,
+                                    ),
                                   ),
                                 ),
                             ],
@@ -290,7 +391,9 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                       label: 'Accept Trip Assignment',
                       icon: Icons.check_circle_outline_rounded,
                       onPressed: () => _runAction(
-                        () => ref.read(tripRepositoryProvider).acceptTrip(widget.tripId),
+                        () => ref
+                            .read(tripRepositoryProvider)
+                            .acceptTrip(widget.tripId),
                         successMessage: 'Trip accepted!',
                       ),
                     ),
@@ -306,7 +409,8 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                     PrimaryButton(
                       label: 'Open Live Navigation',
                       icon: Icons.navigation_rounded,
-                      onPressed: () => context.push('/trip/${widget.tripId}/active'),
+                      onPressed: () =>
+                          context.push('/trip/${widget.tripId}/active'),
                     ),
                     const SizedBox(height: 10),
                     Row(
@@ -316,7 +420,9 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                             label: 'Pause',
                             icon: Icons.pause_circle_outline_rounded,
                             onPressed: () => _runAction(
-                              () => ref.read(tripRepositoryProvider).pauseTrip(widget.tripId),
+                              () => ref
+                                  .read(tripRepositoryProvider)
+                                  .pauseTrip(widget.tripId),
                               successMessage: 'Trip paused.',
                             ),
                           ),
@@ -339,7 +445,8 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                           child: SecondaryButton(
                             label: 'Capture POD',
                             icon: Icons.assignment_turned_in_outlined,
-                            onPressed: () => context.push('/pod/${widget.tripId}'),
+                            onPressed: () =>
+                                context.push('/pod/${widget.tripId}'),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -358,7 +465,9 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                       label: 'Resume Trip',
                       icon: Icons.play_arrow_rounded,
                       onPressed: () => _runAction(
-                        () => ref.read(tripRepositoryProvider).resumeTrip(widget.tripId),
+                        () => ref
+                            .read(tripRepositoryProvider)
+                            .resumeTrip(widget.tripId),
                         successMessage: 'Trip resumed.',
                       ),
                     ),
@@ -366,7 +475,8 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                     SecondaryButton(
                       label: 'Open Live Navigation',
                       icon: Icons.navigation_rounded,
-                      onPressed: () => context.push('/trip/${widget.tripId}/active'),
+                      onPressed: () =>
+                          context.push('/trip/${widget.tripId}/active'),
                     ),
                   ],
                   if (isFinished)
@@ -374,8 +484,12 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                       child: Row(
                         children: [
                           Icon(
-                            status == 'COMPLETED' ? Icons.verified_rounded : Icons.cancel_outlined,
-                            color: status == 'COMPLETED' ? AppColors.success : AppColors.error,
+                            status == 'COMPLETED'
+                                ? Icons.verified_rounded
+                                : Icons.cancel_outlined,
+                            color: status == 'COMPLETED'
+                                ? AppColors.success
+                                : AppColors.error,
                           ),
                           const SizedBox(width: 10),
                           Expanded(
@@ -383,7 +497,9 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                               status == 'COMPLETED'
                                   ? 'Trip completed. Proof of delivery & distance recorded.'
                                   : 'This trip has been cancelled.',
-                              style: const TextStyle(fontWeight: FontWeight.w600),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ],
@@ -405,7 +521,12 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
 }
 
 class _RoutePoint extends StatelessWidget {
-  const _RoutePoint({required this.icon, required this.color, required this.label, required this.value});
+  const _RoutePoint({
+    required this.icon,
+    required this.color,
+    required this.label,
+    required this.value,
+  });
   final IconData icon;
   final Color color;
   final String label;
@@ -422,8 +543,21 @@ class _RoutePoint extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(label, style: const TextStyle(fontSize: 11.5, color: AppColors.coolGray)),
-              Text(value, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.ink)),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: AppColors.coolGray,
+                ),
+              ),
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.ink,
+                ),
+              ),
             ],
           ),
         ),
@@ -442,9 +576,19 @@ class _StatCol extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(fontSize: 11.5, color: AppColors.coolGray)),
+        Text(
+          label,
+          style: const TextStyle(fontSize: 11.5, color: AppColors.coolGray),
+        ),
         const SizedBox(height: 2),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: AppColors.ink)),
+        Text(
+          value,
+          style: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 14.5,
+            color: AppColors.ink,
+          ),
+        ),
       ],
     );
   }
