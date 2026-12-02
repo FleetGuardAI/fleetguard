@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from models.emergency import EmergencyAlert, EmergencyStatus
 from models.driver_domain import Driver
+from models.vehicle_domain import Vehicle
+from models.trip_domain import Trip
 from models.user import User, UserRole
 from services.auth_service import get_current_user
 from models.support_domain import (
@@ -85,14 +87,14 @@ async def trigger_sos(
     2. Atomically opens an URGENT SupportTicket in Super Admin support queue.
     """
     if payload.vehicle_id is not None:
-        v_obj = await db.get(Vehicle, payload.vehicle_id)
-        if not v_obj or v_obj.company_id != driver.company_id:
-            raise HTTPException(status_code=404, detail="Vehicle not found in driver's company")
+        vehicle = await db.get(Vehicle, payload.vehicle_id)
+        if not vehicle or vehicle.company_id != driver.company_id:
+            raise HTTPException(status_code=403, detail="Unauthorized vehicle reference")
     if payload.trip_id is not None:
         from models.trip_domain import Trip
-        t_obj = await db.get(Trip, payload.trip_id)
-        if not t_obj or t_obj.company_id != driver.company_id:
-            raise HTTPException(status_code=404, detail="Trip not found in driver's company")
+        trip = await db.get(Trip, payload.trip_id)
+        if not trip or trip.company_id != driver.company_id:
+            raise HTTPException(status_code=403, detail="Unauthorized trip reference")
 
     sos = EmergencyAlert(
         driver_id=driver.id,
@@ -174,14 +176,14 @@ async def request_assistance(
     Creates a SupportTicket visible in the Super Admin inbox with requester_type=DRIVER.
     """
     if payload.vehicle_id is not None:
-        v_obj = await db.get(Vehicle, payload.vehicle_id)
-        if not v_obj or v_obj.company_id != driver.company_id:
-            raise HTTPException(status_code=404, detail="Vehicle not found in driver's company")
+        vehicle = await db.get(Vehicle, payload.vehicle_id)
+        if not vehicle or vehicle.company_id != driver.company_id:
+            raise HTTPException(status_code=403, detail="Unauthorized vehicle reference")
     if payload.trip_id is not None:
         from models.trip_domain import Trip
-        t_obj = await db.get(Trip, payload.trip_id)
-        if not t_obj or t_obj.company_id != driver.company_id:
-            raise HTTPException(status_code=404, detail="Trip not found in driver's company")
+        trip = await db.get(Trip, payload.trip_id)
+        if not trip or trip.company_id != driver.company_id:
+            raise HTTPException(status_code=403, detail="Unauthorized trip reference")
 
     ticket_code = f"DRV-{uuid.uuid4().hex[:8].upper()}"
     ticket = SupportTicket(

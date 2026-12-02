@@ -9,7 +9,8 @@ import difflib
 import json
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, List, Optional, Tuple, Sequence
+from typing import Dict, Any, List, Optional, Tuple, Sequence, Literal
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select, func, desc, or_
 
 from models.vehicle_domain import Vehicle, VehicleStatus
@@ -460,87 +461,6 @@ COPILOT_TOOLS_DEFINITION = [
     {
         "type": "function",
         "function": {
-            "name": "prepare_trip_proposal",
-            "description": "Validates and stages a controlled trip scheduling proposal for user review. Checks vehicle availability and constraints. Does NOT create the trip until confirmed.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "vehicle_query": {
-                        "type": "string",
-                        "description": "Vehicle registration, ID, or informal name (e.g. 'Truck 02', 'RJ14UF0089')."
-                    },
-                    "origin": {
-                        "type": "string",
-                        "description": "Origin city or departure location."
-                    },
-                    "destination": {
-                        "type": "string",
-                        "description": "Destination city or delivery location."
-                    },
-                    "planned_start_time": {
-                        "type": "string",
-                        "description": "Planned departure date and time (ISO format or formatted string, e.g. '2026-10-27T08:00:00')."
-                    },
-                    "driver_query": {
-                        "type": ["string", "null"],
-                        "nullable": True,
-                        "default": None,
-                        "description": "Optional driver name, phone, or ID to assign (or null for auto-select or unassigned)."
-                    },
-                    "planned_distance_km": {
-                        "type": ["number", "null"],
-                        "nullable": True,
-                        "default": None,
-                        "description": "Optional estimated route distance in km (or null)."
-                    },
-                    "revenue": {
-                        "type": ["number", "null"],
-                        "nullable": True,
-                        "default": None,
-                        "description": "Optional expected freight revenue in rupees (or null)."
-                    }
-                },
-                "required": ["vehicle_query", "origin", "destination", "planned_start_time"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "confirm_trip_execution",
-            "description": "Explicitly confirms and executes a previously staged trip proposal. Enforces single-use idempotency, records the trip in the database, and returns the verified trip ID.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "proposal_id": {
-                        "type": "string",
-                        "description": "The exact proposal ID returned by prepare_trip_proposal (e.g. 'PROP-XXXXX')."
-                    }
-                },
-                "required": ["proposal_id"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "cancel_trip_proposal",
-            "description": "Cancels an unexecuted pending trip proposal.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "proposal_id": {
-                        "type": "string",
-                        "description": "The proposal ID to cancel."
-                    }
-                },
-                "required": ["proposal_id"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "get_fleet_health",
             "description": "Retrieves the overall health overview of the fleet, including active/maintenance vehicle counts, live/stale/unavailable GPS telemetry status, overdue/upcoming maintenance, delayed trips, and top priority findings.",
             "parameters": {
@@ -819,6 +739,183 @@ COPILOT_TOOLS_DEFINITION = [
 
 
 # ==============================================================================
+# STRICT PYDANTIC TOOL SCHEMAS & SENSITIVE FIELD REDACTION (READ-ONLY)
+# ==============================================================================
+
+_SENSITIVE_FIELD_NAMES = frozenset({
+    "password", "password_hash", "token", "access_token", "refresh_token",
+    "invite_token", "tracking_share_token", "secret", "api_key", "webhook_secret",
+    "storage_path", "storage_reference", "raw_storage_path", "receipt_reference",
+    "receipt_url", "aadhaar_number", "license_number", "phone_number",
+    "mobile_number", "email", "otp", "jti", "salt",
+})
+_SENSITIVE_FIELD_SUFFIXES = ("_token", "_secret", "_password", "_hash")
+_INLINE_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b")
+
+
+def _clean_opt_str(v: Any) -> Optional[str]:
+    if v is None:
+        return None
+    if isinstance(v, str):
+        s = v.strip()
+        return s if s else None
+    return str(v).strip() or None
+
+
+def _redact_sensitive_payload(data: Any) -> Any:
+    """Recursively strip sensitive PII, credentials, tokens, and internal storage keys."""
+    if isinstance(data, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in data.items():
+            key_lower = str(k).strip().lower()
+            if key_lower in _SENSITIVE_FIELD_NAMES or key_lower.endswith(_SENSITIVE_FIELD_SUFFIXES):
+                continue
+            cleaned[k] = _redact_sensitive_payload(v)
+        return cleaned
+    if isinstance(data, list):
+        return [_redact_sensitive_payload(item) for item in data]
+    if isinstance(data, str):
+        return _INLINE_JWT_RE.sub("[REDACTED_JWT]", data)
+    return data
+
+
+def redact_tool_result_json(raw_json: str) -> str:
+    """Parse JSON tool result, apply recursive sensitive-field redaction, and re-serialize."""
+    try:
+        parsed = json.loads(raw_json)
+        return json.dumps(_redact_sensitive_payload(parsed))
+    except Exception:
+        return _INLINE_JWT_RE.sub("[REDACTED_JWT]", str(raw_json))
+
+
+class _StrictToolArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class _NoArgsSchema(_StrictToolArgs):
+    pass
+
+
+class _ListVehiclesArgs(_StrictToolArgs):
+    status: Optional[Literal["ACTIVE", "INACTIVE", "MAINTENANCE", "ALL"]] = None
+    search: Optional[str] = Field(None, max_length=120)
+    limit: Optional[int] = Field(20, ge=1, le=100)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _norm_status(cls, v: Any) -> Optional[str]:
+        s = _clean_opt_str(v)
+        return s.upper() if s else None
+
+
+class _VehicleLookupArgs(_StrictToolArgs):
+    vehicle_id: Optional[int] = Field(None, ge=1)
+    query: Optional[str] = Field(None, max_length=120)
+
+
+class _ListDriversArgs(_StrictToolArgs):
+    is_active: Optional[bool] = None
+    available_only: Optional[bool] = False
+    search: Optional[str] = Field(None, max_length=120)
+    limit: Optional[int] = Field(20, ge=1, le=100)
+
+
+class _ListTripsArgs(_StrictToolArgs):
+    status: Optional[Literal["CREATED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "ALL"]] = None
+    search: Optional[str] = Field(None, max_length=120)
+    limit: Optional[int] = Field(20, ge=1, le=100)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _norm_status(cls, v: Any) -> Optional[str]:
+        s = _clean_opt_str(v)
+        return s.upper() if s else None
+
+
+class _GetTripDetailsArgs(_StrictToolArgs):
+    trip_id: Optional[int] = Field(None, ge=1)
+    trip_business_id: Optional[str] = Field(None, max_length=64)
+
+
+class _GetFleetAnomaliesArgs(_StrictToolArgs):
+    category: Optional[str] = Field(None, max_length=64)
+    min_severity: Optional[str] = Field(None, max_length=32)
+    limit: Optional[int] = Field(10, ge=1, le=50)
+
+
+class _AnalyzeFuelEfficiencyArgs(_StrictToolArgs):
+    vehicle_id: Optional[int] = Field(None, ge=1)
+    query: Optional[str] = Field(None, max_length=120)
+    period_days: Optional[int] = Field(30, ge=1, le=90)
+    compare_previous: Optional[bool] = True
+
+
+class _GetMaintenancePrioritiesArgs(_StrictToolArgs):
+    status_filter: Optional[str] = Field(None, max_length=64)
+    limit: Optional[int] = Field(10, ge=1, le=30)
+
+
+class _AnalyzeTripPerformanceArgs(_StrictToolArgs):
+    trip_id: Optional[int] = Field(None, ge=1)
+    status: Optional[str] = Field(None, max_length=64)
+    days: Optional[int] = Field(30, ge=1, le=90)
+    limit: Optional[int] = Field(10, ge=1, le=30)
+
+
+class _GetDataQualityFindingsArgs(_StrictToolArgs):
+    limit: Optional[int] = Field(15, ge=1, le=50)
+
+
+class _GetTripIntelligenceArgs(_StrictToolArgs):
+    trip_id: int = Field(..., ge=1)
+
+
+class _GetVehicleSummaryArgs(_StrictToolArgs):
+    vehicle_id: int = Field(..., ge=1)
+
+
+class _GetRelatedEvidenceArgs(_StrictToolArgs):
+    entity_type: Literal["TRIP", "VEHICLE", "DRIVER", "EXPENSE", "FUEL"]
+    entity_id: str = Field(..., min_length=1, max_length=64)
+
+
+class _ListExpensesArgs(_StrictToolArgs):
+    category: Optional[str] = Field(None, max_length=64)
+    vehicle_id: Optional[int] = Field(None, ge=1)
+    driver_id: Optional[int] = Field(None, ge=1)
+    limit: Optional[int] = Field(10, ge=1, le=100)
+
+
+TOOL_ARGUMENT_SCHEMAS: Dict[str, type[_StrictToolArgs]] = {
+    "get_fleet_summary": _NoArgsSchema,
+    "list_vehicles": _ListVehiclesArgs,
+    "get_vehicle_details": _VehicleLookupArgs,
+    "get_vehicle_location": _VehicleLookupArgs,
+    "list_drivers": _ListDriversArgs,
+    "list_trips": _ListTripsArgs,
+    "get_trip_details": _GetTripDetailsArgs,
+    "get_fleet_health": _NoArgsSchema,
+    "get_fleet_anomalies": _GetFleetAnomaliesArgs,
+    "analyze_fuel_efficiency": _AnalyzeFuelEfficiencyArgs,
+    "get_maintenance_priorities": _GetMaintenancePrioritiesArgs,
+    "analyze_trip_performance": _AnalyzeTripPerformanceArgs,
+    "get_data_quality_findings": _GetDataQualityFindingsArgs,
+    "get_trip_intelligence": _GetTripIntelligenceArgs,
+    "get_vehicle_summary": _GetVehicleSummaryArgs,
+    "get_related_evidence": _GetRelatedEvidenceArgs,
+    "get_expiring_documents": _NoArgsSchema,
+    "get_expense_analytics": _NoArgsSchema,
+    "list_expenses": _ListExpensesArgs,
+}
+READ_ONLY_COPILOT_TOOLS = frozenset(TOOL_ARGUMENT_SCHEMAS.keys())
+_BLOCKED_MUTATION_TOOLS = frozenset({
+    "prepare_trip_proposal",
+    "confirm_trip_execution",
+    "cancel_trip_proposal",
+})
+
+
+# ==============================================================================
 # TOOL IMPLEMENTATION HANDLERS
 # ==============================================================================
 
@@ -954,137 +1051,122 @@ class CopilotToolExecutor:
         return s if s else default
 
     async def execute(self, tool_name: str, args: Dict[str, Any]) -> str:
-        """Central tool dispatcher with robust input validation and defensive error recovery."""
-        if not isinstance(args, dict):
+        """Central read-only tool dispatcher with strict Pydantic validation, tenant locks, and PII redaction."""
+        if args is None:
             args = {}
+        if not isinstance(args, dict):
+            return json.dumps({"error": "Validation Error", "message": "Tool arguments must be a JSON object."})
         try:
+            # Never trust or accept tenant overrides supplied by the LLM
+            if "company_id" in args:
+                provided_cid = args.get("company_id")
+                if provided_cid is not None and str(provided_cid).strip() != str(self.company_id):
+                    raise PermissionError("Cross-tenant 'company_id' override is forbidden.")
+                raise PermissionError("Parameter 'company_id' is not accepted; tenant isolation is server-enforced.")
+
+            if tool_name in _BLOCKED_MUTATION_TOOLS or tool_name not in READ_ONLY_COPILOT_TOOLS:
+                raise PermissionError(f"Tool '{tool_name}' is not permitted: Copilot operates in strictly read-only mode.")
+
+            schema_cls = TOOL_ARGUMENT_SCHEMAS[tool_name]
+            validated = schema_cls.model_validate(args)
+
             if tool_name == "get_fleet_summary":
-                return await self._get_fleet_summary()
-
+                result_json = await self._get_fleet_summary()
             elif tool_name == "list_vehicles":
-                status = self._parse_str(args.get("status"), default=None, param_name="status")
-                search = self._parse_str(args.get("search"), default=None, param_name="search")
-                limit = self._parse_int(args.get("limit"), default=20, min_val=1, max_val=100, param_name="limit")
-                return await self._list_vehicles(status=status, search=search, limit=limit)
-
+                result_json = await self._list_vehicles(
+                    status=validated.status, search=validated.search, limit=validated.limit or 20
+                )
             elif tool_name == "get_vehicle_details":
-                vehicle_id = self._parse_int(args.get("vehicle_id"), default=None, min_val=1, param_name="vehicle_id")
-                query = self._parse_str(args.get("query"), default=None, param_name="query")
-                return await self._get_vehicle_details(vehicle_id=vehicle_id, query=query)
-
+                result_json = await self._get_vehicle_details(
+                    vehicle_id=validated.vehicle_id, query=validated.query
+                )
             elif tool_name == "get_vehicle_location":
-                vehicle_id = self._parse_int(args.get("vehicle_id"), default=None, min_val=1, param_name="vehicle_id")
-                query = self._parse_str(args.get("query"), default=None, param_name="query")
-                return await self._get_vehicle_location(vehicle_id=vehicle_id, query=query)
-
+                result_json = await self._get_vehicle_location(
+                    vehicle_id=validated.vehicle_id, query=validated.query
+                )
             elif tool_name == "list_drivers":
-                is_active = self._parse_bool(args.get("is_active"), default=None, param_name="is_active")
-                available_only = self._parse_bool(args.get("available_only"), default=False, param_name="available_only")
-                search = self._parse_str(args.get("search"), default=None, param_name="search")
-                limit = self._parse_int(args.get("limit"), default=20, min_val=1, max_val=100, param_name="limit")
-                return await self._list_drivers(
-                    is_active=is_active,
-                    available_only=available_only,
-                    search=search,
-                    limit=limit
+                result_json = await self._list_drivers(
+                    is_active=validated.is_active,
+                    available_only=bool(validated.available_only),
+                    search=validated.search,
+                    limit=validated.limit or 20,
                 )
-
             elif tool_name == "list_trips":
-                status = self._parse_str(args.get("status"), default=None, param_name="status")
-                search = self._parse_str(args.get("search"), default=None, param_name="search")
-                limit = self._parse_int(args.get("limit"), default=20, min_val=1, max_val=100, param_name="limit")
-                return await self._list_trips(status=status, search=search, limit=limit)
-
-            elif tool_name == "get_trip_details":
-                trip_id = self._parse_int(args.get("trip_id"), default=None, min_val=1, param_name="trip_id")
-                trip_business_id = self._parse_str(args.get("trip_business_id"), default=None, param_name="trip_business_id")
-                return await self._get_trip_details(trip_id=trip_id, trip_business_id=trip_business_id)
-
-            elif tool_name == "prepare_trip_proposal":
-                return await self._prepare_trip_proposal(args)
-
-            elif tool_name == "confirm_trip_execution":
-                proposal_id = self._parse_str(args.get("proposal_id"), default=None, param_name="proposal_id")
-                return await self._confirm_trip_execution(proposal_id=proposal_id)
-
-            elif tool_name == "cancel_trip_proposal":
-                proposal_id = self._parse_str(args.get("proposal_id"), default=None, param_name="proposal_id")
-                return await self._cancel_trip_proposal(proposal_id=proposal_id)
-
-            elif tool_name == "get_fleet_health":
-                return await self._get_fleet_health()
-
-            elif tool_name == "get_fleet_anomalies":
-                category = self._parse_str(args.get("category"), default=None, param_name="category")
-                min_severity = self._parse_str(args.get("min_severity"), default=None, param_name="min_severity")
-                limit = self._parse_int(args.get("limit"), default=10, min_val=1, max_val=50, param_name="limit")
-                return await self._get_fleet_anomalies(category=category, min_severity=min_severity, limit=limit)
-
-            elif tool_name == "analyze_fuel_efficiency":
-                vehicle_id = self._parse_int(args.get("vehicle_id"), default=None, min_val=1, param_name="vehicle_id")
-                query = self._parse_str(args.get("query"), default=None, param_name="query")
-                period_days = self._parse_int(args.get("period_days"), default=30, min_val=1, max_val=90, param_name="period_days")
-                compare_previous = self._parse_bool(args.get("compare_previous"), default=True, param_name="compare_previous")
-                return await self._analyze_fuel_efficiency(
-                    vehicle_id=vehicle_id, query=query, period_days=period_days, compare_previous=compare_previous
+                result_json = await self._list_trips(
+                    status=validated.status, search=validated.search, limit=validated.limit or 20
                 )
-
+            elif tool_name == "get_trip_details":
+                result_json = await self._get_trip_details(
+                    trip_id=validated.trip_id, trip_business_id=validated.trip_business_id
+                )
+            elif tool_name == "get_fleet_health":
+                result_json = await self._get_fleet_health()
+            elif tool_name == "get_fleet_anomalies":
+                result_json = await self._get_fleet_anomalies(
+                    category=validated.category,
+                    min_severity=validated.min_severity,
+                    limit=validated.limit or 10,
+                )
+            elif tool_name == "analyze_fuel_efficiency":
+                result_json = await self._analyze_fuel_efficiency(
+                    vehicle_id=validated.vehicle_id,
+                    query=validated.query,
+                    period_days=validated.period_days or 30,
+                    compare_previous=True if validated.compare_previous is None else validated.compare_previous,
+                )
             elif tool_name == "get_maintenance_priorities":
-                status_filter = self._parse_str(args.get("status_filter"), default=None, param_name="status_filter")
-                limit = self._parse_int(args.get("limit"), default=10, min_val=1, max_val=30, param_name="limit")
-                return await self._get_maintenance_priorities(status_filter=status_filter, limit=limit)
-
+                result_json = await self._get_maintenance_priorities(
+                    status_filter=validated.status_filter, limit=validated.limit or 10
+                )
             elif tool_name == "analyze_trip_performance":
-                trip_id = self._parse_int(args.get("trip_id"), default=None, min_val=1, param_name="trip_id")
-                status = self._parse_str(args.get("status"), default=None, param_name="status")
-                days = self._parse_int(args.get("days"), default=30, min_val=1, max_val=90, param_name="days")
-                limit = self._parse_int(args.get("limit"), default=10, min_val=1, max_val=30, param_name="limit")
-                return await self._analyze_trip_performance(trip_id=trip_id, status=status, days=days, limit=limit)
-
+                result_json = await self._analyze_trip_performance(
+                    trip_id=validated.trip_id,
+                    status=validated.status,
+                    days=validated.days or 30,
+                    limit=validated.limit or 10,
+                )
             elif tool_name == "get_data_quality_findings":
-                limit = self._parse_int(args.get("limit"), default=15, min_val=1, max_val=50, param_name="limit")
-                return await self._get_data_quality_findings(limit=limit)
-
+                result_json = await self._get_data_quality_findings(limit=validated.limit or 15)
             elif tool_name == "get_trip_intelligence":
-                trip_id = self._parse_int(args.get("trip_id"), default=None, min_val=1, param_name="trip_id")
-                return await self._get_trip_intelligence(trip_id)
-
+                result_json = await self._get_trip_intelligence(validated.trip_id)
             elif tool_name == "get_vehicle_summary":
-                vehicle_id = self._parse_int(args.get("vehicle_id"), default=None, min_val=1, param_name="vehicle_id")
-                return await self._get_vehicle_summary(vehicle_id)
-
+                result_json = await self._get_vehicle_summary(validated.vehicle_id)
             elif tool_name == "get_related_evidence":
-                entity_type = self._parse_str(args.get("entity_type"), default=None, param_name="entity_type")
-                entity_id = self._parse_str(args.get("entity_id"), default=None, param_name="entity_id")
-                return await self._get_related_evidence(entity_type, entity_id)
-
+                result_json = await self._get_related_evidence(validated.entity_type, validated.entity_id)
             elif tool_name == "get_expiring_documents":
-                return await self._get_expiring_documents()
-
+                result_json = await self._get_expiring_documents()
             elif tool_name == "get_expense_analytics":
-                return await self._get_expense_analytics()
-
+                result_json = await self._get_expense_analytics()
             elif tool_name == "list_expenses":
-                category = self._parse_str(args.get("category"), default=None, param_name="category")
-                vehicle_id = self._parse_int(args.get("vehicle_id"), default=None, min_val=1, param_name="vehicle_id")
-                limit = self._parse_int(args.get("limit"), default=10, min_val=1, max_val=100, param_name="limit")
-                return await self._list_expenses(category=category, vehicle_id=vehicle_id, limit=limit)
-
+                result_json = await self._list_expenses(
+                    category=validated.category,
+                    vehicle_id=validated.vehicle_id,
+                    driver_id=validated.driver_id,
+                    limit=validated.limit or 10,
+                )
             else:
-                return json.dumps({"error": f"Unknown tool: '{tool_name}'"})
+                raise PermissionError(f"Unknown or disallowed tool: '{tool_name}'")
 
+            return redact_tool_result_json(result_json)
+
+        except ValidationError as ve:
+            logger.warning(f"Pydantic validation error in tool '{tool_name}': {ve}")
+            return json.dumps({
+                "error": "Validation Error",
+                "message": f"Parameters for tool '{tool_name}' failed schema validation.",
+            })
         except ValueError as ve:
             logger.warning(f"Parameter validation error in tool '{tool_name}': {ve}")
             return json.dumps({
                 "error": "Validation Error",
-                "message": f"Parameters for tool '{tool_name}' were invalid: {str(ve)}. Please provide valid arguments."
+                "message": f"Parameters for tool '{tool_name}' were invalid. Please provide valid arguments.",
             })
         except PermissionError as pe:
             logger.warning(f"Security boundary violation in tool {tool_name}: {pe}")
             return json.dumps({"error": "Permission Denied", "detail": str(pe)})
         except Exception as e:
             logger.error(f"Error executing tool {tool_name}: {e}", exc_info=True)
-            return json.dumps({"error": "Tool Execution Error", "detail": str(e)})
+            return json.dumps({"error": "Tool Execution Error", "detail": "An internal tool execution error occurred."})
 
     # --------------------------------------------------------------------------
     # READ-ONLY OPERATIONS
@@ -1218,17 +1300,20 @@ class CopilotToolExecutor:
                 driver_info = {
                     "driver_id": driver.id,
                     "name": driver.name,
-                    "phone_number": driver.phone_number,
                     "duty_status": driver.duty_status.value if driver.duty_status else None
                 }
 
-        # Fetch recent trips
-        trips = await self.uow.repositories.trip.get_trips_by_vehicle(vehicle.id, limit=3)
+        # Fetch recent trips (strictly scoped to self.company_id)
+        raw_trips = await self.uow.repositories.trip.get_trips_by_vehicle(vehicle.id, limit=3)
+        trips = [t for t in raw_trips if t.company_id == self.company_id]
 
-        # Query maintenance records and repair tickets for diagnostic assessment
+        # Query maintenance records and repair tickets for diagnostic assessment (tenant-scoped)
         maint_stmt = (
             select(MaintenanceRecord)
-            .where(MaintenanceRecord.vehicle_id == vehicle.id)
+            .where(
+                MaintenanceRecord.vehicle_id == vehicle.id,
+                MaintenanceRecord.company_id == self.company_id,
+            )
             .order_by(desc(MaintenanceRecord.id))
             .limit(3)
         )
@@ -1237,7 +1322,11 @@ class CopilotToolExecutor:
 
         ticket_stmt = (
             select(Ticket)
-            .where(Ticket.vehicle_id == vehicle.id)
+            .join(Driver, Ticket.driver_id == Driver.id)
+            .where(
+                Ticket.vehicle_id == vehicle.id,
+                Driver.company_id == self.company_id,
+            )
             .order_by(desc(Ticket.id))
             .limit(3)
         )
@@ -1373,6 +1462,7 @@ class CopilotToolExecutor:
                 select(Asset)
                 .where(
                     Asset.current_vehicle_id == vehicle.id,
+                    Asset.company_id == self.company_id,
                     Asset.asset_type == AssetType.GPS_DEVICE
                 )
                 .limit(1)
@@ -1595,10 +1685,6 @@ class CopilotToolExecutor:
                 "availability_status": "AVAILABLE" if is_available else ("BUSY_ON_TRIP" if is_busy else "INACTIVE"),
                 "active_trip": active_trip_info
             }
-            # Privacy & Data Minimization (Phase 5):
-            # Only include phone number if search term explicitly included digits/contact search
-            if search and any(c.isdigit() for c in search) and d.phone_number and search.strip() in d.phone_number:
-                rec["phone_number"] = d.phone_number
 
             records.append(rec)
 
@@ -2050,7 +2136,8 @@ class CopilotToolExecutor:
         if not vehicle:
             return json.dumps({"error": f"Vehicle {vehicle_id} not found in your fleet."})
 
-        trips = await self.uow.repositories.trip.get_trips_by_vehicle(vehicle_id, limit=5)
+        raw_trips = await self.uow.repositories.trip.get_trips_by_vehicle(vehicle_id, limit=5)
+        trips = [t for t in raw_trips if t.company_id == self.company_id]
         summary = {
             "vehicle_id": vehicle.id,
             "registration_number": vehicle.registration_number,
@@ -2174,8 +2261,14 @@ class CopilotToolExecutor:
                 stmt = stmt.where(Expense.category == category.upper())
 
         if vehicle_id is not None:
+            veh = await session.get(Vehicle, int(vehicle_id))
+            if not veh or veh.company_id != self.company_id:
+                raise PermissionError("Unauthorized access to vehicle outside your fleet.")
             stmt = stmt.where(Expense.vehicle_id == int(vehicle_id))
         if driver_id is not None:
+            drv = await session.get(Driver, int(driver_id))
+            if not drv or drv.company_id != self.company_id:
+                raise PermissionError("Unauthorized access to driver outside your fleet.")
             stmt = stmt.where(Expense.driver_id == int(driver_id))
 
         stmt = stmt.order_by(desc(Expense.expense_date)).limit(min(limit or 10, 50))

@@ -41,22 +41,26 @@ class AssetService:
         business_id = event.entity_id
 
         if event.event_type == EventType.ASSET_REGISTERED:
-            await self._record_asset_registered(business_id, payload, str(event.id))
+            await self._record_asset_registered(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.ASSET_INSTALLED:
-            await self._record_asset_installed(business_id, payload, str(event.id))
+            await self._record_asset_installed(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.ASSET_REMOVED:
-            await self._record_asset_removed(business_id, payload, str(event.id))
+            await self._record_asset_removed(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.ASSET_CALIBRATED:
-            await self._record_asset_calibrated(business_id, payload, str(event.id))
+            await self._record_asset_calibrated(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.ASSET_REPAIRED:
-            await self._record_asset_repaired(business_id, payload, str(event.id))
+            await self._record_asset_repaired(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.ASSET_REPLACED:
-            await self._record_asset_replaced(business_id, payload, str(event.id))
+            await self._record_asset_replaced(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.ASSET_RETIRED:
-            await self._record_asset_retired(business_id, payload, str(event.id))
+            await self._record_asset_retired(business_id, payload, str(event.id), company_id=event.company_id)
 
-    async def _record_asset_registered(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_asset_registered(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         asset = await self.uow.repositories.asset.get_asset_by_business_id(business_id)
+        if asset and company_id is not None and asset.company_id != company_id:
+            return
         
         asset_type_str = payload.get("asset_type", "OTHER")
         try:
@@ -65,8 +69,11 @@ class AssetService:
             asset_type = AssetType.OTHER
             
         if not asset:
+            if not company_id:
+                return
             asset = Asset(
                 business_id=business_id,
+                company_id=company_id,
                 asset_type=asset_type,
                 installation_status=AssetInstallationStatus.REGISTERED,
                 operational_status=AssetOperationalStatus.OK,
@@ -83,9 +90,11 @@ class AssetService:
 
         await self.uow.repositories.asset.upsert_asset(asset)
         
-    async def _record_asset_installed(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_asset_installed(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         asset = await self.uow.repositories.asset.get_asset_by_business_id(business_id)
-        if not asset:
+        if not asset or (company_id is not None and asset.company_id != company_id):
             return
 
         asset.installation_status = AssetInstallationStatus.INSTALLED
@@ -96,9 +105,11 @@ class AssetService:
         
         await self._append_history_record(asset.id, AssetHistoryCategory.INSTALLED, payload, origin_id)
 
-    async def _record_asset_removed(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_asset_removed(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         asset = await self.uow.repositories.asset.get_asset_by_business_id(business_id)
-        if not asset:
+        if not asset or (company_id is not None and asset.company_id != company_id):
             return
             
         asset.installation_status = AssetInstallationStatus.IN_STORAGE
@@ -109,9 +120,11 @@ class AssetService:
         
         await self._append_history_record(asset.id, AssetHistoryCategory.REMOVED, payload, origin_id)
 
-    async def _record_asset_calibrated(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_asset_calibrated(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         asset = await self.uow.repositories.asset.get_asset_by_business_id(business_id)
-        if not asset:
+        if not asset or (company_id is not None and asset.company_id != company_id):
             return
             
         if "firmware_version" in payload:
@@ -120,23 +133,29 @@ class AssetService:
 
         await self._append_history_record(asset.id, AssetHistoryCategory.CALIBRATED, payload, origin_id)
         
-    async def _record_asset_repaired(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_asset_repaired(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         asset = await self.uow.repositories.asset.get_asset_by_business_id(business_id)
-        if not asset:
+        if not asset or (company_id is not None and asset.company_id != company_id):
             return
             
         await self._append_history_record(asset.id, AssetHistoryCategory.REPAIRED, payload, origin_id)
 
-    async def _record_asset_replaced(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_asset_replaced(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         asset = await self.uow.repositories.asset.get_asset_by_business_id(business_id)
-        if not asset:
+        if not asset or (company_id is not None and asset.company_id != company_id):
             return
             
         await self._append_history_record(asset.id, AssetHistoryCategory.REPLACED, payload, origin_id)
 
-    async def _record_asset_retired(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_asset_retired(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         asset = await self.uow.repositories.asset.get_asset_by_business_id(business_id)
-        if not asset:
+        if not asset or (company_id is not None and asset.company_id != company_id):
             return
             
         asset.installation_status = AssetInstallationStatus.RETIRED

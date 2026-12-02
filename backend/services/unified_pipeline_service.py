@@ -50,9 +50,10 @@ class UnifiedPipelineService:
         Process a document upload through the unified pipeline.
         Returns the stored URL and extracted fields (if OCR succeeded).
         """
-        # Read file bytes once upfront so both upload and OCR can use them
-        # without re-reading an exhausted UploadFile stream.
-        file_content = await file.read()
+        # Read file bytes once upfront (bounded against memory exhaustion) so both upload
+        # and OCR can use them without re-reading an exhausted UploadFile stream.
+        from services.file_upload_service import read_bounded_file, MAX_FILE_SIZE_BYTES
+        file_content = await read_bounded_file(file, MAX_FILE_SIZE_BYTES)
         file_content_type = file.content_type or "image/jpeg"
         await file.seek(0)
 

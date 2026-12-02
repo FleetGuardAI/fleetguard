@@ -108,66 +108,76 @@ class TripService:
             await self._record_trip_started(
                 trip_business_id=trip_business_id,
                 payload=payload,
-                origin_id=str(event.id)
+                origin_id=str(event.id),
+                company_id=event.company_id,
             )
             
         elif event.event_type == EventType.TRIP_PAUSED:
             await self._record_trip_paused(
                 trip_business_id=trip_business_id,
                 payload=payload,
-                origin_id=str(event.id)
+                origin_id=str(event.id),
+                company_id=event.company_id,
             )
 
         elif event.event_type == EventType.TRIP_RESUMED:
             await self._record_trip_resumed(
                 trip_business_id=trip_business_id,
                 payload=payload,
-                origin_id=str(event.id)
+                origin_id=str(event.id),
+                company_id=event.company_id,
             )
 
         elif event.event_type == EventType.TRIP_COMPLETED:
             await self._record_trip_completed(
                 trip_business_id=trip_business_id,
                 payload=payload,
-                origin_id=str(event.id)
+                origin_id=str(event.id),
+                company_id=event.company_id,
             )
 
         elif event.event_type == EventType.TRIP_CANCELLED:
             await self._record_trip_cancelled(
                 trip_business_id=trip_business_id,
                 payload=payload,
-                origin_id=str(event.id)
+                origin_id=str(event.id),
+                company_id=event.company_id,
             )
 
         elif event.event_type == EventType.TRIP_DRIVER_ASSIGNED:
             await self._record_trip_driver_assigned(
                 trip_business_id=trip_business_id,
                 payload=payload,
-                origin_id=str(event.id)
+                origin_id=str(event.id),
+                company_id=event.company_id,
             )
 
         elif event.event_type == EventType.TRIP_VEHICLE_ASSIGNED:
             await self._record_trip_vehicle_assigned(
                 trip_business_id=trip_business_id,
                 payload=payload,
-                origin_id=str(event.id)
+                origin_id=str(event.id),
+                company_id=event.company_id,
             )
 
     async def _record_trip_created(
         self, trip_business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
     ) -> None:
-        effective_company_id = company_id or payload.get("company_id")
+        if not company_id:
+            return
         trip = await self.uow.repositories.trip.get_trip_by_business_id(trip_business_id)
+        if trip and trip.company_id != company_id:
+            return
         if not trip:
             trip = Trip(
                 trip_id=trip_business_id,
-                company_id=effective_company_id,
+                company_id=company_id,
                 status=TripStatus.CREATED,
                 origin_type="verified_event",
                 origin_id=origin_id
             )
-        elif effective_company_id and not trip.company_id:
-            trip.company_id = effective_company_id
+        elif not trip.company_id:
+            trip.company_id = company_id
             
         trip.origin_location = payload.get("origin_location", trip.origin_location)
         trip.destination_location = payload.get("destination_location", trip.destination_location)
@@ -203,9 +213,11 @@ class TripService:
 
         await self.uow.repositories.trip.upsert_trip(trip)
         
-    async def _record_trip_started(self, trip_business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_trip_started(
+        self, trip_business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         trip = await self.uow.repositories.trip.get_trip_by_business_id(trip_business_id)
-        if not trip:
+        if not trip or (company_id is not None and trip.company_id != company_id):
             return
 
         # Terminal state protection against replay or invalid transitions
@@ -224,9 +236,11 @@ class TripService:
         
         await self.uow.repositories.trip.upsert_trip(trip)
 
-    async def _record_trip_paused(self, trip_business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_trip_paused(
+        self, trip_business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         trip = await self.uow.repositories.trip.get_trip_by_business_id(trip_business_id)
-        if not trip or trip.status != TripStatus.IN_PROGRESS:
+        if not trip or (company_id is not None and trip.company_id != company_id) or trip.status != TripStatus.IN_PROGRESS:
             return
             
         trip.status = TripStatus.PAUSED
@@ -234,9 +248,11 @@ class TripService:
         trip.origin_id = origin_id
         await self.uow.repositories.trip.upsert_trip(trip)
 
-    async def _record_trip_resumed(self, trip_business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_trip_resumed(
+        self, trip_business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         trip = await self.uow.repositories.trip.get_trip_by_business_id(trip_business_id)
-        if not trip or trip.status != TripStatus.PAUSED:
+        if not trip or (company_id is not None and trip.company_id != company_id) or trip.status != TripStatus.PAUSED:
             return
 
         trip.status = TripStatus.IN_PROGRESS
@@ -244,9 +260,11 @@ class TripService:
         trip.origin_id = origin_id
         await self.uow.repositories.trip.upsert_trip(trip)
         
-    async def _record_trip_completed(self, trip_business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_trip_completed(
+        self, trip_business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         trip = await self.uow.repositories.trip.get_trip_by_business_id(trip_business_id)
-        if not trip:
+        if not trip or (company_id is not None and trip.company_id != company_id):
             return
 
         # Terminal state protection
@@ -268,9 +286,11 @@ class TripService:
             
         await self.uow.repositories.trip.upsert_trip(trip)
         
-    async def _record_trip_cancelled(self, trip_business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_trip_cancelled(
+        self, trip_business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         trip = await self.uow.repositories.trip.get_trip_by_business_id(trip_business_id)
-        if not trip:
+        if not trip or (company_id is not None and trip.company_id != company_id):
             return
 
         # Cannot cancel a completed trip
@@ -282,9 +302,11 @@ class TripService:
         trip.origin_id = origin_id
         await self.uow.repositories.trip.upsert_trip(trip)
 
-    async def _record_trip_driver_assigned(self, trip_business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_trip_driver_assigned(
+        self, trip_business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         trip = await self.uow.repositories.trip.get_trip_by_business_id(trip_business_id)
-        if not trip or trip.status in (TripStatus.COMPLETED, TripStatus.CANCELLED):
+        if not trip or (company_id is not None and trip.company_id != company_id) or trip.status in (TripStatus.COMPLETED, TripStatus.CANCELLED):
             return
             
         if "driver_id" in payload:
@@ -293,9 +315,11 @@ class TripService:
             trip.origin_id = origin_id
             await self.uow.repositories.trip.upsert_trip(trip)
 
-    async def _record_trip_vehicle_assigned(self, trip_business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_trip_vehicle_assigned(
+        self, trip_business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         trip = await self.uow.repositories.trip.get_trip_by_business_id(trip_business_id)
-        if not trip or trip.status in (TripStatus.COMPLETED, TripStatus.CANCELLED):
+        if not trip or (company_id is not None and trip.company_id != company_id) or trip.status in (TripStatus.COMPLETED, TripStatus.CANCELLED):
             return
             
         if "vehicle_id" in payload:

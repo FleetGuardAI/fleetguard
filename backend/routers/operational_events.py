@@ -157,8 +157,7 @@ def _handle_service_error(exc: Exception, event_id: uuid.UUID | None = None) -> 
     summary="Submit a new Operational Event",
     description=(
         "Record a new fleet Operational Event. "
-        "The event is stored immediately with PENDING verification status. "
-        "Future milestones will wire dispatch and validation automatically."
+        "Internal pipeline events and system-generated capture methods are forbidden via REST."
     ),
 )
 async def create_event(
@@ -166,11 +165,48 @@ async def create_event(
     service: OperationalEventService = Depends(get_event_service),
     current_user: User = Depends(get_current_user),
 ) -> OperationalEventResponse:
-    """Submit a new fleet Operational Event. Requires authentication."""
+    """Submit a new fleet Operational Event. Requires authentication & role/event-type guardrails."""
+    from models.operational_event import EventType as _ET
+    from models.user import UserRole as _UR
+    from schemas.operational_event import CaptureMethod as _CM
+
+    forbidden_internal_events = {
+        _ET.VALIDATION_SUCCEEDED,
+        _ET.VALIDATION_FAILED,
+        _ET.VALIDATION_DISPUTED,
+        _ET.PROCESSING_COMPLETED,
+        _ET.PROCESSING_FAILED,
+        _ET.EVIDENCE_PACKAGE_READY,
+    }
+    if payload.event_type in forbidden_internal_events:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Internal pipeline event types cannot be submitted externally.",
+        )
+
+    if payload.capture_method == _CM.SYSTEM_GENERATED and current_user.role != _UR.SUPER_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="SYSTEM_GENERATED capture method is restricted to internal workers.",
+        )
+
+    if current_user.role == _UR.DRIVER:
+        privileged_events = {
+            _ET.EXPENSE_APPROVED, _ET.EXPENSE_REJECTED,
+            _ET.DRIVER_REGISTERED, _ET.DRIVER_STATUS_CHANGED, _ET.DRIVER_ASSIGNED, _ET.DRIVER_UNASSIGNED,
+            _ET.VEHICLE_REGISTERED, _ET.VEHICLE_STATUS_CHANGED, _ET.VEHICLE_ASSIGNED, _ET.VEHICLE_UNASSIGNED,
+            _ET.ASSET_REGISTERED, _ET.ASSET_INSTALLED, _ET.ASSET_REMOVED, _ET.ASSET_RETIRED,
+            _ET.TYRE_REGISTERED, _ET.TYRE_RETIRED,
+        }
+        if payload.event_type in privileged_events:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Drivers cannot submit administrative state-mutation events.",
+            )
+
     try:
-        # Set the created_by field to the authenticated user
-        if not payload.created_by:
-            payload.created_by = str(current_user.id)
+        # Derive created_by from the authenticated user (ignore spoofed client created_by)
+        payload.created_by = str(current_user.id)
         return await service.create_event(current_user.company_id, payload)
     except (EventNotFound, EventWriteError) as exc:
         _handle_service_error(exc)
@@ -325,7 +361,10 @@ async def update_event_notes(
     service: OperationalEventService = Depends(get_event_service),
     current_user: User = Depends(get_current_user),
 ) -> OperationalEventResponse:
-    """Update the notes annotation of an Operational Event. Requires authentication."""
+    """Update the notes annotation of an Operational Event. Restricted to management roles."""
+    from models.user import UserRole as _UR
+    if current_user.role == _UR.DRIVER:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions.")
     try:
         return await service.update_notes(event_id, current_user.company_id, payload.notes)
     except (EventNotFound, EventWriteError) as exc:
@@ -343,8 +382,7 @@ async def update_event_notes(
     summary="Update Event Metadata",
     description=(
         "Replace the event_metadata JSONB field of an existing event. "
-        "Intended for the Validation & Enrichment Engine to annotate "
-        "events with processing context."
+        "Restricted to fleet managers and administrators."
     ),
 )
 async def update_event_metadata(
@@ -353,7 +391,10 @@ async def update_event_metadata(
     service: OperationalEventService = Depends(get_event_service),
     current_user: User = Depends(get_current_user),
 ) -> OperationalEventResponse:
-    """Replace the event_metadata of an Operational Event. Requires authentication."""
+    """Replace the event_metadata of an Operational Event. Restricted to management roles."""
+    from models.user import UserRole as _UR
+    if current_user.role not in (_UR.COMPANY_ADMIN, _UR.FLEET_MANAGER, _UR.ADMIN, _UR.SUPER_ADMIN):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions.")
     try:
         return await service.update_metadata(event_id, current_user.company_id, payload.event_metadata)
     except (EventNotFound, EventWriteError) as exc:

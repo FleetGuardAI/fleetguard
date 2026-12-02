@@ -150,9 +150,12 @@ async def get_evidence_url(
             raise HTTPException(status_code=404, detail="No storage path associated with this evidence")
             
         from services.file_upload_service import storage_service
-        signed_url = storage_service.create_signed_url(storage_path)
+        signed_url = storage_service.create_signed_url(
+            storage_path,
+            expected_company_id=event.company_id or current_user.company_id,
+        )
         if not signed_url:
-            raise HTTPException(status_code=500, detail="Could not generate signed URL")
+            raise HTTPException(status_code=403, detail="Unauthorized or invalid storage path for evidence")
             
         return {"signed_url": signed_url}
         

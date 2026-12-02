@@ -32,7 +32,7 @@ from models.asset_domain import (
     Asset, AssetType, AssetInstallationStatus,
     AssetOperationalStatus, ConnectionStatus, ConnectionType
 )
-from models.user import User
+from models.user import User, UserRole
 from schemas.fuel_log import FuelLogCreate, FuelLogResponse, FuelAlertResponse, FuelChartData
 from schemas.fuel_domain import (
     FuelTransactionCreate,
@@ -44,12 +44,31 @@ from schemas.fuel_domain import (
     FuelSensorCalibrationRequest,
     FuelTheftAlertItem
 )
-from services.auth_service import get_current_user
+from services.auth_service import get_current_user, requires_role
 from services.odometer_service import OdometerService
 
 logger = logging.getLogger("fleetguard.fuel")
 
 router = APIRouter(prefix="/fuel", tags=["Fuel Intelligence & Telematics"])
+
+_FUEL_ADMIN_ROLES = (
+    UserRole.COMPANY_ADMIN,
+    UserRole.FLEET_MANAGER,
+    UserRole.DISPATCHER,
+    UserRole.ACCOUNTANT,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
+)
+
+
+def _sanitize_csv_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula injection payloads (OWASP CSV Injection)."""
+    if not isinstance(value, str):
+        return value
+    stripped = value.lstrip()
+    if stripped.startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
+        return "'" + value
+    return value
 
 
 class ResolveAlertRequest(BaseModel):
@@ -107,7 +126,7 @@ async def get_fuel_dashboard_kpis(
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> FuelDashboardKPIs:
     """
     Get aggregated high-level KPIs for the Fuel Intelligence Dashboard.
@@ -280,7 +299,7 @@ async def list_fuel_transactions_with_details(
 async def create_fuel_transaction(
     payload: FuelTransactionCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> FuelTransactionResponse:
     """
     Record a manual fuel transaction.
@@ -600,7 +619,7 @@ async def list_fuel_sensors(
 async def register_fuel_sensor(
     payload: FuelSensorCreateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> dict:
     """
     Register a new physical capacitive/ultrasonic fuel level sensor.
@@ -664,7 +683,7 @@ async def calibrate_fuel_sensor(
     sensor_id: int,
     payload: FuelSensorCalibrationRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> dict:
     """Update sensor calibration table (empty/full references and interpolation points)."""
     sensor = await db.get(Asset, sensor_id)
@@ -685,7 +704,7 @@ async def calibrate_fuel_sensor(
 async def test_sensor_connection(
     sensor_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> dict:
     """Test connection and telemetry handshake with fuel sensor."""
     sensor = await db.get(Asset, sensor_id)
@@ -783,7 +802,7 @@ async def get_fuel_alerts(
 async def acknowledge_fuel_alert(
     alert_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> dict:
     """Acknowledge a fuel theft alert."""
     log = await db.get(FuelLog, alert_id)
@@ -803,7 +822,7 @@ async def resolve_fuel_alert(
     alert_id: int,
     payload: ResolveAlertRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> dict:
     """Resolve a fuel theft alert with audit notes."""
     log = await db.get(FuelLog, alert_id)
@@ -829,7 +848,7 @@ async def resolve_fuel_alert(
 async def get_fuel_analytics(
     days: int = Query(30, ge=1, le=180),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> dict:
     """
     Get time-series consumption and expenditure trends plus vehicle efficiency rankings.
@@ -904,7 +923,7 @@ async def get_fuel_analytics(
 async def export_fuel_report_csv(
     period: str = Query("30d"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> Response:
     """Export fuel transactions and refuel audit logs as a downloadable CSV."""
     company_id = current_user.company_id
@@ -945,17 +964,17 @@ async def export_fuel_report_csv(
         writer.writerow([
             tx.id,
             tx.timestamp.strftime("%Y-%m-%d %H:%M:%S") if tx.timestamp else "",
-            plate or f"Vehicle #{tx.vehicle_id}",
-            driver or "N/A",
-            tx.fuel_type or "DIESEL",
+            _sanitize_csv_cell(plate or f"Vehicle #{tx.vehicle_id}"),
+            _sanitize_csv_cell(driver or "N/A"),
+            _sanitize_csv_cell(tx.fuel_type or "DIESEL"),
             tx.amount_liters,
             tx.price_per_liter or "",
             tx.total_cost or "",
             tx.odometer or "",
-            tx.station or "",
-            tx.origin_type or "MANUAL_ENTRY",
-            tx.reconciliation_status or "UNMATCHED",
-            tx.receipt_url or ""
+            _sanitize_csv_cell(tx.station or ""),
+            _sanitize_csv_cell(tx.origin_type or "MANUAL_ENTRY"),
+            _sanitize_csv_cell(tx.reconciliation_status or "UNMATCHED"),
+            _sanitize_csv_cell(tx.receipt_url or ""),
         ])
 
     csv_data = output.getvalue()
@@ -1040,7 +1059,7 @@ async def get_fuel_chart_data(
 async def ingest_fuel_reading(
     payload: FuelLogCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> FuelLogResponse:
     """Ingest a single fuel reading with EMA smoothing and theft detection."""
     vehicle = await db.get(Vehicle, payload.truck_id)

@@ -40,6 +40,34 @@ class PaymentRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    async def _validate_tenant_links(
+        self,
+        company_id: int,
+        *,
+        driver_id: Optional[int] = None,
+        vendor_id: Optional[int] = None,
+        vehicle_id: Optional[int] = None,
+        trip_id: Optional[int] = None,
+        expense_id: Optional[int] = None,
+        advance_id: Optional[int] = None,
+        payout_request_id: Optional[int] = None,
+    ) -> None:
+        """Verify all referenced foreign-key entities belong to the calling tenant."""
+        checks = [
+            (driver_id, Driver, "driver"),
+            (vendor_id, Vendor, "vendor"),
+            (vehicle_id, Vehicle, "vehicle"),
+            (trip_id, Trip, "trip"),
+            (expense_id, Expense, "expense"),
+            (advance_id, DriverAdvance, "advance"),
+            (payout_request_id, PayoutRequest, "payout_request"),
+        ]
+        for entity_id, model_cls, label in checks:
+            if entity_id is not None:
+                obj = await self.db.get(model_cls, entity_id)
+                if not obj or getattr(obj, "company_id", None) != company_id:
+                    raise ValueError(f"Referenced {label} #{entity_id} does not belong to your company")
+
     # ─── ANALYTICS & KPIS ─────────────────────────────────────────────────────
 
     async def get_analytics(self, company_id: Optional[int] = None) -> Dict[str, Any]:
@@ -431,6 +459,16 @@ class PaymentRepository:
         initiated_by: str
     ) -> PaymentTransaction:
         """Create authoritative transaction record with automatic ledger posting."""
+        await self._validate_tenant_links(
+            company_id,
+            driver_id=data.driver_id,
+            vendor_id=data.vendor_id,
+            vehicle_id=data.vehicle_id,
+            trip_id=data.trip_id,
+            expense_id=data.expense_id,
+            advance_id=data.advance_id,
+            payout_request_id=data.payout_request_id,
+        )
         net = data.net_amount
         if net is None:
             net = float(data.gross_amount) - float(data.deductions or 0.0) + float(data.adjustments or 0.0)
@@ -577,6 +615,14 @@ class PaymentRepository:
         data: PayoutRequestCreateRequest,
         requested_by: str
     ) -> PayoutRequest:
+        await self._validate_tenant_links(
+            company_id,
+            driver_id=data.driver_id,
+            vendor_id=data.vendor_id,
+            vehicle_id=data.vehicle_id,
+            trip_id=data.trip_id,
+            expense_id=data.expense_id,
+        )
         req = PayoutRequest(
             company_id=company_id,
             request_type=data.request_type,
@@ -745,6 +791,11 @@ class PaymentRepository:
         d = await self.db.get(Driver, data.driver_id)
         if not d or (d.company_id is not None and d.company_id != company_id):
             raise LookupError("Driver not found in this fleet company.")
+        await self._validate_tenant_links(
+            company_id,
+            vehicle_id=data.vehicle_id,
+            trip_id=data.trip_id,
+        )
 
         now = datetime.now(timezone.utc)
         adv = DriverAdvance(
@@ -811,6 +862,10 @@ class PaymentRepository:
             raise ValueError("This driver advance has already been fully settled.")
         if float(settle_amount) <= 0:
             raise ValueError("Settlement amount must be strictly greater than zero.")
+        await self._validate_tenant_links(
+            adv.company_id,
+            expense_id=expense_id,
+        )
 
         settle_val = min(float(settle_amount), float(adv.remaining_balance))
         new_settled = float(adv.settled_amount) + settle_val

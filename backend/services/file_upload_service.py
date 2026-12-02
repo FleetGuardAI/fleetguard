@@ -1,4 +1,4 @@
-﻿"""
+"""
 FleetGuard â€” File Upload Service
 FG-SEC-007: Deep structural file validation, metadata sanitization,
 decompression bomb prevention, and server-controlled storage paths.
@@ -598,11 +598,32 @@ class StorageService:
         ext = clean_path.rsplit(".", 1)[-1] if "." in clean_path else ""
         return ext in SAFE_RASTER_IMAGE_EXTENSIONS
 
+    def _is_valid_storage_path(self, object_path: str, expected_company_id: Optional[int] = None) -> bool:
+        """Validate object key against path traversal, URL smuggling, and cross-tenant prefix mismatch."""
+        if not object_path or not isinstance(object_path, str):
+            return False
+        raw = object_path.strip()
+        if not raw or "\x00" in raw or "\\" in raw or raw.startswith("/") or "://" in raw:
+            return False
+        lowered = raw.lower()
+        if "%2e" in lowered or "%2f" in lowered or "%5c" in lowered:
+            return False
+        segments = [seg for seg in raw.split("/") if seg]
+        if any(seg in (".", "..") for seg in segments):
+            return False
+        if expected_company_id is not None:
+            for seg in segments:
+                m = re.fullmatch(r"company_(\d+)", seg)
+                if m and int(m.group(1)) != int(expected_company_id):
+                    return False
+        return True
+
     def create_signed_url(
         self,
         object_path: str,
         expires_in: int = 3600,
-        download: Optional[Union[bool, str]] = None
+        download: Optional[Union[bool, str]] = None,
+        expected_company_id: Optional[int] = None,
     ) -> Optional[str]:
         """
         Generate temporary signed URL with resource-type-specific delivery policy.
@@ -615,8 +636,16 @@ class StorageService:
            - Delivered inline (download=False) by default to preserve legitimate preview
              workflows in web dashboard and mobile app (driver avatars, vehicle photos, trip selfies).
            - Forced as attachment if explicitly requested with download=True.
+        3. Path traversal and cross-tenant ``company_<id>/`` object paths are rejected.
         """
         if not object_path:
+            return None
+
+        if not self._is_valid_storage_path(object_path, expected_company_id=expected_company_id):
+            logger.warning(
+                "Blocked unsafe or cross-tenant signed URL request (expected_company_id=%s)",
+                expected_company_id,
+            )
             return None
 
         # FG-SEC-027: Cap maximum lifetime to 3,600s (1 hour) to eliminate prolonged exposure risk
@@ -655,48 +684,69 @@ class StorageService:
     def create_preview_signed_url(
         self,
         object_path: str,
-        expires_in: int = 900
+        expires_in: int = 900,
+        expected_company_id: Optional[int] = None,
     ) -> Optional[str]:
         """Generate signed URL specifically for safe raster image preview in <img> tags (default 15m)."""
-        return self.create_signed_url(object_path, expires_in=min(expires_in, 900), download=False)
+        return self.create_signed_url(
+            object_path,
+            expires_in=min(expires_in, 900),
+            download=False,
+            expected_company_id=expected_company_id,
+        )
 
     def create_attachment_signed_url(
         self,
         object_path: str,
         filename: Optional[str] = None,
-        expires_in: int = 3600
+        expires_in: int = 3600,
+        expected_company_id: Optional[int] = None,
     ) -> Optional[str]:
         """Generate signed URL explicitly forcing attachment download."""
-        return self.create_signed_url(object_path, expires_in=expires_in, download=filename or True)
+        return self.create_signed_url(
+            object_path,
+            expires_in=expires_in,
+            download=filename or True,
+            expected_company_id=expected_company_id,
+        )
 
     async def create_signed_url_async(
         self,
         object_path: str,
         expires_in: int = 3600,
-        download: Optional[Union[bool, str]] = None
+        download: Optional[Union[bool, str]] = None,
+        expected_company_id: Optional[int] = None,
     ) -> Optional[str]:
         """Async wrapper for create_signed_url."""
         import asyncio
-        return await asyncio.to_thread(self.create_signed_url, object_path, expires_in, download)
+        return await asyncio.to_thread(
+            self.create_signed_url, object_path, expires_in, download, expected_company_id
+        )
 
     async def create_preview_signed_url_async(
         self,
         object_path: str,
-        expires_in: int = 900
+        expires_in: int = 900,
+        expected_company_id: Optional[int] = None,
     ) -> Optional[str]:
         """Async wrapper for create_preview_signed_url."""
         import asyncio
-        return await asyncio.to_thread(self.create_preview_signed_url, object_path, expires_in)
+        return await asyncio.to_thread(
+            self.create_preview_signed_url, object_path, expires_in, expected_company_id
+        )
 
     async def create_attachment_signed_url_async(
         self,
         object_path: str,
         filename: Optional[str] = None,
-        expires_in: int = 3600
+        expires_in: int = 3600,
+        expected_company_id: Optional[int] = None,
     ) -> Optional[str]:
         """Async wrapper for create_attachment_signed_url."""
         import asyncio
-        return await asyncio.to_thread(self.create_attachment_signed_url, object_path, filename, expires_in)
+        return await asyncio.to_thread(
+            self.create_attachment_signed_url, object_path, filename, expires_in, expected_company_id
+        )
 
     async def delete_file(self, object_path: str) -> bool:
         if not object_path:

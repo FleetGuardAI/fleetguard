@@ -9,9 +9,10 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import List, Optional, Union
-from jose import jwt, JWTError
+import jwt
 
 from database import get_db
+from config import settings
 from models.vehicle_domain import Vehicle
 from repositories.fuel_repository import FuelRepository
 from schemas.fuel_domain import FuelTransactionResponse, FuelStateResponse, FuelHistoryResponse
@@ -49,12 +50,12 @@ async def get_fuel_caller(
     # 1. Check for dedicated Admin token signed by ADMIN_JWT_SECRET
     try:
         admin_secret = get_admin_jwt_secret()
-        payload = jwt.decode(token, admin_secret, algorithms=["HS256"])
+        payload = jwt.decode(token, admin_secret, algorithms=[settings.ALGORITHM], leeway=10)
         if payload.get("token_type") == "admin_access" and payload.get("admin_id") is not None:
             admin_id = int(payload.get("admin_id"))
             token_jti = payload.get("jti")
             from services.admin_auth_service import is_admin_token_revoked
-            if is_admin_token_revoked(token_jti, admin_id=admin_id):
+            if is_admin_token_revoked(token_jti, admin_id=admin_id, token_iat=payload.get("iat")):
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Admin token has been revoked",

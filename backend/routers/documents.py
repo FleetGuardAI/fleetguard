@@ -22,6 +22,7 @@ logger = logging.getLogger("fleetguard.routers.documents")
 from database import get_db
 from models.document import DocumentStorageStatus, Document, DocumentVerificationStatus
 from models.notification import NotificationCategory
+from services.auth_service import requires_role
 from schemas.document import (
     DocumentResponse,
     DocumentUpdate,
@@ -364,7 +365,6 @@ async def upload_document(
     norm_cat = category.strip() if category else None
 
     if current_user.role == UserRole.DRIVER:
-        from models.driver_domain import Driver
         drv_res = await db.execute(select(Driver).where(Driver.user_id == current_user.id))
         own_driver = drv_res.scalar_one_or_none()
         if not own_driver:
@@ -376,6 +376,16 @@ async def upload_document(
         norm_target_type = "DRIVER"
         target_id = str(own_driver.id)
 
+    if target_id and norm_target_type and str(target_id).isdigit() and current_user.role != UserRole.SUPER_ADMIN:
+        tid = int(target_id)
+        if norm_target_type == "DRIVER":
+            drv = await db.get(Driver, tid)
+            if not drv or drv.company_id != current_user.company_id:
+                raise HTTPException(status_code=403, detail="Target driver does not belong to your company")
+        elif norm_target_type == "VEHICLE":
+            veh = await db.get(Vehicle, tid)
+            if not veh or veh.company_id != current_user.company_id:
+                raise HTTPException(status_code=403, detail="Target vehicle does not belong to your company")
     try:
         doc_resp = await service.upload_document(
             file=file,
@@ -649,7 +659,7 @@ async def list_documents(
 
                     expiry_val = str(getattr(veh, exp_attr, None)) if exp_attr else None
                     det_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"v_{veh.id}_{cat}")
-                    signed_url = storage_service.create_signed_url(url) or url
+                    signed_url = storage_service.create_signed_url(url, expected_company_id=veh.company_id) or url
                     days_rem, exp_st = compute_expiry_status(expiry_val)
 
                     doc_item = DocumentResponse(
@@ -710,7 +720,7 @@ async def list_documents(
 
                     expiry_val = str(getattr(drv, exp_attr, None)) if exp_attr else None
                     det_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"d_{drv.id}_{attr}")
-                    signed_url = storage_service.create_signed_url(url) or url
+                    signed_url = storage_service.create_signed_url(url, expected_company_id=drv.company_id) or url
                     days_rem, exp_st = compute_expiry_status(expiry_val)
 
                     doc_item = DocumentResponse(
@@ -800,7 +810,8 @@ async def ocr_driver_license(
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"License OCR failed unexpectedly: {e}")
+        raise HTTPException(status_code=500, detail="Unable to process the document. Please try again.")
         
     text = result.text or ""
     fields = result.extracted_fields
@@ -1044,7 +1055,7 @@ async def list_driver_documents(
     results = []
     for doc in docs:
         resp = DocumentResponse.model_validate(doc)
-        signed_url = storage_service.create_signed_url(doc.storage_path)
+        signed_url = storage_service.create_signed_url(doc.storage_path, expected_company_id=doc.company_id)
         resp.storage_path = signed_url if signed_url else doc.storage_path
         results.append(resp)
     return results
@@ -1095,16 +1106,23 @@ async def verify_document(
     # If it's a driver document, re-evaluate the overall driver verification status
     if doc.target_type and doc.target_type.upper() == "DRIVER" and doc.target_id and str(doc.target_id).isdigit():
         driver_id = int(doc.target_id)
-        driver_result = await db.execute(select(Driver).where(Driver.id == driver_id))
+        driver_stmt = select(Driver).where(Driver.id == driver_id)
+        if doc.company_id is not None:
+            driver_stmt = driver_stmt.where(Driver.company_id == doc.company_id)
+        driver_result = await db.execute(driver_stmt)
         driver = driver_result.scalar_one_or_none()
         if driver:
             # Re-evaluate logic:
-            # 1. Fetch all docs for this driver
-            all_docs_result = await db.execute(
+            # 1. Fetch all docs for this driver within the same tenant
+            all_docs_stmt = (
                 select(Document)
                 .where(Document.target_id == str(driver_id))
                 .where(func.upper(Document.target_type) == "DRIVER")
-                .order_by(desc(Document.created_at))
+            )
+            if doc.company_id is not None:
+                all_docs_stmt = all_docs_stmt.where(Document.company_id == doc.company_id)
+            all_docs_result = await db.execute(
+                all_docs_stmt.order_by(desc(Document.created_at))
             )
             all_docs = all_docs_result.scalars().all()
             
@@ -1172,7 +1190,7 @@ async def verify_document(
     await db.refresh(doc)
 
     from services.file_upload_service import storage_service
-    signed_url = storage_service.create_signed_url(doc.storage_path)
+    signed_url = storage_service.create_signed_url(doc.storage_path, expected_company_id=doc.company_id)
     return enrich_document_response(doc, signed_url)
 
 

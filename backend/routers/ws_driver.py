@@ -11,7 +11,7 @@ from typing import Dict, List, Optional
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, status, Depends
-from jose import JWTError
+import jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -134,7 +134,7 @@ async def authenticate_ws_token(websocket: WebSocket, token_query: Optional[str]
         if not user_id_str or not token_jti or token_type == "refresh":
             return None
         user_id = int(user_id_str)
-    except (JWTError, ValueError, TypeError):
+    except (jwt.PyJWTError, ValueError, TypeError):
         return None
 
     now = datetime.now(timezone.utc)

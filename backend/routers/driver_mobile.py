@@ -244,14 +244,29 @@ async def get_optional_driver(
     authorization: Optional[str] = Header(None),
     db: AsyncSession = Depends(get_db)
 ) -> Optional[Driver]:
-    """Extract authenticated driver if a valid Bearer token is provided."""
+    """Extract authenticated driver if a valid, unrevoked access Bearer token is provided."""
     if not authorization or not authorization.startswith("Bearer "):
         return None
-    token = authorization.split(" ")[1]
+    token = authorization.split(" ", 1)[1]
     try:
+        from models.auth_session import AuthSession
         payload = decode_access_token(token)
+        if payload.get("type") == "refresh":
+            return None
         user_id = int(payload.get("sub", 0))
-        if not user_id:
+        token_jti = payload.get("jti")
+        if not user_id or not token_jti:
+            return None
+        now = datetime.now(timezone.utc)
+        sess_res = await db.execute(
+            select(AuthSession).where(
+                AuthSession.session_jti == token_jti,
+                AuthSession.user_id == user_id,
+                AuthSession.revoked_at.is_(None),
+                AuthSession.expires_at > now,
+            )
+        )
+        if sess_res.scalar_one_or_none() is None:
             return None
         result = await db.execute(select(Driver).where(Driver.user_id == user_id))
         return result.scalar_one_or_none()
@@ -287,7 +302,9 @@ async def find_driver_by_phone(phone: str, db: AsyncSession) -> Optional[Driver]
 
 
 @router.post("/verify-invite", response_model=VerifyInviteResponse)
+@limiter.limit("20/minute")
 async def verify_invite(
+    request: Request,
     payload: VerifyInviteRequest,
     db: AsyncSession = Depends(get_db),
 ) -> VerifyInviteResponse:
@@ -313,7 +330,9 @@ async def verify_invite(
 
 
 @router.post("/qr/resolve", response_model=ResolveQrResponse)
+@limiter.limit("20/minute")
 async def resolve_qr_code(
+    request: Request,
     payload: ResolveQrRequest,
     db: AsyncSession = Depends(get_db),
     auth_driver: Optional[Driver] = Depends(get_optional_driver),
@@ -346,12 +365,10 @@ async def resolve_qr_code(
             message="The fleet associated with this QR code is inactive."
         )
 
-    # Resolve driver: from authenticated session or phone number if supplied
+    # Only resolve sensitive fleet-membership status when caller is authenticated
     driver = auth_driver
-    if driver is None and payload.phone_number:
-        driver = await find_driver_by_phone(payload.phone_number, db)
 
-    # Case 1: Driver is identified
+    # Case 1: Driver is authenticated
     if driver is not None:
         # Check if driver belongs to the scanned fleet
         if driver.company_id == invite.company_id:
@@ -471,21 +488,16 @@ async def verify_otp(
     otp_provider = get_otp_provider()
 
     if payload.msg91_token:
-        result = await otp_provider.verify_access_token(payload.msg91_token)
+        result = await otp_provider.verify_access_token(
+            payload.msg91_token,
+            expected_identifier=canonical_phone,
+            db=db,
+        )
         if not result.success:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=result.message or "Invalid or expired MSG91 OTP token.",
+                detail=result.message or "Invalid or expired OTP access token."
             )
-        if result.verified_identifier:
-            from services.otp_service import normalize_identifier
-            ver_norm = normalize_identifier(result.verified_identifier)
-            req_norm = normalize_identifier(canonical_phone)
-            if len(ver_norm) >= 10 and len(req_norm) >= 10 and ver_norm[-10:] != req_norm[-10:]:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="OTP token does not match the submitted phone number.",
-                )
     else:
         if not payload.req_id or not payload.otp_code:
             raise HTTPException(
@@ -1014,9 +1026,12 @@ async def upload_document(
             storage_path = await storage_service.upload_file(
                 file=file,
                 folder="pod",
-                filename=storage_filename
+                filename=storage_filename,
+                company_id=driver.company_id,
             )
-            signed_url = await storage_service.create_signed_url_async(storage_path) or storage_path
+            signed_url = await storage_service.create_signed_url_async(
+                storage_path, expected_company_id=driver.company_id
+            ) or storage_path
 
             # Lightweight Document record creation
             try:
@@ -1146,7 +1161,7 @@ async def upload_document(
             await db.refresh(driver)
             logger.info("[UPLOAD DEBUG] database insert/update completed")
 
-        signed_url = storage_service.create_signed_url(url) or url
+        signed_url = storage_service.create_signed_url(url, expected_company_id=driver.company_id) or url
 
         result = {
             "message": f"{document_type} uploaded successfully",
@@ -1192,7 +1207,9 @@ async def get_my_documents(
     from services.document_service import enrich_document_response
     results = []
     for doc in latest_by_category.values():
-        signed_url = storage_service.create_signed_url(doc.storage_path)
+        signed_url = storage_service.create_signed_url(
+            doc.storage_path, expected_company_id=doc.company_id or driver.company_id
+        )
         results.append(enrich_document_response(doc, signed_url))
 
     return results
@@ -1356,15 +1373,27 @@ def _driver_to_response(driver: Driver) -> DriverProfileResponse:
         name=driver.name,
         phone_number=driver.phone_number,
         age=driver.age,
-        avatar_url=storage_service.create_signed_url(driver.avatar_url or driver.selfie_url),
+        avatar_url=storage_service.create_signed_url(
+            driver.avatar_url or driver.selfie_url, expected_company_id=driver.company_id
+        ),
         company_id=driver.company_id,
         company_name=driver.company.company_name if driver.company else None,
         license_number=driver.license_number,
-        license_front_url=storage_service.create_signed_url(driver.license_front_url),
-        license_back_url=storage_service.create_signed_url(driver.license_back_url),
-        aadhaar_front_url=storage_service.create_signed_url(driver.aadhaar_front_url),
-        aadhaar_back_url=storage_service.create_signed_url(driver.aadhaar_back_url),
-        selfie_url=storage_service.create_signed_url(driver.selfie_url),
+        license_front_url=storage_service.create_signed_url(
+            driver.license_front_url, expected_company_id=driver.company_id
+        ),
+        license_back_url=storage_service.create_signed_url(
+            driver.license_back_url, expected_company_id=driver.company_id
+        ),
+        aadhaar_front_url=storage_service.create_signed_url(
+            driver.aadhaar_front_url, expected_company_id=driver.company_id
+        ),
+        aadhaar_back_url=storage_service.create_signed_url(
+            driver.aadhaar_back_url, expected_company_id=driver.company_id
+        ),
+        selfie_url=storage_service.create_signed_url(
+            driver.selfie_url, expected_company_id=driver.company_id
+        ),
         verification_status=driver.verification_status.value if driver.verification_status else None,
         face_verified=driver.face_verified,
         duty_status=driver.duty_status.value if driver.duty_status else None,

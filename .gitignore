@@ -82,3 +82,9 @@ temp_slide_export/
 qa_slides/
 qa_slides_final/
 assets/cropped_cache/
+
+# -----------------------
+# Runtime Logs
+# -----------------------
+*.log
+backend/debug.log

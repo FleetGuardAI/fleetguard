@@ -21,8 +21,8 @@ from routers.operational_events import get_event_service
 from services.operational_event_service import OperationalEventService
 from models.driver_domain import Driver
 from models.vehicle_domain import Vehicle
-from services.auth_service import get_current_user
-from models.user import User
+from services.auth_service import get_current_user, requires_role
+from models.user import User, UserRole
 from schemas.ticket import (
     TicketCreate,
     TicketUpdate,
@@ -190,7 +190,7 @@ async def approve_or_reject_ticket(
     ticket_id: int,
     payload: TicketApproval,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
     event_service: OperationalEventService = Depends(get_event_service),
 ) -> TicketResponse:
     """

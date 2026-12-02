@@ -44,6 +44,10 @@ from models.payment_domain import Vendor
 from models.trip_domain import Trip
 from models.user import User, UserRole
 from models.vehicle_domain import Vehicle
+from models.driver_domain import Driver
+from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
+from datetime import datetime, timezone
+import uuid
 from schemas.maintenance_domain import (
     BreakdownTicketCreate,
     BreakdownTicketResponse,
@@ -1408,11 +1412,19 @@ async def create_maintenance(
     current_user: User = Depends(_require_non_driver),
 ) -> MaintenanceRecordResponse:
     company_id = current_user.company_id
-
+    # Verify vehicle, driver, and trip belong to caller company
     if payload.vehicle_id:
         vehicle = await db.get(Vehicle, payload.vehicle_id)
         if not vehicle or vehicle.company_id != company_id:
             raise HTTPException(403, "Unauthorized vehicle")
+    if payload.driver_id:
+        driver = await db.get(Driver, payload.driver_id)
+        if not driver or driver.company_id != company_id:
+            raise HTTPException(403, "Unauthorized driver")
+    if payload.trip_id:
+        trip = await db.get(Trip, payload.trip_id)
+        if not trip or trip.company_id != company_id:
+            raise HTTPException(403, "Unauthorized trip")
 
     if payload.driver_id:
         driver = await db.get(Driver, payload.driver_id)
@@ -1546,6 +1558,16 @@ async def update_maintenance(
         if payload.cost < 0:
             raise HTTPException(400, "Maintenance cost cannot be negative.")
         record.cost = payload.cost
+    if payload.trip_id is not None:
+        trip = await db.get(Trip, payload.trip_id)
+        if not trip or trip.company_id != company_id:
+            raise HTTPException(403, "Unauthorized trip")
+        record.trip_id = payload.trip_id
+    if payload.driver_id is not None:
+        driver = await db.get(Driver, payload.driver_id)
+        if not driver or driver.company_id != company_id:
+            raise HTTPException(403, "Unauthorized driver")
+        record.driver_id = payload.driver_id
 
     record.updated_by = _actor_label(current_user)
 

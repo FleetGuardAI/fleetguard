@@ -12,7 +12,7 @@ Tests:
 import uuid
 import pytest
 from datetime import datetime, timezone, timedelta
-from jose import jwt
+import jwt
 from fastapi import HTTPException
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy import select

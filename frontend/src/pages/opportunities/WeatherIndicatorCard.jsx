@@ -15,7 +15,12 @@ export function WeatherIndicatorCard() {
 
     async function loadWeather(latitude, longitude) {
       try {
-        const apiKey = import.meta.env.VITE_OPENWEATHER_API_KEY || 'bff43ba2abb39745eaad7a703ba34259';
+        const apiKey = import.meta.env.VITE_OPENWEATHER_API_KEY;
+        if (!apiKey) {
+          setError('Weather service requires VITE_OPENWEATHER_API_KEY configuration.');
+          setLoading(false);
+          return;
+        }
         const weatherUrl = `https://api.openweathermap.org/data/2.5/weather?lat=${latitude}&lon=${longitude}&appid=${apiKey}&units=metric`;
         const forecastUrl = `https://api.openweathermap.org/data/2.5/forecast?lat=${latitude}&lon=${longitude}&appid=${apiKey}&units=metric`;
 

@@ -178,7 +178,7 @@ async def update_manual_location(
 async def create_vehicle(
     payload: VehicleCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
 ) -> VehicleResponse:
     """Register a new vehicle in the database."""
     reg_num = payload.registration_number or payload.license_plate
@@ -226,7 +226,7 @@ async def update_vehicle(
     vehicle_id: int,
     payload: VehicleUpdated,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
 ) -> VehicleResponse:
     """Update vehicle details."""
     vehicle = await db.get(Vehicle, vehicle_id)
@@ -261,7 +261,7 @@ async def update_vehicle(
 async def delete_vehicle(
     vehicle_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
 ):
     """Delete/archive a vehicle."""
     vehicle = await db.get(Vehicle, vehicle_id)
@@ -279,7 +279,7 @@ async def upload_vehicle_document(
     document_type: str = Form(..., description="rc, insurance, puc, fitness_certificate, permit"),
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
 ):
     """
     Upload a vehicle document (RC, Insurance, PUC, Fitness, Permit).
@@ -332,7 +332,7 @@ async def assign_driver_to_vehicle(
     vehicle_id: int,
     driver_id: int = Query(..., description="Driver ID to assign to this vehicle"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
 ) -> VehicleResponse:
     """Explicitly assign a driver to a vehicle, with fleet isolation checks."""
     vehicle = await db.get(Vehicle, vehicle_id)
@@ -366,7 +366,7 @@ async def assign_driver_to_vehicle(
 async def unassign_driver_from_vehicle(
     vehicle_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN))
 ) -> VehicleResponse:
     """Remove driver assignment from a vehicle."""
     vehicle = await db.get(Vehicle, vehicle_id)

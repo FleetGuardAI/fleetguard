@@ -55,10 +55,10 @@ class VehicleService:
     async def _record_vehicle_registered(
         self, registration_number: str, payload: dict, origin_id: str, company_id: Optional[int] = None
     ) -> None:
-        effective_company_id = payload.get("company_id") or company_id or 1
-        vehicle = await self.uow.repositories.vehicle.get_vehicle_by_registration(registration_number, company_id=effective_company_id)
+        if not company_id:
+            return
+        vehicle = await self.uow.repositories.vehicle.get_vehicle_by_registration(registration_number, company_id=company_id)
         if vehicle:
-            # If already exists, we might just update it or skip
             pass
         else:
             vehicle = Vehicle(
@@ -73,15 +73,18 @@ class VehicleService:
                 status=VehicleStatus.ACTIVE,
                 origin_type="verified_event",
                 origin_id=origin_id,
-                company_id=effective_company_id
+                company_id=company_id
             )
         await self.uow.repositories.vehicle.upsert_vehicle(vehicle)
         
-    async def _record_vehicle_updated(self, registration_number: str, payload: dict, origin_id: str) -> None:
-        company_id = payload.get("company_id")
+    async def _record_vehicle_updated(
+        self, registration_number: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
+        if not company_id:
+            return
         vehicle = await self.uow.repositories.vehicle.get_vehicle_by_registration(registration_number, company_id=company_id)
-        if not vehicle:
-            return # Cannot update a vehicle that doesn't exist
+        if not vehicle or vehicle.company_id != company_id:
+            return
 
         if "make" in payload:
             vehicle.make = payload["make"]
@@ -106,9 +109,10 @@ class VehicleService:
     async def _record_vehicle_status_changed(
         self, registration_number: str, payload: dict, origin_id: str, company_id: Optional[int] = None
     ) -> None:
-        effective_company_id = payload.get("company_id") or company_id or 1
-        vehicle = await self.uow.repositories.vehicle.get_vehicle_by_registration(registration_number, company_id=effective_company_id)
-        if not vehicle:
+        if not company_id:
+            return
+        vehicle = await self.uow.repositories.vehicle.get_vehicle_by_registration(registration_number, company_id=company_id)
+        if not vehicle or vehicle.company_id != company_id:
             return
             
         new_status = payload.get("status")

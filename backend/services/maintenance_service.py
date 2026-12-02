@@ -43,33 +43,36 @@ class MaintenanceService:
         if event.event_type == EventType.MAINTENANCE_CREATED:
             await self._record_maintenance_created(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.MAINTENANCE_SCHEDULED:
-            await self._record_maintenance_scheduled(business_id, payload, str(event.id))
+            await self._record_maintenance_scheduled(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.MAINTENANCE_STARTED:
-            await self._record_maintenance_started(business_id, payload, str(event.id))
+            await self._record_maintenance_started(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.MAINTENANCE_COMPLETED:
-            await self._record_maintenance_completed(business_id, payload, str(event.id))
+            await self._record_maintenance_completed(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.MAINTENANCE_CANCELLED:
-            await self._record_maintenance_cancelled(business_id, payload, str(event.id))
+            await self._record_maintenance_cancelled(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.MAINTENANCE_TASK_ADDED:
-            await self._record_maintenance_task_added(business_id, payload, str(event.id))
+            await self._record_maintenance_task_added(business_id, payload, str(event.id), company_id=event.company_id)
         elif event.event_type == EventType.MAINTENANCE_TASK_COMPLETED:
-            await self._record_maintenance_task_completed(business_id, payload, str(event.id))
+            await self._record_maintenance_task_completed(business_id, payload, str(event.id), company_id=event.company_id)
 
     async def _record_maintenance_created(
         self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
     ) -> None:
-        effective_company_id = company_id or payload.get("company_id")
         record = await self.uow.repositories.maintenance.get_maintenance_by_business_id(business_id)
+        if record and company_id is not None and record.company_id != company_id:
+            return
         if not record:
+            if not company_id:
+                return
             record = MaintenanceRecord(
                 business_id=business_id,
-                company_id=effective_company_id,
+                company_id=company_id,
                 status=MaintenanceStatus.CREATED,
                 origin_type="verified_event",
                 origin_id=origin_id
             )
-        elif effective_company_id and not record.company_id:
-            record.company_id = effective_company_id
+        elif company_id and not record.company_id:
+            record.company_id = company_id
             
         if "category" in payload:
             try:
@@ -86,9 +89,11 @@ class MaintenanceService:
 
         await self.uow.repositories.maintenance.upsert_maintenance_record(record)
         
-    async def _record_maintenance_scheduled(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_maintenance_scheduled(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         record = await self.uow.repositories.maintenance.get_maintenance_by_business_id(business_id)
-        if not record:
+        if not record or (company_id is not None and record.company_id != company_id):
             return
 
         record.status = MaintenanceStatus.SCHEDULED
@@ -108,9 +113,11 @@ class MaintenanceService:
             
         await self.uow.repositories.maintenance.upsert_maintenance_record(record)
 
-    async def _record_maintenance_started(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_maintenance_started(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         record = await self.uow.repositories.maintenance.get_maintenance_by_business_id(business_id)
-        if not record:
+        if not record or (company_id is not None and record.company_id != company_id):
             return
             
         record.status = MaintenanceStatus.STARTED
@@ -118,9 +125,11 @@ class MaintenanceService:
         record.origin_id = origin_id
         await self.uow.repositories.maintenance.upsert_maintenance_record(record)
 
-    async def _record_maintenance_completed(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_maintenance_completed(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         record = await self.uow.repositories.maintenance.get_maintenance_by_business_id(business_id)
-        if not record:
+        if not record or (company_id is not None and record.company_id != company_id):
             return
 
         record.status = MaintenanceStatus.COMPLETED
@@ -135,9 +144,11 @@ class MaintenanceService:
                 
         await self.uow.repositories.maintenance.upsert_maintenance_record(record)
         
-    async def _record_maintenance_cancelled(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_maintenance_cancelled(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         record = await self.uow.repositories.maintenance.get_maintenance_by_business_id(business_id)
-        if not record:
+        if not record or (company_id is not None and record.company_id != company_id):
             return
 
         record.status = MaintenanceStatus.CANCELLED
@@ -145,9 +156,11 @@ class MaintenanceService:
         record.origin_id = origin_id
         await self.uow.repositories.maintenance.upsert_maintenance_record(record)
 
-    async def _record_maintenance_task_added(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_maintenance_task_added(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         record = await self.uow.repositories.maintenance.get_maintenance_by_business_id(business_id)
-        if not record:
+        if not record or (company_id is not None and record.company_id != company_id):
             return
             
         task = MaintenanceTask(
@@ -167,13 +180,19 @@ class MaintenanceService:
                 
         await self.uow.repositories.maintenance.upsert_maintenance_task(task)
 
-    async def _record_maintenance_task_completed(self, business_id: str, payload: dict, origin_id: str) -> None:
+    async def _record_maintenance_task_completed(
+        self, business_id: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         if "task_id" not in payload:
             return
             
         task = await self.uow.repositories.maintenance.get_task_by_id(payload["task_id"])
         if not task:
             return
+        if company_id is not None:
+            record = await self.uow.repositories.maintenance.get_maintenance_by_id(task.maintenance_record_id)
+            if not record or record.company_id != company_id:
+                return
             
         if "status" in payload:
             try:

@@ -91,6 +91,19 @@ export default function Documents() {
   // Document Preview Modal State
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState(null);
+  const [previewImgError, setPreviewImgError] = useState(false);
+
+  const isSafePreviewUrl = (url) => {
+    if (!url || typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    if (trimmed.startsWith('/')) return true;
+    try {
+      const parsed = new URL(trimmed, window.location.origin);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'blob:';
+    } catch {
+      return false;
+    }
+  };
 
   // Document Rejection Dialog State
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
@@ -626,6 +639,7 @@ export default function Documents() {
   // --- Document Preview Modal ---
   const handleOpenPreview = (doc, e) => {
     e?.stopPropagation();
+    setPreviewImgError(false);
     setPreviewDoc(doc);
     setPreviewModalOpen(true);
   };
@@ -1447,8 +1461,8 @@ export default function Documents() {
               )}
             </div>
             <div className="flex items-center gap-2">
-              {previewDoc?.storage_path && (
-                <a href={previewDoc.storage_path} target="_blank" rel="noreferrer" download>
+              {previewDoc?.storage_path && isSafePreviewUrl(previewDoc.storage_path) && (
+                <a href={previewDoc.storage_path} target="_blank" rel="noopener noreferrer" download>
                   <Button variant="outline" size="sm" icon={<Download className="h-4 w-4" />}>
                     Download
                   </Button>
@@ -1463,29 +1477,39 @@ export default function Documents() {
       >
         {previewDoc && (
           <div className="bg-surface-secondary p-2 rounded-xl flex items-center justify-center min-h-[400px]">
-            {previewDoc.storage_path?.toLowerCase().endsWith('.pdf') ||
-             previewDoc.storage_path?.toLowerCase().includes('.pdf') ? (
+            {!isSafePreviewUrl(previewDoc.storage_path) ? (
+              <div className="p-8 text-center text-content-secondary">
+                <p className="font-semibold text-sm">Preview Blocked</p>
+                <p className="text-xs mt-1">Unsupported or unsafe document URL scheme.</p>
+              </div>
+            ) : previewDoc.storage_path?.toLowerCase().endsWith('.pdf') ||
+              previewDoc.storage_path?.toLowerCase().includes('.pdf') ? (
               <iframe
                 src={previewDoc.storage_path}
                 title={previewDoc.name}
+                sandbox="allow-same-origin"
                 className="w-full h-[520px] rounded-lg border border-border bg-white"
               />
+            ) : previewImgError ? (
+              <div className="p-8 text-center text-content-secondary">
+                <p className="font-semibold text-sm">Preview Unavailable</p>
+                <p className="text-xs mt-1">Unable to render inline image preview.</p>
+                <a
+                  href={previewDoc.storage_path}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-emerald-600 underline font-semibold mt-2 inline-block"
+                >
+                  Click here to open directly
+                </a>
+              </div>
             ) : (
               <div className="text-center p-4">
                 <img
                   src={previewDoc.storage_path}
                   alt={previewDoc.name}
                   className="max-h-[500px] max-w-full object-contain mx-auto rounded-lg shadow-sm border border-border"
-                  onError={(e) => {
-                    e.target.style.display = 'none';
-                    e.target.parentNode.innerHTML = `
-                      <div class="p-8 text-center text-content-secondary">
-                        <p class="font-semibold text-sm">Preview Unavailable</p>
-                        <p class="text-xs mt-1">Unable to render inline image preview.</p>
-                        <a href="${previewDoc.storage_path}" target="_blank" class="text-xs text-emerald-600 underline font-semibold mt-2 inline-block">Click here to open directly</a>
-                      </div>
-                    `;
-                  }}
+                  onError={() => setPreviewImgError(true)}
                 />
               </div>
             )}

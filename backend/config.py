@@ -199,7 +199,7 @@ class Settings(BaseSettings):
 
     # --- Dead Letter Queue (DLQ) ---
     DLQ_TOPIC_NAME: str = "fleetguard.dlq"
-    DLQ_INCLUDE_STACK_TRACE: bool = True
+    DLQ_INCLUDE_STACK_TRACE: bool = False
 
     # --- Outbox Worker (No-Kafka / In-Process Mode) ---
     OUTBOX_POLL_INTERVAL_MS: int = 1000
@@ -213,9 +213,10 @@ class Settings(BaseSettings):
 
     # --- Rate Limiting (FG-SEC-021) ---
     RATE_LIMIT_ENABLED: bool = True
+    TRUSTED_PROXY_COUNT: int = 1
 
-    # --- Redis Caching ---
-    REDIS_URL: Optional[str] = "redis://localhost:6379"
+    # --- Redis Caching & Distributed Rate Limiting ---
+    REDIS_URL: Optional[str] = None
     SUPABASE_STORAGE_BUCKET: str = "fleetguard-uploads"
 
     # --- Telematics & Universal Hardware Ingestion ---

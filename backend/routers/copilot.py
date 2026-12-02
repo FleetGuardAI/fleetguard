@@ -8,8 +8,8 @@ import logging
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from services.auth_service import get_current_user
-from models.user import User
+from services.auth_service import get_current_user, requires_role
+from models.user import User, UserRole
 from database import get_read_uow
 from infrastructure.uow import AbstractUnitOfWork
 from schemas.copilot import (
@@ -28,6 +28,14 @@ from services.copilot_service import CopilotService
 
 router = APIRouter(prefix="/copilot", tags=["Copilot"])
 logger = logging.getLogger("fleetguard.routers.copilot")
+_COPILOT_ROLES = (
+    UserRole.COMPANY_ADMIN,
+    UserRole.FLEET_MANAGER,
+    UserRole.DISPATCHER,
+    UserRole.ACCOUNTANT,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
+)
 
 
 @router.post(
@@ -38,7 +46,7 @@ logger = logging.getLogger("fleetguard.routers.copilot")
 )
 async def chat_with_copilot(
     request: CopilotChatRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
     uow: AbstractUnitOfWork = Depends(get_read_uow)
 ) -> CopilotChatResponse:
     if not current_user.company_id:
@@ -101,7 +109,7 @@ async def chat_with_copilot(
 async def list_conversations(
     limit: int = Query(20, ge=1, le=100, description="Max conversations to retrieve"),
     offset: int = Query(0, ge=0, description="Pagination offset"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
     uow: AbstractUnitOfWork = Depends(get_read_uow)
 ) -> ConversationListResponse:
     if not current_user.company_id:
@@ -125,7 +133,7 @@ async def list_conversations(
 )
 async def create_conversation(
     request: CreateConversationRequest = CreateConversationRequest(),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
     uow: AbstractUnitOfWork = Depends(get_read_uow)
 ) -> ConversationOut:
     if not current_user.company_id:
@@ -150,7 +158,7 @@ async def get_conversation_detail(
     conversation_id: str,
     limit: int = Query(100, ge=1, le=500, description="Max messages to retrieve"),
     offset: int = Query(0, ge=0, description="Message pagination offset"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
     uow: AbstractUnitOfWork = Depends(get_read_uow)
 ) -> ConversationDetailResponse:
     if not current_user.company_id:
@@ -177,7 +185,7 @@ async def get_conversation_detail(
 async def update_conversation_title(
     conversation_id: str,
     request: UpdateConversationRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
     uow: AbstractUnitOfWork = Depends(get_read_uow)
 ) -> ConversationOut:
     if not current_user.company_id:
@@ -203,7 +211,7 @@ async def update_conversation_title(
 )
 async def delete_conversation(
     conversation_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
     uow: AbstractUnitOfWork = Depends(get_read_uow)
 ) -> DeleteConversationResponse:
     if not current_user.company_id:
@@ -229,7 +237,7 @@ async def delete_conversation(
     description="Clears all conversation history for the authenticated user within their company."
 )
 async def clear_all_conversations(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
     uow: AbstractUnitOfWork = Depends(get_read_uow)
 ) -> DeleteConversationResponse:
     if not current_user.company_id:

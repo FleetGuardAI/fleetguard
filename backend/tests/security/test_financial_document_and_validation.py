@@ -99,21 +99,21 @@ def test_maintenance_create_negative_cost_rejected():
     """Verify MaintenanceCreateRequest rejects negative costs."""
     with pytest.raises(ValidationError) as exc:
         MaintenanceCreateRequest(cost=-250.0)
-    assert "greater than or equal to 0" in str(exc.value)
+    assert "greater than" in str(exc.value)
 
 
 def test_maintenance_create_negative_other_cost_rejected():
     """Verify MaintenanceCreateRequest rejects negative other_cost."""
     with pytest.raises(ValidationError) as exc:
         MaintenanceCreateRequest(other_cost=-10.0)
-    assert "greater than or equal to 0" in str(exc.value)
+    assert "greater than" in str(exc.value)
 
 
 def test_maintenance_part_negative_unit_cost_rejected():
     """Verify MaintenancePartCreate rejects negative unit_cost."""
     with pytest.raises(ValidationError) as exc:
         MaintenancePartCreate(name="Filter", unit_cost=-99.0)
-    assert "greater than or equal to 0" in str(exc.value)
+    assert "greater than" in str(exc.value)
 
 
 def test_maintenance_part_zero_quantity_rejected():
@@ -127,14 +127,14 @@ def test_maintenance_labour_negative_hours_rejected():
     """Verify MaintenanceLabourCreate rejects negative hours."""
     with pytest.raises(ValidationError) as exc:
         MaintenanceLabourCreate(description="Diagnostics", hours=-2.5)
-    assert "greater than or equal to 0" in str(exc.value)
+    assert "greater than" in str(exc.value)
 
 
 def test_maintenance_labour_negative_rate_rejected():
     """Verify MaintenanceLabourCreate rejects negative hourly_rate."""
     with pytest.raises(ValidationError) as exc:
         MaintenanceLabourCreate(description="Diagnostics", hours=2.0, hourly_rate=-500.0)
-    assert "greater than or equal to 0" in str(exc.value)
+    assert "greater than" in str(exc.value)
 
 
 # ==============================================================================

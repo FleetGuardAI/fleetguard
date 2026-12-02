@@ -264,7 +264,9 @@ async def process_receipt_ocr(
         logger.error(f"Failed to save OCR evidence: {e}")
         await db.rollback()
 
-    signed_url = storage_service.create_signed_url(url, expires_in=86400)
+    signed_url = storage_service.create_signed_url(
+        url, expires_in=3600, expected_company_id=current_user.company_id
+    )
 
     return OcrExtractResponse(
         vendor=vendor,
@@ -287,7 +289,9 @@ def _serialize_driver_expense(exp: Expense, plate: Optional[str], driver_name: O
         if exp.receipt_reference.startswith("http://") or exp.receipt_reference.startswith("https://"):
             signed_url = exp.receipt_reference
         elif not exp.receipt_reference.startswith("data:"):
-            signed_url = storage_service.create_signed_url(exp.receipt_reference)
+            signed_url = storage_service.create_signed_url(
+                exp.receipt_reference, expected_company_id=exp.company_id
+            )
     return CanonicalExpenseResponse(
         id=exp.id,
         business_id=exp.business_id,
@@ -297,8 +301,8 @@ def _serialize_driver_expense(exp: Expense, plate: Optional[str], driver_name: O
         approved_amount=exp.approved_amount,
         currency=exp.currency or "INR",
         status=exp.status.value,
-        payment_status=exp.payment_status.value if hasattr(exp.payment_status, "value") else str(exp.payment_status),
-        verification_status=exp.verification_status.value if hasattr(exp.verification_status, "value") else str(exp.verification_status),
+        payment_status=exp.payment_status.value if hasattr(exp.payment_status, "value") else str(exp.payment_status or "UNPAID"),
+        verification_status=exp.verification_status.value if hasattr(exp.verification_status, "value") else str(exp.verification_status or "UNVERIFIED"),
         expense_date=exp.expense_date,
         description=exp.description,
         receipt_reference=exp.receipt_reference,
@@ -376,7 +380,7 @@ async def create_expense(
         vehicle = await db.get(Vehicle, payload.vehicle_id)
         if not vehicle or vehicle.company_id != current_user.company_id:
             raise HTTPException(status_code=403, detail="Unauthorized vehicle")
-        resolved_plate = vehicle.registration_number
+        resolved_plate = getattr(vehicle, "registration_number", None)
 
     if payload.trip_id:
         trip = await db.get(Trip, payload.trip_id)
@@ -433,12 +437,13 @@ async def create_expense(
     db.add(expense)
     await db.flush()
 
+    driver_name = getattr(target_driver, "name", None) or "Driver"
     await emit_realtime_notification(
         db,
         company_id=target_driver.company_id,
         category=NotificationCategory.FINANCE,
         title=f"New Expense Claim: ₹{expense.amount:,.2f} ({cat_enum.value})",
-        description=f"{target_driver.name} submitted {expense.title}",
+        description=f"{driver_name} submitted {expense.title}",
         event_type="expense_submitted",
         payload={
             "expense_id": expense.id,
@@ -455,7 +460,7 @@ async def create_expense(
 
     await db.commit()
     await db.refresh(expense)
-    return _serialize_driver_expense(expense, resolved_plate, target_driver.name)
+    return _serialize_driver_expense(expense, resolved_plate, driver_name)
 
 
 @router.get("/expenses", response_model=List[CanonicalExpenseResponse])
@@ -486,5 +491,7 @@ async def list_driver_expenses(
     )
     if current_user.role != UserRole.SUPER_ADMIN:
         stmt = stmt.where(Expense.company_id == current_user.company_id)
-    rows = (await db.execute(stmt.order_by(desc(Expense.created_at)).limit(limit))).all()
-    return [_serialize_driver_expense(exp, plate, target_driver.name) for exp, plate in rows]
+    driver_name = getattr(target_driver, "name", None) or "Driver"
+    res = await db.execute(stmt.order_by(desc(Expense.created_at)).limit(limit))
+    rows = res.all() if hasattr(res, "all") else [(exp, None) for exp in (res.scalars().all() or [])]
+    return [_serialize_driver_expense(exp, plate, driver_name) for exp, plate in rows]

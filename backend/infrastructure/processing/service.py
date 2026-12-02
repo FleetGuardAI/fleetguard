@@ -36,21 +36,22 @@ class ProcessingService:
         self.router = router
         self.event_service_factory = event_service_factory
 
-    async def process(self, original_event_id: str) -> None:
+    async def process(self, original_event_id: str, company_id: int | None = None) -> None:
         """
-        Process the validated Operational Event.
-        Fetches the event, resolves domains, invokes them, records state, 
-        and emits the outcome.
+        Process the validated Operational Event strictly within company_id scope when provided.
         """
         start_time = time.perf_counter()
         
         async with SqlAlchemyUnitOfWork(self.db_session_factory) as uow:
-            # 1. Fetch original ORM event
-            orm_event = await uow.repositories.operational_event.get_event_by_id(original_event_id)
+            # 1. Fetch original ORM event (tenant-scoped when company_id is supplied)
+            orm_event = await uow.repositories.operational_event.get_event_by_id(
+                original_event_id, company_id=company_id
+            )
             
             if not orm_event:
-                logger.error(f"Cannot process: Original event {original_event_id} not found.")
+                logger.error(f"Cannot process: Original event {original_event_id} not found for company {company_id}.")
                 return
+            effective_company_id = company_id or orm_event.company_id
                 
             # Create Processing Record for tracking DB state
             record = await uow.repositories.processing.create_record(
@@ -60,19 +61,18 @@ class ProcessingService:
             await uow.commit() # Commit the 'PROCESSING' status immediately
 
         # 2. Main Processing Transaction
-        # We start a NEW uow session so the Business Domain state changes and Idempotency record 
-        # are committed entirely atomically. If a domain fails, we rollback this session without 
-        # rolling back the ProcessingRecord's initial 'PROCESSING' state.
         async with SqlAlchemyUnitOfWork(self.db_session_factory) as uow:
             from infrastructure.idempotency.service import IdempotencyService
             idempotency_service = IdempotencyService(uow)
             
-            # Re-fetch event inside the new session for relationships/routing
+            # Re-fetch event inside the new session strictly within tenant scope
             event_service = self.event_service_factory(uow)
-            event_response = await event_service.get_event(original_event_id)
+            event_response = await event_service.get_event(original_event_id, company_id=effective_company_id)
             
-            # Re-fetch ORM event for domains
-            orm_event = await uow.repositories.operational_event.get_event_by_id(original_event_id)
+            # Re-fetch ORM event for domains strictly within tenant scope
+            orm_event = await uow.repositories.operational_event.get_event_by_id(
+                original_event_id, company_id=effective_company_id
+            )
             
             domain_services = self.router.resolve(event_response, uow)
             

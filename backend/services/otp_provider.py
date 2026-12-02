@@ -44,7 +44,12 @@ class OTPProvider(ABC):
         """
         pass
 
-    async def verify_access_token(self, token: str) -> OTPVerificationResult:
+    async def verify_access_token(
+        self,
+        token: str,
+        expected_identifier: Optional[str] = None,
+        db: Optional[Any] = None,
+    ) -> OTPVerificationResult:
         """
         Verify the Web SDK JWT access token.
         Default implementation returns failure.

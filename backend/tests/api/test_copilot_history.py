@@ -170,7 +170,10 @@ async def test_chat_creates_and_persists_conversation(mock_openai, auth_company_
         assert "conversation_id" in data
         conv_id = data["conversation_id"]
         assert conv_id is not None
-        assert "Echo response to: Where are my trucks today?" in data["message"]
+        assert (
+            'Echo response to: <untrusted_fleet_data source="user_message">\nWhere are my trucks today?\n</untrusted_fleet_data>'
+            in data["message"]
+        )
 
         # Step 2: List conversations to verify title and last-activity
         list_res = await ac.get("/api/v1/copilot/conversations")
@@ -679,8 +682,8 @@ async def test_history_restoration_never_implicitly_creates_trip(auth_company_a,
 @pytest.mark.asyncio
 async def test_expired_or_invalid_proposal_fails_honestly(db_session):
     """
-    Attempting to confirm a proposal that does not exist in process memory (e.g. after restart)
-    must fail honestly and report that the proposal has expired, rather than fabricating a trip.
+    Under strict read-only Copilot hardening, mutation tools such as confirm_trip_execution
+    must be rejected with Permission Denied rather than mutating state or fabricating trips.
     """
     from services.copilot_tools import CopilotToolExecutor
     from infrastructure.uow import RepositoryRegistry
@@ -695,6 +698,7 @@ async def test_expired_or_invalid_proposal_fails_honestly(db_session):
     result = json.loads(result_raw)
 
     assert "error" in result
-    assert "expired" in result["error"].lower() or "not found" in result["error"].lower()
+    assert "permission denied" in result["error"].lower()
+    assert "read-only" in result.get("detail", "").lower()
     assert result.get("verified") is not True
 

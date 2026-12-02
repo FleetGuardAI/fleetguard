@@ -14,9 +14,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from models.emergency import EmergencyAlert, EmergencyStatus
 from routers.auth import get_current_user
+from services.auth_service import requires_role
 from models.user import User, UserRole
 
 router = APIRouter(prefix="/v1", tags=["Owner Emergency"])
+_OPS_ROLES = (
+    UserRole.COMPANY_ADMIN,
+    UserRole.FLEET_MANAGER,
+    UserRole.DISPATCHER,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
+)
 
 OWNER_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN}
 
@@ -42,7 +50,7 @@ class SosResponse(BaseModel):
 async def list_active_sos(
     limit: int = 50,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_OPS_ROLES)),
 ):
     """List active emergency SOS alerts for fleet dashboard."""
     if current_user.role not in OWNER_ROLES:
@@ -69,7 +77,7 @@ async def resolve_sos(
     sos_id: int,
     payload: ResolveRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_OPS_ROLES)),
 ):
     """Resolve an emergency alert."""
     if current_user.role not in OWNER_ROLES:

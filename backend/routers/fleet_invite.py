@@ -15,13 +15,19 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models.user import User
+from models.user import User, UserRole
 from models.fleet_invite import FleetInvite
-from services.auth_service import get_current_user
+from services.auth_service import requires_role
 
 logger = logging.getLogger("fleetguard.fleet_invite")
 
 router = APIRouter(prefix="/api/v1/fleet", tags=["Fleet Invites"])
+_INVITE_ADMIN_ROLES = (
+    UserRole.COMPANY_ADMIN,
+    UserRole.FLEET_MANAGER,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
+)
 
 
 class CreateInviteRequest(BaseModel):
@@ -48,12 +54,14 @@ class FleetInviteResponse(BaseModel):
 @router.post("/invite", response_model=FleetInviteResponse, status_code=status.HTTP_201_CREATED)
 async def create_fleet_invite(
     payload: CreateInviteRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_INVITE_ADMIN_ROLES)),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Generate a new fleet invite token with QR code data.
     """
+    if not current_user.company_id:
+        raise HTTPException(status_code=403, detail="User is not associated with a company")
     token = f"fg_invite_{uuid.uuid4().hex}"
     expires_at = (
         datetime.now(timezone.utc) + timedelta(days=payload.expires_in_days)
@@ -94,7 +102,7 @@ async def create_fleet_invite(
 
 @router.get("/invites", response_model=List[FleetInviteResponse])
 async def list_fleet_invites(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_INVITE_ADMIN_ROLES)),
     db: AsyncSession = Depends(get_db),
 ):
     """List all invite QR codes for the active company."""

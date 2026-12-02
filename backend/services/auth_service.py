@@ -22,7 +22,7 @@ from typing import Optional
 import httpx
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError
+import jwt
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -307,10 +307,10 @@ async def authenticate_user(
     # --- Resolve lookup strategy ---
     if "@" in login_identifier:
         query = select(User).where(User.email == login_identifier)
-        logger.debug("Login attempt via email: %s", login_identifier)
+        logger.debug("Login attempt via email")
     else:
         query = select(User).where(User.mobile_number == login_identifier)
-        logger.debug("Login attempt via mobile: %s", login_identifier)
+        logger.debug("Login attempt via mobile")
 
     result = await db.execute(query)
     user: Optional[User] = result.scalar_one_or_none()
@@ -592,7 +592,7 @@ async def get_current_user(
         if payload.get("type") == "refresh":
             raise _CREDENTIALS_EXCEPTION
         user_id = int(user_id_str)
-    except (JWTError, ValueError):
+    except (jwt.PyJWTError, ValueError):
         raise _CREDENTIALS_EXCEPTION
 
     now = _utcnow()
@@ -659,7 +659,7 @@ async def get_current_user_allow_inactive(
         if payload.get("type") == "refresh":
             raise _CREDENTIALS_EXCEPTION
         user_id = int(user_id_str)
-    except (JWTError, ValueError):
+    except (jwt.PyJWTError, ValueError):
         raise _CREDENTIALS_EXCEPTION
 
     now = _utcnow()
@@ -753,7 +753,7 @@ async def logout_user(token: str, db: AsyncSession) -> None:
                 .where(AuthSession.session_jti == token_jti)
                 .values(revoked_at=_utcnow())
             )
-    except JWTError:
+    except jwt.PyJWTError:
         pass  # Just ignore if token is invalid
 
 async def refresh_access_token(refresh_token: str, db: AsyncSession) -> TokenResponse:
@@ -771,7 +771,7 @@ async def refresh_access_token(refresh_token: str, db: AsyncSession) -> TokenRes
         if user_id_str is None or token_jti is None:
             raise _CREDENTIALS_EXCEPTION
         user_id = int(user_id_str)
-    except (JWTError, ValueError):
+    except (jwt.PyJWTError, ValueError):
         raise _CREDENTIALS_EXCEPTION
 
     now = _utcnow()
@@ -803,12 +803,15 @@ async def refresh_access_token(refresh_token: str, db: AsyncSession) -> TokenRes
         else:
             raise _CREDENTIALS_EXCEPTION
 
+    new_jti = secrets.token_urlsafe(24)
+    auth_session.session_jti = new_jti
     auth_session.last_seen_at = now
+    await db.commit()
 
-    # Issue a new access token using the hardened lifetime (60m)
+    # Issue a new access token and rotated refresh token (single-use refresh rotation)
     return TokenResponse(
-        access_token=_create_access_token(user, jti=token_jti, remember_me=auth_session.remember_me),
-        refresh_token=refresh_token,
+        access_token=_create_access_token(user, jti=new_jti, remember_me=auth_session.remember_me),
+        refresh_token=_create_refresh_token(user, jti=new_jti, remember_me=auth_session.remember_me),
         token_type="bearer",
     )
 
@@ -987,24 +990,7 @@ async def verify_otp(identifier: str, req_id: Optional[str], code: Optional[str]
         )
 
     if msg91_token:
-        otp_result = await otp_provider.verify_access_token(msg91_token)
-        if otp_result.success and otp_result.verified_identifier:
-            from services.otp_service import normalize_identifier
-            ver_norm = normalize_identifier(otp_result.verified_identifier)
-            req_norm = normalize_identifier(identifier)
-            if "@" in req_norm or "@" in ver_norm:
-                if ver_norm != req_norm:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="OTP token identity mismatch.",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
-            elif len(ver_norm) >= 10 and len(req_norm) >= 10 and ver_norm[-10:] != req_norm[-10:]:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="OTP token identity mismatch.",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+        otp_result = await otp_provider.verify_access_token(msg91_token, expected_identifier=identifier, db=db)
     else:
         if not req_id or not code:
             raise HTTPException(

@@ -3,7 +3,7 @@ import asyncpg
 import os
 
 async def main():
-    db_url = "postgresql://postgres.lckabcseysgzlvkjpgtg:Fleetguard%409411@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require"
+    db_url = os.environ["DATABASE_URL"]
     conn = await asyncpg.connect(db_url)
     
     # Check current version

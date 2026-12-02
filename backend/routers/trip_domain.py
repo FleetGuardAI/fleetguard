@@ -6,8 +6,9 @@ Provides Read-Only REST APIs for the Trip Business Domain.
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from typing import List, Optional, Sequence
+from utils.rate_limiter import limiter
 
 from database import get_read_uow, get_db
 from infrastructure.uow import AbstractUnitOfWork
@@ -31,6 +32,15 @@ import secrets
 import uuid
 
 router = APIRouter(prefix="/v1", tags=["Trip Domain"])
+
+_TRIP_OPS_ROLES = (
+    UserRole.COMPANY_ADMIN,
+    UserRole.FLEET_MANAGER,
+    UserRole.DISPATCHER,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
+)
+_TRIP_FINANCE_ROLES = _TRIP_OPS_ROLES + (UserRole.ACCOUNTANT,)
 
 
 async def _broadcast_trip_event(company_id: int, event_name: str, trip) -> None:
@@ -182,7 +192,7 @@ async def list_trips(
 async def create_trip(
     payload: TripCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_TRIP_OPS_ROLES))
 ) -> TripResponse:
     """Create a new trip explicitly with assignment validation and operational event emission."""
     from models.vehicle_domain import Vehicle, VehicleStatus
@@ -489,7 +499,7 @@ async def update_trip(
     trip_id: int,
     payload: TripUpdated,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_TRIP_OPS_ROLES))
 ) -> TripResponse:
     from models.trip_domain import Trip, TripStatus
     from models.vehicle_domain import Vehicle, VehicleStatus
@@ -674,7 +684,7 @@ async def update_trip(
 async def cancel_trip(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_TRIP_OPS_ROLES))
 ) -> TripResponse:
     """
     Cancel an active or planned trip.
@@ -719,7 +729,7 @@ async def cancel_trip(
 async def evaluate_trip_intelligence(
     payload: PreTripEvaluateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*_TRIP_FINANCE_ROLES))
 ) -> PreTripIntelligenceResponse:
     """
     Evaluate a potential trip before creation to determine economics, risk, and TAKE/REVIEW/AVOID decision.
@@ -733,7 +743,7 @@ async def evaluate_trip_intelligence(
 async def get_live_trip_intelligence(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_TRIP_FINANCE_ROLES)),
 ) -> LiveTripIntelligenceResponse:
     """
     Get live health (ON_TRACK/AT_RISK/CRITICAL) and projected profitability for an IN_PROGRESS trip.
@@ -753,7 +763,7 @@ async def get_live_trip_intelligence(
 async def get_trip_intelligence(
     trip_id: int,
     uow: AbstractUnitOfWork = Depends(get_read_uow),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_TRIP_FINANCE_ROLES)),
 ) -> TripIntelligenceResponse:
     """
     Get Trip Intelligence analysis for a specific trip.
@@ -773,7 +783,7 @@ async def get_trip_intelligence(
 async def get_trip_intelligence_snapshot(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_TRIP_FINANCE_ROLES)),
 ) -> PreTripIntelligenceResponse:
     """
     Get the pre-trip intelligence snapshot that was saved when the trip was created.
@@ -850,7 +860,7 @@ async def retry_trip_telemetry(
 async def recommend_dispatch_assets(
     payload: AssetRecommendRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_TRIP_OPS_ROLES)),
 ) -> AssetRecommendationResponse:
     """Rank eligible vehicles and drivers for a candidate trip."""
     from services.dispatch_recommender_service import DispatchRecommenderService
@@ -931,7 +941,7 @@ async def get_corridor_benchmark(
     destination_lng: float = Query(..., ge=-180, le=180),
     radius_km: float = Query(25.0, ge=1.0, le=150.0),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_TRIP_FINANCE_ROLES)),
 ):
     """Aggregate completed trip performance, avg margin, detention frequency, and top truck/driver pairs along a corridor."""
     from sqlalchemy import select, desc
@@ -1211,7 +1221,7 @@ async def get_trip_telemetry_breadcrumbs(
 async def get_trip_settlement_summary(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_TRIP_FINANCE_ROLES)),
 ):
     """Return trip-linked driver advances, wallet payouts, expense approvals, and customer invoice balance."""
     from sqlalchemy import select, or_, desc
@@ -1501,7 +1511,7 @@ async def get_trip_verification_bundle(
 async def create_or_get_tracking_link(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_TRIP_OPS_ROLES)),
 ):
     """Generate or retrieve a scoped read-only public tracking link for consignee visibility."""
     from models.trip_domain import Trip
@@ -1531,7 +1541,7 @@ async def create_or_get_tracking_link(
 async def revoke_tracking_link(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_TRIP_OPS_ROLES)),
 ):
     """Revoke the public tracking link for a trip."""
     from models.trip_domain import Trip
@@ -1545,10 +1555,17 @@ async def revoke_tracking_link(
     return {"revoked": True}
 
 
+@limiter.limit("30/minute")
+async def _public_track_rate_limit(request: Request) -> None:
+    """Enforce per-IP rate limit on unauthenticated tracking links without breaking direct Python callers."""
+    return None
+
+
 @router.get("/public/track/{token}")
 async def public_track_trip(
     token: str,
     db: AsyncSession = Depends(get_db),
+    _: None = Depends(_public_track_rate_limit),
 ):
     """Public unauthenticated read-only consignee tracking view strictly scoped by token."""
     from sqlalchemy import select

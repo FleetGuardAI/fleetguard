@@ -48,20 +48,25 @@ class DriverService:
             await self._record_driver_status_changed(
                 phone_number=phone_number,
                 payload=payload,
-                origin_id=str(event.id)
+                origin_id=str(event.id),
+                company_id=event.company_id,
             )
 
     async def _record_driver_registered(
         self, phone_number: str, payload: dict, origin_id: str, company_id: Optional[int] = None
     ) -> None:
         driver = await self.uow.repositories.driver.get_driver_by_phone(phone_number)
+        if driver and company_id is not None and driver.company_id != company_id:
+            return
         if not driver:
+            if not company_id:
+                return
             driver = Driver(
                 name=payload.get("name", "Unknown Driver"),
                 phone_number=phone_number,
                 employee_id=payload.get("employee_id"),
                 status=DriverStatus.INACTIVE,
-                company_id=payload.get("company_id") or company_id or 1,
+                company_id=company_id,
                 origin_type="verified_event",
                 origin_id=origin_id
             )
@@ -75,10 +80,12 @@ class DriverService:
 
         await self.uow.repositories.driver.upsert_driver(driver)
         
-    async def _record_driver_updated(self, phone_number: str, payload: dict, origin_id: str) -> None:
+    async def _record_driver_updated(
+        self, phone_number: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         driver = await self.uow.repositories.driver.get_driver_by_phone(phone_number)
-        if not driver:
-            return # Cannot update a driver that doesn't exist
+        if not driver or (company_id is not None and driver.company_id != company_id):
+            return # Cannot update a driver that doesn't exist in this tenant
 
         if "name" in payload:
             driver.name = payload["name"]
@@ -97,9 +104,11 @@ class DriverService:
         
         await self.uow.repositories.driver.upsert_driver(driver)
 
-    async def _record_driver_status_changed(self, phone_number: str, payload: dict, origin_id: str) -> None:
+    async def _record_driver_status_changed(
+        self, phone_number: str, payload: dict, origin_id: str, company_id: Optional[int] = None
+    ) -> None:
         driver = await self.uow.repositories.driver.get_driver_by_phone(phone_number)
-        if not driver:
+        if not driver or (company_id is not None and driver.company_id != company_id):
             return
             
         new_status = payload.get("status")

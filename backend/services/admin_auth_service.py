@@ -1,9 +1,9 @@
 import os
 import sys
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
-from jose import JWTError, jwt
+import jwt
 from passlib.context import CryptContext
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -44,14 +44,22 @@ def revoke_admin_token(token_or_jti: str) -> None:
 
 def revoke_all_admin_tokens_for_user(admin_id: int) -> None:
     """Invalidate all tokens for an admin user issued prior to now."""
-    _REVOKED_ADMIN_USERS[admin_id] = datetime.utcnow()
+    _REVOKED_ADMIN_USERS[admin_id] = datetime.now(timezone.utc)
 
-def is_admin_token_revoked(jti: Optional[str], admin_id: Optional[int] = None) -> bool:
+def is_admin_token_revoked(
+    jti: Optional[str],
+    admin_id: Optional[int] = None,
+    token_iat: Optional[int] = None,
+) -> bool:
     """Check if an admin token has been explicitly revoked."""
     if jti and jti in _REVOKED_ADMIN_JTIS:
         return True
     if admin_id and admin_id in _REVOKED_ADMIN_USERS:
-        return True
+        revoked_at = _REVOKED_ADMIN_USERS[admin_id]
+        if token_iat is None:
+            return True
+        if int(token_iat) <= int(revoked_at.timestamp()):
+            return True
     return False
 
 def clear_admin_revocations_for_testing() -> None:
@@ -90,7 +98,7 @@ def get_admin_jwt_secret() -> str:
     )
 
 
-from utils.security import verify_password as utils_verify_password, hash_password
+from utils.security import verify_password as utils_verify_password, hash_password, dummy_verify
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/admin/auth/login")
 
 def verify_password(plain_password, hashed_password):
@@ -101,13 +109,16 @@ def get_password_hash(password):
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
+    now = datetime.now(timezone.utc)
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = now + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+        expire = now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     if "jti" not in to_encode:
         import secrets
         to_encode["jti"] = secrets.token_urlsafe(24)
+    if "iat" not in to_encode:
+        to_encode["iat"] = int(now.timestamp())
     to_encode.update({"exp": expire, "token_type": "admin_access"})
     encoded_jwt = jwt.encode(to_encode, get_admin_jwt_secret(), algorithm=ALGORITHM)
     return encoded_jwt
@@ -116,14 +127,15 @@ async def authenticate_admin(email: str, password: str, db: AsyncSession) -> Adm
     result = await db.execute(select(AdminUser).where(AdminUser.email == email))
     admin = result.scalar_one_or_none()
     if not admin:
+        dummy_verify()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+    if not verify_password(password, admin.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
     if not admin.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin account is inactive")
-    if not verify_password(password, admin.password_hash):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
 
     # Update last login
-    admin.last_login = datetime.utcnow()
+    admin.last_login = datetime.now(timezone.utc).replace(tzinfo=None)
     await db.commit()
 
     return admin
@@ -135,21 +147,28 @@ async def get_current_admin(token: str = Depends(oauth2_scheme), db: AsyncSessio
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(token, get_admin_jwt_secret(), algorithms=[ALGORITHM])
+        payload = jwt.decode(
+            token,
+            get_admin_jwt_secret(),
+            algorithms=[ALGORITHM],
+            leeway=10,
+        )
         if payload.get("token_type") != "admin_access":
             logger.warning("Rejected non-admin token type presented to admin endpoint")
             raise credentials_exception
-        admin_id: str = payload.get("admin_id")
+        raw_admin_id = payload.get("admin_id")
         token_jti: Optional[str] = payload.get("jti")
-        if admin_id is None:
+        token_iat = payload.get("iat")
+        if raw_admin_id is None:
             raise credentials_exception
-        if is_admin_token_revoked(token_jti, admin_id=int(admin_id)):
-            logger.warning(f"Rejected revoked admin token for admin_id={admin_id}")
+        parsed_admin_id = int(raw_admin_id)
+        if is_admin_token_revoked(token_jti, admin_id=parsed_admin_id, token_iat=token_iat):
+            logger.warning(f"Rejected revoked admin token for admin_id={parsed_admin_id}")
             raise credentials_exception
-    except JWTError:
+    except (jwt.PyJWTError, ValueError, TypeError):
         raise credentials_exception
 
-    result = await db.execute(select(AdminUser).where(AdminUser.id == int(admin_id)))
+    result = await db.execute(select(AdminUser).where(AdminUser.id == parsed_admin_id))
     admin = result.scalar_one_or_none()
     if admin is None:
         raise credentials_exception

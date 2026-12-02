@@ -24,7 +24,7 @@ from models.asset_domain import (
     ConnectionType,
 )
 from models.vehicle_domain import Vehicle
-from models.user import User
+from models.user import User, UserRole
 from models.admin_domain import AdminUser
 from schemas.asset_domain import (
     AssetResponse,
@@ -43,13 +43,20 @@ from schemas.asset_domain import (
     QuarantinedAssetItem,
     QuarantinedAssetReassignRequest,
 )
-from services.auth_service import get_current_user
+from services.auth_service import get_current_user, requires_role
 from services.admin_auth_service import require_admin_permission
 from services.hardware_service import HardwareService
 from domain.hardware_registry.verified_protocols import get_verified_registry
 from utils.security import hash_password
 
 router = APIRouter(prefix="/v1", tags=["Hardware & Asset Domain"])
+_ASSET_MANAGER_ROLES = (
+    UserRole.COMPANY_ADMIN,
+    UserRole.FLEET_MANAGER,
+    UserRole.DISPATCHER,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
+)
 
 
 # ===========================================================================
@@ -87,7 +94,7 @@ async def get_protocols_compatibility_registry(
 @router.post("/assets/hardware/test-connection", response_model=DeviceTestConnectionResponse)
 async def test_pre_registration_connection(
     payload: PreRegistrationTestRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ) -> DeviceTestConnectionResponse:
     """
     Pre-registration connectivity verification: validates provider credentials
@@ -154,7 +161,7 @@ async def get_hardware_device_details(
 async def register_hardware_device(
     payload: HardwareDeviceRegisterRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ) -> HardwareDeviceResponse:
     """
     Registers a new hardware device through the multi-step registration workflow.
@@ -168,7 +175,7 @@ async def update_hardware_device(
     asset_id: int,
     payload: HardwareDeviceUpdateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ) -> HardwareDeviceResponse:
     """Updates device metadata, protocol, or connection settings."""
     return await HardwareService.update_device(current_user.company_id, asset_id, payload, db)
@@ -179,7 +186,7 @@ async def reassign_vehicle(
     asset_id: int,
     payload: VehicleReassignRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ) -> HardwareDeviceResponse:
     """
     Reassigns device to a vehicle or moves it to storage.
@@ -192,7 +199,7 @@ async def reassign_vehicle(
 async def disconnect_hardware_device(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ) -> HardwareDeviceResponse:
     """Disconnects device and moves it to unassigned storage."""
     return await HardwareService.disconnect_device(current_user.company_id, asset_id, db)
@@ -202,7 +209,7 @@ async def disconnect_hardware_device(
 async def remove_hardware_device(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ):
     """Retires a hardware device from the fleet."""
     return await HardwareService.remove_device(current_user.company_id, asset_id, db)
@@ -212,7 +219,7 @@ async def remove_hardware_device(
 async def test_device_live_connection(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ) -> DeviceTestConnectionResponse:
     """
     Tests live communication with device or provider gateway.
@@ -261,7 +268,7 @@ async def list_gps_providers(
 async def create_gps_provider(
     payload: GPSProviderAccountCreateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ) -> GPSProviderAccountResponse:
     """Connects a third-party GPS provider account (e.g. Traccar server)."""
     return await HardwareService.create_provider_account(current_user.company_id, payload, db)
@@ -271,7 +278,7 @@ async def create_gps_provider(
 async def test_gps_provider_connectivity(
     account_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ) -> DeviceTestConnectionResponse:
     """Tests connectivity to a connected GPS provider."""
     return await HardwareService.test_provider_account(current_user.company_id, account_id, db)
@@ -281,7 +288,7 @@ async def test_gps_provider_connectivity(
 async def sync_gps_provider_devices(
     account_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ):
     """Synchronizes device registry and positions from the GPS provider."""
     return await HardwareService.sync_provider_account(current_user.company_id, account_id, db)
@@ -291,7 +298,7 @@ async def sync_gps_provider_devices(
 async def delete_gps_provider(
     account_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ):
     """Revokes a connected GPS provider account."""
     return await HardwareService.delete_provider_account(current_user.company_id, account_id, db)
@@ -305,7 +312,7 @@ async def delete_gps_provider(
 async def add_hardware_device_legacy(
     payload: HardwareAssetCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_ASSET_MANAGER_ROLES)),
 ) -> AssetResponse:
     """Legacy endpoint: add a new hardware device and connect it to a vehicle."""
     company_id = current_user.company_id

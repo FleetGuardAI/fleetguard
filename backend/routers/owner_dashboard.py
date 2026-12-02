@@ -14,24 +14,24 @@ from models.driver_domain import Driver, DriverStatus
 from models.expense_domain import Expense, ExpenseStatus
 from models.trip_domain import Trip, TripStatus
 from models.user import User, UserRole
-from services.auth_service import get_current_user
+from services.auth_service import get_current_user, requires_role
+from services.file_upload_service import storage_service
 from typing import List, Optional
 from pydantic import BaseModel
 
-
-def _require_owner_dashboard_role(current_user: User = Depends(get_current_user)) -> User:
-    if current_user.role == UserRole.DRIVER:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Drivers cannot access owner dashboard endpoints.",
-        )
-    return current_user
-
+_OWNER_DASHBOARD_ROLES = (
+    UserRole.COMPANY_ADMIN,
+    UserRole.FLEET_MANAGER,
+    UserRole.DISPATCHER,
+    UserRole.ACCOUNTANT,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
+)
 
 router = APIRouter(
     prefix="/api/v1/owner/dashboard",
     tags=["Owner Dashboard"],
-    dependencies=[Depends(_require_owner_dashboard_role)],
+    dependencies=[Depends(requires_role(*_OWNER_DASHBOARD_ROLES))],
 )
 
 
@@ -47,7 +47,7 @@ class OwnerDashboardKPIs(BaseModel):
 @router.get("/kpis", response_model=OwnerDashboardKPIs)
 async def get_owner_dashboard_kpis(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
 ) -> OwnerDashboardKPIs:
     """
     Fetch Owner App Dashboard KPIs:
@@ -133,7 +133,7 @@ async def get_owner_dashboard_kpis(
 @router.get("/expense-analytics")
 async def get_expense_analytics(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
 ):
     """
     Get expense breakdown for the pie chart.
@@ -176,7 +176,7 @@ async def get_expense_analytics(
 async def get_recent_activity(
     limit: int = 5,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
 ):
     """
     Get recent ticket/trip activity for the owner dashboard.
@@ -259,7 +259,7 @@ async def reject_expense(
 async def get_owner_trip_pod(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
 ):
     from models.proof_of_delivery import ProofOfDelivery
     from fastapi import HTTPException
@@ -285,7 +285,7 @@ async def get_owner_trip_pod(
         if not val:
             return None
         if not val.startswith("http://") and not val.startswith("https://"):
-            return storage_service.create_signed_url(val) or val
+            return storage_service.create_signed_url(val, expected_company_id=pod.company_id) or val
         return val
 
     return {
@@ -304,20 +304,27 @@ async def get_owner_trip_pod(
 async def get_owner_driver_documents(
     driver_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
 ):
     from fastapi import HTTPException
     
     driver = await db.get(Driver, driver_id)
     if not driver or driver.company_id != current_user.company_id:
         raise HTTPException(404, "Driver not found or unauthorized")
-        
+
+    def _sign_doc(val: Optional[str]) -> Optional[str]:
+        if not val:
+            return None
+        if val.startswith("http://") or val.startswith("https://"):
+            return val
+        return storage_service.create_signed_url(val, expected_company_id=driver.company_id) or val
+
     return {
-        "license_front_url": driver.license_front_url,
-        "license_back_url": driver.license_back_url,
-        "aadhaar_front_url": driver.aadhaar_front_url,
-        "aadhaar_back_url": driver.aadhaar_back_url,
-        "selfie_url": driver.selfie_url,
+        "license_front_url": _sign_doc(driver.license_front_url),
+        "license_back_url": _sign_doc(driver.license_back_url),
+        "aadhaar_front_url": _sign_doc(driver.aadhaar_front_url),
+        "aadhaar_back_url": _sign_doc(driver.aadhaar_back_url),
+        "selfie_url": _sign_doc(driver.selfie_url),
         "verification_status": driver.verification_status.value if driver.verification_status else None
     }
 
@@ -325,7 +332,7 @@ async def get_owner_driver_documents(
 async def get_vehicle_insights(
     vehicle_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
 ):
     from fastapi import HTTPException
     from services.vehicle_economics_service import VehicleEconomicsService
@@ -399,7 +406,7 @@ async def get_vehicle_insights(
 @router.get("/wallet-transactions")
 async def get_owner_wallet_transactions(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
 ):
     from models.driver_wallet import WalletTransaction
     from models.driver_domain import Driver
@@ -434,7 +441,7 @@ async def get_owner_fleet_trips(
     limit: int = 100,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
 ):
     """
     List fleet trips for Owner App with vehicle, driver, and route geometry.

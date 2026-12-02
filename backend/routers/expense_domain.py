@@ -53,7 +53,25 @@ router = APIRouter(prefix="/v1", tags=["Expense Domain"])
 REVIEWER_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN}
 
 
-def resolve_receipt_url(ref: Optional[str]) -> Optional[str]:
+async def _get_driver_id_for_user(db: AsyncSession, current_user: User) -> Optional[int]:
+    """Resolve the linked Driver.id inside the current user's company."""
+    stmt = select(Driver.id).where(Driver.user_id == current_user.id)
+    if current_user.company_id is not None:
+        stmt = stmt.where(Driver.company_id == current_user.company_id)
+    res = await db.execute(stmt)
+    return res.scalar_one_or_none()
+
+
+async def _enforce_driver_expense_scope(db: AsyncSession, current_user: User, expense: Expense) -> None:
+    """Block horizontal IDOR: DRIVER users may only access/mutate their own claims."""
+    if current_user.role != UserRole.DRIVER:
+        return
+    my_driver_id = await _get_driver_id_for_user(db, current_user)
+    if not my_driver_id or expense.driver_id != my_driver_id:
+        raise HTTPException(status_code=403, detail="Access denied for this expense claim")
+
+
+def resolve_receipt_url(ref: Optional[str], expected_company_id: Optional[int] = None) -> Optional[str]:
     """Helper to transform an internal object storage path into a secure signed delivery URL."""
     if not ref:
         return None
@@ -62,7 +80,9 @@ def resolve_receipt_url(ref: Optional[str]) -> Optional[str]:
     if ref.startswith("data:"):
         return None
     try:
-        signed = storage_service.create_signed_url(ref, expires_in=86400)
+        signed = storage_service.create_signed_url(
+            ref, expires_in=86400, expected_company_id=expected_company_id
+        )
         return signed or ref
     except Exception as e:
         logger.warning(f"Could not sign receipt reference {ref}: {e}")
@@ -170,12 +190,10 @@ async def list_expenses(
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     
-    # If the user is a driver, strictly scope to their own submissions only
+    # If the user is a driver, strictly scope to their own submissions only (fail closed if unlinked)
     target_driver_id = driver_id
     if current_user.role == UserRole.DRIVER:
-        d_stmt = select(Driver.id).where(Driver.user_id == current_user.id)
-        d_res = await db.execute(d_stmt)
-        my_driver_id = d_res.scalar_one_or_none()
+        my_driver_id = await _get_driver_id_for_user(db, current_user)
         if not my_driver_id:
             raise HTTPException(status_code=403, detail="Authenticated user is not linked to a driver profile.")
         target_driver_id = my_driver_id
@@ -324,6 +342,8 @@ async def get_expense_by_id(
     row = await repo.get_expense_with_details(expense_id, company_id=co_id)
     if not row:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+    expense_obj = row[0] if hasattr(row, "__getitem__") and not isinstance(row, Expense) else row
+    await _enforce_driver_expense_scope(db, current_user, expense_obj)
     return build_expense_response(row)
 
 
@@ -375,13 +395,15 @@ async def create_expense_claim(
     submitted_by = f"user_{current_user.id}"
     origin_type = "owner_manual" if current_user.role in REVIEWER_ROLES else "driver_app"
     if current_user.role == UserRole.DRIVER:
-        d_stmt = select(Driver).where(Driver.user_id == current_user.id)
-        d_res = await db.execute(d_stmt)
-        my_driver = d_res.scalar_one_or_none()
-        if my_driver:
-            resolved_driver = my_driver
-            submitted_by = f"driver_{my_driver.id}"
-            origin_type = "driver_app"
+        my_driver_id = await _get_driver_id_for_user(db, current_user)
+        if not my_driver_id:
+            raise HTTPException(status_code=403, detail="Driver profile is not linked to this account")
+        my_driver = await db.get(Driver, my_driver_id)
+        if not my_driver or my_driver.company_id != current_user.company_id:
+            raise HTTPException(status_code=403, detail="Driver profile does not belong to your company")
+        resolved_driver = my_driver
+        submitted_by = f"driver_{my_driver.id}"
+        origin_type = "driver_app"
 
     # Validate Trip if supplied
     if payload.trip_id:
@@ -524,6 +546,7 @@ async def update_expense_details(
     expense = await _fetch_scoped_expense(db, expense_id, current_user, for_update=True)
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+    await _enforce_driver_expense_scope(db, current_user, expense)
 
     if expense.status in [ExpenseStatus.APPROVED, ExpenseStatus.REJECTED, ExpenseStatus.CANCELLED] or expense.payment_status == PaymentStatus.PAID:
         raise HTTPException(
@@ -553,18 +576,22 @@ async def update_expense_details(
     if payload.vehicle_id is not None:
         veh = await db.get(Vehicle, payload.vehicle_id)
         if not veh or (current_user.role != UserRole.SUPER_ADMIN and veh.company_id != expense.company_id):
-            raise HTTPException(status_code=404, detail="Vehicle not found in company")
+            raise HTTPException(status_code=400, detail="Selected vehicle does not belong to your company")
         expense.vehicle_id = payload.vehicle_id
     if payload.driver_id is not None:
+        if current_user.role == UserRole.DRIVER:
+            my_driver_id = await _get_driver_id_for_user(db, current_user)
+            if not my_driver_id or payload.driver_id != my_driver_id:
+                raise HTTPException(status_code=403, detail="Drivers cannot reassign expenses to another driver")
         drv_target = await db.get(Driver, payload.driver_id)
         if not drv_target or (current_user.role != UserRole.SUPER_ADMIN and drv_target.company_id != expense.company_id):
-            raise HTTPException(status_code=404, detail="Driver not found in company")
+            raise HTTPException(status_code=400, detail="Selected driver does not belong to your company")
         expense.driver_id = payload.driver_id
     if payload.trip_id is not None:
         from models.trip_domain import Trip
         trp = await db.get(Trip, payload.trip_id)
         if not trp or (current_user.role != UserRole.SUPER_ADMIN and trp.company_id != expense.company_id):
-            raise HTTPException(status_code=404, detail="Trip not found in company")
+            raise HTTPException(status_code=400, detail="Trip does not belong to your company")
         expense.trip_id = payload.trip_id
     new_receipt = payload.receipt_reference or payload.receipt_url
     if new_receipt is not None and not str(new_receipt).startswith("data:"):
@@ -673,7 +700,9 @@ async def approve_expense_claim(
 
         vehicle = None
         if expense.vehicle_id:
-            vehicle = await db.get(Vehicle, expense.vehicle_id)
+            v = await db.get(Vehicle, expense.vehicle_id)
+            if v and v.company_id == expense.company_id:
+                vehicle = v
 
         # Idempotent lookup
         ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id).with_for_update()
@@ -975,6 +1004,7 @@ async def get_expense_history(
     expense = await _fetch_scoped_expense(db, expense_id, current_user)
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+    await _enforce_driver_expense_scope(db, current_user, expense)
 
     events = [
         ExpenseAuditHistoryItem(
@@ -1032,7 +1062,9 @@ async def upload_standalone_receipt(
         raise HTTPException(status_code=403, detail="User is not associated with a company")
 
     object_path = await storage_service.upload_file(file, folder="receipts", company_id=current_user.company_id)
-    signed_url = storage_service.create_signed_url(object_path, expires_in=86400)
+    signed_url = storage_service.create_signed_url(
+        object_path, expires_in=86400, expected_company_id=current_user.company_id
+    )
 
     return {
         "storage_path": object_path,
@@ -1057,6 +1089,7 @@ async def attach_expense_receipt(
     expense = res.scalar_one_or_none()
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+    await _enforce_driver_expense_scope(db, current_user, expense)
 
     object_path = await storage_service.upload_file(file, folder="receipts", company_id=current_user.company_id)
     expense.receipt_reference = object_path
@@ -1066,7 +1099,9 @@ async def attach_expense_receipt(
     await db.commit()
     await db.refresh(expense)
 
-    signed_url = storage_service.create_signed_url(object_path, expires_in=86400)
+    signed_url = storage_service.create_signed_url(
+        object_path, expires_in=86400, expected_company_id=expense.company_id
+    )
     return {
         "expense_id": expense.id,
         "receipt_reference": object_path,
@@ -1089,11 +1124,12 @@ async def get_expense_receipt_url(
     expense = res.scalar_one_or_none()
     if not expense:
         raise HTTPException(status_code=404, detail=f"Expense #{expense_id} not found")
+    await _enforce_driver_expense_scope(db, current_user, expense)
 
     if not expense.receipt_reference:
         raise HTTPException(status_code=404, detail="No receipt document attached to this claim")
 
-    signed_url = resolve_receipt_url(expense.receipt_reference)
+    signed_url = resolve_receipt_url(expense.receipt_reference, expected_company_id=expense.company_id)
     return {
         "expense_id": expense.id,
         "receipt_reference": expense.receipt_reference,
@@ -1149,7 +1185,14 @@ async def get_vehicle_expenses(
         raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
-    rows, _ = await repo.search_expenses_with_details(vehicle_id=vehicle_id, limit=limit, offset=offset, company_id=co_id)
+    scoped_driver_id = None
+    if current_user.role == UserRole.DRIVER:
+        scoped_driver_id = await _get_driver_id_for_user(db, current_user)
+        if not scoped_driver_id:
+            return []
+    rows, _ = await repo.search_expenses_with_details(
+        vehicle_id=vehicle_id, driver_id=scoped_driver_id, limit=limit, offset=offset, company_id=co_id
+    )
     return [build_expense_response(r) for r in rows]
 
 
@@ -1165,6 +1208,10 @@ async def get_driver_expenses_by_id(
         raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    if current_user.role == UserRole.DRIVER:
+        my_driver_id = await _get_driver_id_for_user(db, current_user)
+        if not my_driver_id or driver_id != my_driver_id:
+            raise HTTPException(status_code=403, detail="Drivers may only view their own expenses")
     rows, _ = await repo.search_expenses_with_details(driver_id=driver_id, limit=limit, offset=offset, company_id=co_id)
     return [build_expense_response(r) for r in rows]
 
@@ -1181,7 +1228,14 @@ async def get_trip_expenses(
         raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
-    rows, _ = await repo.search_expenses_with_details(trip_id=trip_id, limit=limit, offset=offset, company_id=co_id)
+    scoped_driver_id = None
+    if current_user.role == UserRole.DRIVER:
+        scoped_driver_id = await _get_driver_id_for_user(db, current_user)
+        if not scoped_driver_id:
+            return []
+    rows, _ = await repo.search_expenses_with_details(
+        trip_id=trip_id, driver_id=scoped_driver_id, limit=limit, offset=offset, company_id=co_id
+    )
     return [build_expense_response(r) for r in rows]
 
 
@@ -1194,7 +1248,7 @@ async def get_maintenance_expenses(
     current_user: User = Depends(get_current_user)
 ) -> List[ExpenseResponse]:
     if current_user.role == UserRole.DRIVER:
-        raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to view maintenance expenses")
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     rows, _ = await repo.search_expenses_with_details(limit=limit, offset=offset, company_id=co_id)

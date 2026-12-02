@@ -1,6 +1,6 @@
 import os
 import pytest
-from jose import jwt
+import jwt
 from datetime import datetime, timedelta
 from fastapi import HTTPException
 from fastapi.testclient import TestClient

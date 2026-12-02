@@ -388,6 +388,19 @@ def _sanitize_error_message(err: Any, *secrets: Optional[str]) -> str:
     return msg
 
 
+def _mask_identifier(identifier: Optional[str]) -> str:
+    """Mask phone numbers and emails before writing to application logs."""
+    if not identifier:
+        return "***"
+    s = str(identifier).strip()
+    if "@" in s:
+        local, domain = s.split("@", 1)
+        return f"{local[:2]}***@{domain}"
+    if len(s) <= 4:
+        return "***"
+    return f"{'*' * (len(s) - 4)}{s[-4:]}"
+
+
 class MSG91OTPProvider(OTPProvider):
     """
     Official MSG91 Standard OTP API integration.
@@ -509,10 +522,18 @@ class MSG91OTPProvider(OTPProvider):
             logger.error(f"MSG91 API exception: {_sanitize_error_message(e, self.auth_key)}")
             return OTPVerificationResult(False, "Provider API error")
 
-    async def verify_access_token(self, token: str) -> OTPVerificationResult:
+    async def verify_access_token(
+        self,
+        token: str,
+        expected_identifier: Optional[str] = None,
+        db: Optional[Any] = None,
+    ) -> OTPVerificationResult:
         if not self.auth_key:
             logger.error("OTP Access Token Verify Failed: MSG91_AUTH_KEY is missing from backend configuration.")
             return OTPVerificationResult(False, "Configuration Error: MSG91_AUTH_KEY is missing from backend environment")
+
+        if not token or not str(token).strip():
+            return OTPVerificationResult(False, "Invalid access token")
 
         url = "https://api.msg91.com/api/v5/widget/verifyAccessToken"
         payload = {
@@ -524,20 +545,40 @@ class MSG91OTPProvider(OTPProvider):
                 response = await client.post(url, json=payload, headers=self._get_headers())
                 data = response.json()
 
-                if data.get("type") == "success":
-                    # Extract verified phone/email claim if returned by MSG91 widget verification response
-                    verified_id = None
-                    if isinstance(data.get("data"), dict):
-                        verified_id = data["data"].get("mobile") or data["data"].get("email") or data["data"].get("identifier")
-                    if not verified_id:
-                        msg_val = str(data.get("message") or "").strip()
-                        msg_digits = "".join(filter(str.isdigit, msg_val))
-                        if "@" in msg_val or len(msg_digits) >= 10:
-                            verified_id = msg_val
-                    return OTPVerificationResult(True, "Access Token verified successfully", verified_identifier=verified_id)
-                else:
-                    logger.warning(f"MSG91 Widget access token verification failed: type={data.get('type')}")
+                if data.get("type") != "success":
+                    logger.warning("MSG91 Widget access token verification failed")
                     return OTPVerificationResult(False, "Invalid access token")
+
+                # Extract verified phone/email claim if returned by MSG91 widget verification response
+                verified_id = None
+                if isinstance(data.get("data"), dict):
+                    verified_id = data["data"].get("mobile") or data["data"].get("email") or data["data"].get("identifier")
+                if not verified_id:
+                    verified_id = data.get("mobile") or data.get("email") or data.get("identifier")
+                if not verified_id:
+                    msg_val = str(data.get("message") or "").strip()
+                    msg_digits = "".join(filter(str.isdigit, msg_val))
+                    if "@" in msg_val or len(msg_digits) >= 10:
+                        verified_id = msg_val
+
+                # Enforce recipient identity match when MSG91 returns verified identity claims
+                if expected_identifier and isinstance(verified_id, str):
+                    if normalize_identifier(verified_id) != normalize_identifier(expected_identifier):
+                        logger.warning("MSG91 Widget access token identifier mismatch rejected")
+                        return OTPVerificationResult(False, "Access token identity mismatch")
+
+                # Prevent widget token replay via single-use SHA-256 token tracking
+                token_req_id = f"msg91w:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:48]}"
+                bind_id = expected_identifier or token_req_id
+                try:
+                    await otp_tracker.record_request(token_req_id, bind_id, provider="MSG91_WIDGET", db=db)
+                    consumed, _ = await otp_tracker.consume_transaction(token_req_id, bind_id, db=db)
+                    if not consumed:
+                        return OTPVerificationResult(False, "Access token has already been used")
+                except HTTPException:
+                    return OTPVerificationResult(False, "Access token has already been used")
+
+                return OTPVerificationResult(True, "Access Token verified successfully", verified_identifier=verified_id)
         except Exception as e:
             logger.error(f"MSG91 API exception during token verify: {_sanitize_error_message(e, self.auth_key)}")
             return OTPVerificationResult(False, "Provider API error")
@@ -555,7 +596,7 @@ class MockOTPProvider(OTPProvider):
     async def request_otp(self, identifier: str, db: Optional[Any] = None) -> OTPRequestResult:
         if not settings.OTP_MOCK_MODE:
             return OTPRequestResult(False, "Mock mode disabled")
-        logger.info(f"[MOCK] OTP requested for {identifier}")
+        logger.info(f"[MOCK] OTP requested for {_mask_identifier(identifier)}")
         mock_req_id = f"mock_req_{uuid.uuid4().hex[:12]}"
         # FG-SEC-002: Persist OTP request binding to recipient fingerprint
         await otp_tracker.record_request(mock_req_id, identifier, provider="MOCK", db=db)
@@ -578,11 +619,16 @@ class MockOTPProvider(OTPProvider):
         logger.warning(f"[MOCK] OTP verification failed for reqId {req_id}")
         return OTPVerificationResult(False, "Invalid mock OTP or reqId")
 
-    async def verify_access_token(self, token: str) -> OTPVerificationResult:
+    async def verify_access_token(
+        self,
+        token: str,
+        expected_identifier: Optional[str] = None,
+        db: Optional[Any] = None,
+    ) -> OTPVerificationResult:
         if not settings.OTP_MOCK_MODE:
             return OTPVerificationResult(False, "Mock mode disabled")
 
-        if token.startswith("mock_token_"):
+        if token and token.startswith("mock_token_"):
             logger.info("[MOCK] Access Token verified")
             return OTPVerificationResult(True, "Mock Access Token verified")
 

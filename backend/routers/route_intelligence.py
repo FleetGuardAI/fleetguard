@@ -19,7 +19,7 @@ from sqlalchemy import select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models.user import User
+from models.user import User, UserRole
 from models.trip_domain import Trip, TripStatus
 from models.vehicle_domain import Vehicle
 from models.driver_domain import Driver
@@ -28,7 +28,7 @@ from models.route_domain import (
     DeviationStatus, DeviationSeverity, ObstructionReason
 )
 from models.notification import Notification, NotificationCategory
-from services.auth_service import get_current_user
+from services.auth_service import get_current_user, requires_role
 from routers.driver_mobile import get_current_driver
 from services.routing.engine import RoutingEngine
 from services.routing.schemas import (
@@ -137,7 +137,7 @@ class DeviationEventResponse(BaseModel):
 async def optimize_routes_pre_dispatch(
     payload: RouteCalculationInput,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
 ) -> RouteCalculationOutput:
     """
     Calculates ranked route alternatives (RECOMMENDED, FASTEST, LOWEST_COST)
@@ -177,7 +177,7 @@ async def optimize_routes_pre_dispatch(
 async def calculate_trip_routes(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
 ) -> RouteCalculationOutput:
     """
     Calculates intelligent route alternatives for a trip.
@@ -231,7 +231,7 @@ async def approve_trip_route(
     trip_id: int,
     payload: RouteApprovalRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
 ) -> RouteVersionResponse:
     """
     Fleet owner or dispatcher approves a calculated route option.
@@ -339,7 +339,7 @@ async def recalculate_route_from_current_position(
     trip_id: int,
     payload: RouteRecalculateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
 ) -> RouteCalculationOutput:
     """
     Recalculates route alternatives from driver's current coordinates to trip destination.
@@ -538,7 +538,7 @@ async def acknowledge_deviation_event(
     trip_id: int,
     event_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
 ):
     """Fleet manager acknowledges a confirmed route deviation incident."""
     stmt = select(RouteDeviationEvent).where(
@@ -580,7 +580,7 @@ async def resolve_deviation_event(
     event_id: str,
     payload: IncidentResolutionRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
 ):
     """Fleet manager resolves or approves detour for a deviation incident."""
     stmt = select(RouteDeviationEvent).where(

@@ -840,14 +840,23 @@ class HardwareService:
     async def create_provider_account(
         cls, company_id: int, payload: GPSProviderAccountCreateRequest, db: AsyncSession
     ) -> GPSProviderAccountResponse:
-        """Connects a new GPS provider account."""
+        """Connects a new GPS provider account after SSRF URL validation."""
+        from utils.url_safety import validate_external_url
+
+        clean_server_url = None
+        if payload.server_url and payload.server_url.strip():
+            try:
+                clean_server_url = validate_external_url(payload.server_url.strip(), allow_http=True)
+            except ValueError as val_err:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Invalid server_url: {val_err}")
+
         encrypted_creds = encrypt_credential(payload.credentials) if payload.credentials else None
         
         account = GPSProviderAccount(
             company_id=company_id,
             provider_type=payload.provider_type.lower(),
             name=payload.name.strip(),
-            server_url=payload.server_url.strip() if payload.server_url else None,
+            server_url=clean_server_url,
             account_id=payload.account_id.strip() if payload.account_id else None,
             encrypted_credentials=encrypted_creds,
             sync_status="CONNECTED",
@@ -899,9 +908,9 @@ class HardwareService:
                 return await TraccarService.sync_devices_and_positions(account, db)
             except Exception as e:
                 account.sync_status = "ERROR"
-                account.sync_error = str(e)
+                account.sync_error = type(e).__name__
                 await db.commit()
-                return {"error": str(e), "message": f"Sync failed: {str(e)}"}
+                return {"error": "sync_failed", "message": "Provider synchronization failed. Check server URL and credentials."}
         else:
             account.last_sync_at = datetime.now(timezone.utc)
             await db.commit()

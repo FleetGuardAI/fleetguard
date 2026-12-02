@@ -41,17 +41,17 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "accelerometer=(), camera=(), geolocation=(self), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
         )
 
-        # 6. Legacy XSS filter protection for older browsers
-        response.headers["X-XSS-Protection"] = "1; mode=block"
+        # 6. Disable legacy XSS auditor (modern best practice alongside strict CSP)
+        response.headers["X-XSS-Protection"] = "0"
 
         # 7. Content Security Policy (CSP)
-        # Allows self assets and necessary CDN/Swagger UI assets while blocking untrusted object/frame embeds
+        # Strictly forbids inline/third-party arbitrary scripts while locking framing/objects
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "img-src 'self' data: blob: https:; "
-            "style-src 'self' 'unsafe-inline' https:; "
-            "script-src 'self' 'unsafe-inline' https:; "
-            "font-src 'self' data: https:; "
+            "style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; "
+            "font-src 'self' data:; "
             "connect-src 'self' https: wss: ws:; "
             "frame-ancestors 'none'; "
             "object-src 'none'; "

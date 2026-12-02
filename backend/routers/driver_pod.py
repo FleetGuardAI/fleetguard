@@ -159,7 +159,7 @@ async def get_pod(
         if not val:
             return None
         if not val.startswith("http://") and not val.startswith("https://"):
-            return storage_service.create_signed_url(val) or val
+            return storage_service.create_signed_url(val, expected_company_id=pod.company_id) or val
         return val
 
     return PodResponse(

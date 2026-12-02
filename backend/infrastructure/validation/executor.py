@@ -8,7 +8,7 @@ import logging
 from typing import List
 
 from infrastructure.validation.rule import BaseValidationRule
-from schemas.validation_sdk import ValidationContext, RuleResult, RuleSeverity, RuleCategory
+from schemas.validation_sdk import ValidationContext, RuleResult, RuleSeverity, RuleCategory, RuleStatus
 
 logger = logging.getLogger("fleetguard.infrastructure.validation.executor")
 
@@ -23,29 +23,24 @@ class RuleExecutor:
         """
         Executes a single validation rule safely.
         If the rule raises an unhandled exception, it is caught here and converted
-        into a RuleResult with WARNING severity (which flags the event as DISPUTED),
-        preventing a single bad rule from completely rejecting the event or crashing the engine.
+        into a RuleResult with WARNING severity and ERROR status (flagging DISPUTED),
+        failing closed cleanly without crashing the engine.
         """
         logger.debug(f"Executing rule '{rule.name}' (Category: {rule.category}, Priority: {rule.priority})")
         try:
-            # Future: add timeout support using asyncio.wait_for
-            # Future: emit execution metrics (start time, end time)
             return await rule.evaluate(context)
         except Exception as e:
             logger.exception(f"Rule '{rule.name}' failed with an unhandled exception: {e}")
             return RuleResult(
                 rule_name=rule.name,
-                passed=False,
+                status=RuleStatus.ERROR,
                 severity=RuleSeverity.WARNING,
-                message=f"Rule crashed during execution: {e}",
+                message=f"Rule crashed during execution: {type(e).__name__}",
                 recommendation="Investigate rule implementation and input data."
             )
 
     async def execute_all(self, rules: List[BaseValidationRule], context: ValidationContext) -> List[RuleResult]:
-        """
-        Executes all rules. Currently executes sequentially based on priority,
-        but can be refactored to execute rules with the same priority concurrently.
-        """
+        """Executes all applicable rules sequentially based on priority, failing closed on applicability errors."""
         results = []
         for rule in rules:
             try:
@@ -54,5 +49,14 @@ class RuleExecutor:
                     results.append(result)
             except Exception as e:
                 logger.error(f"Failed to evaluate applicability for rule '{rule.name}': {e}")
+                results.append(
+                    RuleResult(
+                        rule_name=rule.name,
+                        status=RuleStatus.ERROR,
+                        severity=RuleSeverity.WARNING,
+                        message=f"Rule applicability check failed: {type(e).__name__}",
+                        recommendation="Investigate validation context and rule filter."
+                    )
+                )
                 
         return results

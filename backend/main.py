@@ -16,7 +16,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -24,6 +24,7 @@ from config import settings
 from database import create_all_tables, async_session_factory
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 from utils.rate_limiter import limiter
 from utils.security_headers import SecurityHeadersMiddleware
 
@@ -421,8 +422,9 @@ app = FastAPI(
         "expense tracking, fuel telematics, and BI reporting."
     ),
     lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if settings.DEBUG else None,
+    redoc_url="/redoc" if settings.DEBUG else None,
+    openapi_url="/openapi.json" if settings.DEBUG else None,
 )
 app.state.settings = settings
 
@@ -433,9 +435,8 @@ app.state.settings = settings
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
-
-
 @app.middleware("http")
 async def request_id_logging_middleware(request: Request, call_next):
     req_id = (request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]).strip()[:64]
@@ -451,13 +452,22 @@ async def request_id_logging_middleware(request: Request, call_next):
         request_id_ctx.reset(token)
 
 
+_CORS_ALLOWED_HEADERS = [
+    "Authorization",
+    "Content-Type",
+    "Accept",
+    "Origin",
+    "X-Requested-With",
+    "X-Request-Id",
+]
+_CORS_EXPOSED_HEADERS = ["X-Total-Count", "Content-Disposition", "X-Request-Id"]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
-    expose_headers=["*"],
+    allow_headers=_CORS_ALLOWED_HEADERS,
+    expose_headers=_CORS_EXPOSED_HEADERS,
     max_age=86400,
 )
 
@@ -473,12 +483,11 @@ async def global_exception_handler(request: Request, exc: Exception):
         headers["Access-Control-Allow-Origin"] = origin
         headers["Access-Control-Allow-Credentials"] = "true"
         headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-        headers["Access-Control-Allow-Headers"] = "*"
+        headers["Access-Control-Allow-Headers"] = ", ".join(_CORS_ALLOWED_HEADERS)
     return JSONResponse(
         status_code=500,
         content={
             "detail": "An internal server error occurred.",
-            "error_type": type(exc).__name__,
         },
         headers=headers,
     )
@@ -511,11 +520,12 @@ async def health_check() -> dict[str, str]:
     return {
         "status": "healthy" if is_healthy else "degraded",
         "database": db_status,
-        "openai": "configured" if bool(settings.OPENAI_API_KEY) else "not_configured",
     }
 
 @app.get("/api/v1/health/cors", tags=["Health"])
 async def cors_health_check() -> dict:
+    if not settings.DEBUG:
+        raise HTTPException(status_code=404, detail="Not found")
     return {
         "cors_origins": settings.CORS_ORIGINS,
         "super_admin_allowed": "https://super-admin-seven-sepia.vercel.app" in settings.CORS_ORIGINS

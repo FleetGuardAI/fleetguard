@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.asset_domain import Asset, AssetType, ConnectionStatus, GPSProviderAccount
 from schemas.telematics import NormalizedHardwareEvent
 from utils.credential_crypto import decrypt_credential
+from utils.url_safety import validate_external_url
 
 logger = logging.getLogger(__name__)
 
@@ -28,11 +29,16 @@ class TraccarService:
     def _get_auth_headers(cls, credentials_raw: Optional[str]) -> Dict[str, str]:
         """
         Parses credentials (token or username:password) and returns HTTP headers.
+        Fails closed on tampered Fernet tokens rather than passing raw ciphertext.
         """
         if not credentials_raw:
             return {}
-        
-        creds = decrypt_credential(credentials_raw) or credentials_raw
+
+        creds = decrypt_credential(credentials_raw)
+        if not creds:
+            if str(credentials_raw).startswith("gAAAAA"):
+                raise ValueError("Invalid or corrupted encrypted credentials.")
+            creds = str(credentials_raw)
         if ":" in creds:
             import base64
             auth_b64 = base64.b64encode(creds.encode("utf-8")).decode("utf-8")
@@ -46,15 +52,18 @@ class TraccarService:
         cls, server_url: str, credentials: Optional[str] = None
     ) -> Tuple[bool, str, Dict[str, Any]]:
         """
-        Tests connectivity to the Traccar server via /api/server or /api/session.
-        Returns (success: bool, message: str, server_info: dict).
+        Tests connectivity to the Traccar server via /api/server.
+        Enforces SSRF validation and disables HTTP redirects.
         """
-        url = server_url.rstrip("/")
-        headers = cls._get_auth_headers(credentials)
+        try:
+            url = validate_external_url(server_url, allow_http=True)
+            headers = cls._get_auth_headers(credentials)
+        except ValueError as val_err:
+            return False, f"Invalid server configuration: {val_err}", {}
         headers["Accept"] = "application/json"
 
         try:
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 # 1. Probe server metadata
                 res = await client.get(f"{url}/api/server", headers=headers)
                 if res.status_code == 200:
@@ -66,13 +75,13 @@ class TraccarService:
                     # Server is reachable but auth failed
                     return False, f"Server reachable but authentication failed (HTTP {res.status_code})", {}
                 else:
-                    return False, f"Server returned HTTP {res.status_code}: {res.text[:100]}", {}
+                    return False, f"Server returned HTTP {res.status_code}", {}
         except httpx.ConnectError:
-            return False, f"Connection refused or unreachable at {url}", {}
+            return False, "Connection refused or server unreachable", {}
         except httpx.TimeoutException:
-            return False, f"Connection timed out after 10s connecting to {url}", {}
-        except Exception as e:
-            return False, f"Error communicating with Traccar: {str(e)}", {}
+            return False, "Connection timed out after 10s", {}
+        except Exception:
+            return False, "Error communicating with Traccar server", {}
 
     @classmethod
     async def fetch_devices(
@@ -81,16 +90,16 @@ class TraccarService:
         """
         Fetches all registered devices from Traccar /api/devices.
         """
-        url = server_url.rstrip("/")
+        url = validate_external_url(server_url, allow_http=True)
         headers = cls._get_auth_headers(credentials)
         headers["Accept"] = "application/json"
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
             res = await client.get(f"{url}/api/devices", headers=headers)
             if res.status_code == 200:
                 return res.json()
             else:
-                logger.error(f"Failed to fetch Traccar devices: {res.status_code} - {res.text}")
+                logger.error(f"Failed to fetch Traccar devices: HTTP {res.status_code}")
                 return []
 
     @classmethod
@@ -100,11 +109,11 @@ class TraccarService:
         """
         Fetches latest positions for all devices from Traccar /api/positions.
         """
-        url = server_url.rstrip("/")
+        url = validate_external_url(server_url, allow_http=True)
         headers = cls._get_auth_headers(credentials)
         headers["Accept"] = "application/json"
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
             res = await client.get(f"{url}/api/positions", headers=headers)
             if res.status_code == 200:
                 return res.json()
@@ -117,8 +126,11 @@ class TraccarService:
         """
         Registers a new device in Traccar via POST /api/devices.
         """
-        url = server_url.rstrip("/")
-        headers = cls._get_auth_headers(credentials)
+        try:
+            url = validate_external_url(server_url, allow_http=True)
+            headers = cls._get_auth_headers(credentials)
+        except ValueError as val_err:
+            return False, f"Invalid server configuration: {val_err}", None
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "application/json"
 
@@ -129,16 +141,16 @@ class TraccarService:
         }
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 res = await client.post(f"{url}/api/devices", json=payload, headers=headers)
                 if res.status_code in [200, 201]:
                     return True, "Device registered in Traccar successfully", res.json()
                 elif res.status_code == 400 and "uniqueId" in res.text.lower():
                     return True, "Device already registered in Traccar", None
                 else:
-                    return False, f"Traccar registration failed ({res.status_code}): {res.text[:150]}", None
-        except Exception as e:
-            return False, f"Failed to register in Traccar: {str(e)}", None
+                    return False, f"Traccar registration failed (HTTP {res.status_code})", None
+        except Exception:
+            return False, "Failed to register device in Traccar", None
 
     @classmethod
     def parse_forward_payload(cls, raw_data: Dict[str, Any]) -> NormalizedHardwareEvent:
@@ -157,12 +169,9 @@ class TraccarService:
         # Parse timestamp
         ts_raw = pos.get("fixTime") or pos.get("deviceTime") or pos.get("serverTime") or pos.get("timestamp")
         if isinstance(ts_raw, str):
-            try:
-                dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-            except ValueError:
-                dt = datetime.now(timezone.utc)
+            dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
         elif isinstance(ts_raw, (int, float)):
             dt = datetime.fromtimestamp(ts_raw / 1000.0 if ts_raw > 1e11 else ts_raw, tz=timezone.utc)
         else:

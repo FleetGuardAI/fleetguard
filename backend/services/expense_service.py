@@ -36,11 +36,15 @@ class ExpenseService:
 
         elif event.event_type == EventType.EXPENSE_APPROVED:
             business_id = event.entity_id
-            await self._update_expense_status(business_id, ExpenseStatus.APPROVED, payload, str(event.id))
+            await self._update_expense_status(
+                business_id, ExpenseStatus.APPROVED, payload, str(event.id), company_id=event.company_id
+            )
 
         elif event.event_type == EventType.EXPENSE_REJECTED:
             business_id = event.entity_id
-            await self._update_expense_status(business_id, ExpenseStatus.REJECTED, payload, str(event.id))
+            await self._update_expense_status(
+                business_id, ExpenseStatus.REJECTED, payload, str(event.id), company_id=event.company_id
+            )
 
         # 2. Linked Operational Events (Cross-domain financial ledger projections)
         elif event.event_type == EventType.FUEL_FILLED:
@@ -57,12 +61,14 @@ class ExpenseService:
         company_id: Optional[int] = None,
     ) -> None:
         expense = await self.uow.repositories.expense.get_expense_by_business_id(business_id)
+        if expense and company_id is not None and expense.company_id != company_id:
+            return
         if not expense:
             expense = Expense(
                 business_id=business_id,
                 origin_type="verified_event",
                 origin_id=origin_id,
-                company_id=company_id or payload.get("company_id"),
+                company_id=company_id,
             )
             
         # Parse fields
@@ -155,10 +161,10 @@ class ExpenseService:
         await self.uow.repositories.expense.upsert_expense(expense)
 
     async def _update_expense_status(
-        self, business_id: str, status: ExpenseStatus, payload: dict, origin_id: str
+        self, business_id: str, status: ExpenseStatus, payload: dict, origin_id: str, company_id: Optional[int] = None
     ) -> None:
         expense = await self.uow.repositories.expense.get_expense_by_business_id(business_id)
-        if not expense:
+        if not expense or (company_id is not None and expense.company_id != company_id):
             return
 
         expense.status = status

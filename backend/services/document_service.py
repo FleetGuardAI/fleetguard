@@ -133,7 +133,7 @@ class DocumentService:
 
         try:
             doc = await self._repo.create(create_schema)
-            signed_url = storage_service.create_signed_url(doc.storage_path)
+            signed_url = storage_service.create_signed_url(doc.storage_path, expected_company_id=doc.company_id)
             return enrich_document_response(doc, signed_url)
         except Exception as e:
             await storage_service.delete_file(storage_path)
@@ -143,7 +143,7 @@ class DocumentService:
         try:
             doc = await self._repo.get_by_id(document_id, company_id=company_id)
             from services.file_upload_service import storage_service
-            signed_url = storage_service.create_signed_url(doc.storage_path)
+            signed_url = storage_service.create_signed_url(doc.storage_path, expected_company_id=doc.company_id)
             return enrich_document_response(doc, signed_url)
         except DocumentNotFoundError:
             raise DocumentNotFound(document_id)
@@ -175,7 +175,7 @@ class DocumentService:
         from services.file_upload_service import storage_service
         results = []
         for doc in docs:
-            signed_url = storage_service.create_signed_url(doc.storage_path)
+            signed_url = storage_service.create_signed_url(doc.storage_path, expected_company_id=doc.company_id)
             results.append(enrich_document_response(doc, signed_url))
         return results
 
@@ -189,7 +189,7 @@ class DocumentService:
         try:
             doc = await self._repo.update(document_id, update_schema, company_id=company_id)
             from services.file_upload_service import storage_service
-            signed_url = storage_service.create_signed_url(doc.storage_path)
+            signed_url = storage_service.create_signed_url(doc.storage_path, expected_company_id=doc.company_id)
             return enrich_document_response(doc, signed_url)
         except DocumentNotFoundError:
             raise DocumentNotFound(document_id)

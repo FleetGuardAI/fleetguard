@@ -79,9 +79,14 @@ class ProcessingConsumer(EventSubscriber):
     async def handle(self, event: OperationalEventResponse) -> None:
         """
         Extract the original event ID from VALIDATION_SUCCEEDED or direct domain event,
-        and trigger the processing service.
+        enforce system provenance on VALIDATION_SUCCEEDED, and trigger ProcessingService
+        strictly within event.company_id.
         """
         if event.event_type == EventType.VALIDATION_SUCCEEDED:
+            creator = getattr(event, "created_by", "") or ""
+            if not (creator.startswith("system:") or creator == "system"):
+                logger.warning(f"Rejected untrusted VALIDATION_SUCCEEDED event {event.id} from creator={creator!r}")
+                return
             original_event_id_str = event.entity_id
         else:
             original_event_id_str = str(event.id)
@@ -92,4 +97,4 @@ class ProcessingConsumer(EventSubscriber):
             
         logger.info(f"ProcessingConsumer received {event.event_type.value} -> processing Event {original_event_id_str}")
         
-        await self.processing_service.process(original_event_id_str)
+        await self.processing_service.process(original_event_id_str, company_id=event.company_id)

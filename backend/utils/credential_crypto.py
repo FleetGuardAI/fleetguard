@@ -16,9 +16,13 @@ from config import settings
 def _get_fernet_key() -> bytes:
     """
     Derives a standard 32-byte URL-safe base64-encoded key for Fernet
-    from the application's SECRET_KEY using SHA-256.
+    from FIELD_ENCRYPTION_KEY or SECRET_KEY using SHA-256. Fails closed if missing/weak.
     """
-    secret = settings.SECRET_KEY or "fallback-secret-key-change-in-production-32b"
+    secret = (getattr(settings, "FIELD_ENCRYPTION_KEY", None) or getattr(settings, "SECRET_KEY", None) or "").strip()
+    if len(secret) < 32:
+        raise RuntimeError(
+            "CRITICAL: Credential encryption key (FIELD_ENCRYPTION_KEY / SECRET_KEY) must be at least 32 characters."
+        )
     key_32 = hashlib.sha256(secret.encode("utf-8")).digest()
     return base64.urlsafe_b64encode(key_32)
 

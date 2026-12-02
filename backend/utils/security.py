@@ -7,7 +7,7 @@ Independent of FastAPI, HTTP exceptions, and database models.
 
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
-from jose import jwt
+import jwt
 import bcrypt
 
 from config import settings
@@ -67,6 +67,6 @@ def decode_access_token(token: str) -> Dict[str, Any]:
     """
     Decode and verify a JWT access token using settings.
 
-    Returns the decoded claims dictionary. Raises `JWTError` on validation or expiration failure.
+    Returns the decoded claims dictionary. Raises `jwt.PyJWTError` on validation or expiration failure.
     """
     return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])

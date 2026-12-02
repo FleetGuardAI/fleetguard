@@ -111,7 +111,9 @@ from schemas.auth import RefreshRequest
     status_code=status.HTTP_200_OK,
     summary="Refresh an expired access token",
 )
+@limiter.limit("30/minute")
 async def refresh_token_endpoint(
+    request: Request,
     payload: RefreshRequest,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
@@ -125,7 +127,9 @@ async def refresh_token_endpoint(
     status_code=status.HTTP_200_OK,
     summary="Start forgot-password flow",
 )
+@limiter.limit("5/10minute")
 async def forgot_password_request(
+    request: Request,
     payload: ForgotPasswordRequest,
     db: AsyncSession = Depends(get_db),
 ) -> ForgotPasswordResponse:
@@ -139,7 +143,9 @@ async def forgot_password_request(
     status_code=status.HTTP_200_OK,
     summary="Reset password using one-time token",
 )
+@limiter.limit("5/10minute")
 async def forgot_password_reset(
+    request: Request,
     payload: ResetPasswordRequest,
     db: AsyncSession = Depends(get_db),
 ) -> GenericMessageResponse:

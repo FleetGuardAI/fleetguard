@@ -4,21 +4,53 @@ Pydantic models for chat requests/responses, conversations, messages, and pagina
 """
 
 from datetime import datetime
-from typing import Optional, Dict, Any, List
-from pydantic import BaseModel, Field
+from typing import Optional, Dict, Any, List, Literal
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class CopilotContext(BaseModel):
-    screen: Optional[str] = Field(None, description="The screen the user is currently viewing.")
-    entity_type: Optional[str] = Field(None, description="The type of entity (e.g., 'trip', 'vehicle', 'fleet').")
-    entity_id: Optional[str] = Field(None, description="The specific ID of the entity.")
+    screen: Optional[str] = Field(None, max_length=100, description="The screen the user is currently viewing.")
+    entity_type: Optional[Literal["trip", "vehicle", "driver", "fleet", "expense"]] = Field(
+        None, description="The type of entity (e.g., 'trip', 'vehicle', 'fleet')."
+    )
+    entity_id: Optional[str] = Field(None, max_length=64, description="The specific ID of the entity.")
 
 
 class CopilotChatRequest(BaseModel):
-    message: str = Field(..., description="The user's message.")
+    message: str = Field(..., min_length=1, max_length=4000, description="The user's message.")
     language: Optional[str] = Field("en", description="Preferred response language (en, hi)")
-    conversation_id: Optional[str] = Field(None, description="An optional UUID to continue an existing conversation.")
+    conversation_id: Optional[str] = Field(None, max_length=64, description="An optional UUID to continue an existing conversation.")
     context: Optional[CopilotContext] = Field(None, description="Optional context about what the user is currently viewing.")
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def validate_language(cls, v: Optional[str]) -> str:
+        if not v:
+            return "en"
+        normalized = str(v).strip().lower().split("-")[0].split("_")[0]
+        if normalized not in ("en", "hi"):
+            raise ValueError("Unsupported language code. Allowed values: 'en', 'hi'.")
+        return normalized
+
+
+class LLMToolCallFunction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_]+$")
+    arguments: str = Field(default="{}")
+
+
+class LLMToolCall(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(..., min_length=1, max_length=128)
+    type: Literal["function"] = "function"
+    function: LLMToolCallFunction
+
+
+class LLMChatOutput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    role: Literal["assistant"] = "assistant"
+    content: str = ""
+    tool_calls: Optional[List[LLMToolCall]] = None
 
 
 class CopilotChatResponse(BaseModel):

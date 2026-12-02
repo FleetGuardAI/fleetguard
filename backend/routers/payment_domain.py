@@ -143,7 +143,10 @@ async def create_transaction(
 
     repo = PaymentRepository(db)
     user_label = _user_label(current_user, "Manager")
-    tx = await repo.create_transaction(company_id=cid, data=payload, initiated_by=user_label)
+    try:
+        tx = await repo.create_transaction(company_id=cid, data=payload, initiated_by=user_label)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     return PaymentTransactionResponse(
         id=tx.id,
@@ -191,7 +194,7 @@ async def upload_transaction_proof(
     file: Optional[UploadFile] = File(None),
     proof_url: Optional[str] = Form(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(requires_role(*FINANCIAL_ROLES))
 ) -> PaymentProofDocumentResponse:
     """Upload Proof of Payment (PoP) file or attach verified URL."""
     _require_non_driver(current_user)
@@ -201,6 +204,11 @@ async def upload_transaction_proof(
     tx = (await db.execute(stmt)).scalar_one_or_none()
     if not tx:
         raise HTTPException(status_code=404, detail="Transaction not found")
+
+    if proof_url:
+        stripped = proof_url.strip().lower()
+        if stripped.startswith(("javascript:", "data:", "vbscript:")):
+            raise HTTPException(status_code=400, detail="Unsupported proof URL scheme.")
 
     file_link = proof_url
     filename = f"proof_txn_{tx.id}_{uuid.uuid4().hex[:6]}"
@@ -214,7 +222,7 @@ async def upload_transaction_proof(
         mime_type = file.content_type or "application/pdf"
         stored_path = await storage_service.upload_bytes(
             data=content,
-            folder=f"payments/{tx.company_id}",
+            folder="payments",
             filename=filename,
             content_type=mime_type,
             company_id=tx.company_id,
@@ -292,7 +300,10 @@ async def create_payout_request(
         raise HTTPException(status_code=400, detail="User must belong to a company.")
     repo = PaymentRepository(db)
     user_label = _user_label(current_user, "Staff")
-    req = await repo.create_payout_request(company_id=cid, data=payload, requested_by=user_label)
+    try:
+        req = await repo.create_payout_request(company_id=cid, data=payload, requested_by=user_label)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return PayoutRequestResponse.model_validate(req)
 
 
@@ -825,7 +836,11 @@ async def get_trip_settlements(
 ) -> Dict[str, Any]:
     """Aggregate all advances, fuel payments, and settlements for a specific trip."""
     _require_non_driver(current_user)
+    from models.trip_domain import Trip
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    trip = await db.get(Trip, trip_id)
+    if not trip or (cid is not None and trip.company_id != cid):
+        raise HTTPException(status_code=404, detail="Trip not found")
     stmt_tx = select(PaymentTransaction).where(PaymentTransaction.trip_id == trip_id)
     if cid is not None:
         stmt_tx = stmt_tx.where(PaymentTransaction.company_id == cid)
