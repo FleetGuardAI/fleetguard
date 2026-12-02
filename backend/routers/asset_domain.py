@@ -315,12 +315,14 @@ async def add_hardware_device_legacy(
     if not vehicle or vehicle.company_id != company_id:
         raise HTTPException(400, "This vehicle is not available in your fleet.")
 
+    clean_serial = payload.serial_number.strip() if getattr(payload, "serial_number", None) else None
+    fallback_imei = payload.api_key.strip()[:15] if len(payload.api_key.strip()) >= 4 else f"DEV-{uuid.uuid4().hex[:8]}"
     reg_payload = HardwareDeviceRegisterRequest(
         device_name=payload.device_name.strip(),
         connection_type=ConnectionType.DIRECT_HARDWARE.value,
         manufacturer="Unknown",
         model=payload.device_name.strip(),
-        imei=payload.api_key.strip()[:15] if len(payload.api_key.strip()) >= 4 else f"DEV-{uuid.uuid4().hex[:8]}",
+        imei=clean_serial or fallback_imei,
         vehicle_id=payload.vehicle_id,
         credentials={"api_key": payload.api_key.strip()}
     )
@@ -375,54 +377,6 @@ async def get_asset_legacy(
     return AssetResponse.model_validate(asset)
 
 
-@router.post("/assets/hardware", response_model=AssetResponse)
-async def add_hardware_device(
-    payload: HardwareAssetCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> AssetResponse:
-    """Add a new hardware device/asset and connect it to a vehicle (FG-SEC-033 collision prevention)."""
-    company_id = current_user.company_id
-
-    # Verify vehicle ownership
-    vehicle = await db.get(Vehicle, payload.vehicle_id)
-    if not vehicle or vehicle.company_id != company_id:
-        raise HTTPException(400, "This vehicle is not available in your fleet.")
-
-    hashed_key = hash_password(payload.api_key.strip())
-
-    clean_serial = payload.serial_number.strip() if payload.serial_number else None
-    if clean_serial:
-        # Prevent cross-tenant and duplicate GPS device registration collisions (FG-SEC-033)
-        dup_query = select(Asset).where(
-            Asset.serial_number == clean_serial,
-            Asset.asset_type == AssetType.GPS_DEVICE,
-            Asset.installation_status == AssetInstallationStatus.INSTALLED,
-        )
-        dup_res = await db.execute(dup_query)
-        if dup_res.scalars().first():
-            raise HTTPException(
-                status_code=409,
-                detail=f"GPS device with serial number/IMEI '{clean_serial}' is already registered and active."
-            )
-
-    new_asset = Asset(
-        business_id=f"HW-{uuid.uuid4().hex[:8].upper()}",
-        company_id=company_id,
-        asset_type=AssetType.GPS_DEVICE,
-        manufacturer="Unknown",
-        model=payload.device_name.strip(),
-        serial_number=clean_serial,
-        current_vehicle_id=payload.vehicle_id,
-        installation_status=AssetInstallationStatus.INSTALLED,
-        operational_status=AssetOperationalStatus.OK,
-        purchase_information={"api_key_hash": hashed_key}
-    )
-    db.add(new_asset)
-    await db.commit()
-    await db.refresh(new_asset)
-
-    return AssetResponse.model_validate(new_asset)
 @router.get("/vehicles/{vehicle_id}/assets", response_model=List[AssetResponse])
 async def get_assets_by_vehicle(
     vehicle_id: int,

@@ -3,7 +3,7 @@ import logging
 from sqlalchemy import select, and_, or_, asc
 from sqlalchemy.ext.asyncio import AsyncSession
 from models.trip_domain import Trip
-from models.location_tracking import DriverLocation
+from models.location_tracking import DriverLocation, VehicleLocation
 from models.fuel_log import FuelLog
 from models.fuel_domain import FuelTransaction, FuelTransactionType
 from infrastructure.intelligence.route_domain.checks.deviation import haversine_distance
@@ -64,6 +64,30 @@ class TripCompletionService:
                     )
                     loc_result = await self.db.execute(stmt_loc)
                     locations = loc_result.scalars().all()
+
+                    # Fallback to hardware VehicleLocation GPS telemetry when phone GPS is sparse
+                    if len(locations) <= 1 and trip.vehicle_id:
+                        stmt_hw = (
+                            select(VehicleLocation)
+                            .where(
+                                and_(
+                                    VehicleLocation.company_id == trip.company_id,
+                                    VehicleLocation.vehicle_id == trip.vehicle_id,
+                                    VehicleLocation.recorded_at >= trip.actual_start_time,
+                                    VehicleLocation.recorded_at <= trip.actual_end_time,
+                                )
+                            )
+                            .order_by(asc(VehicleLocation.recorded_at))
+                        )
+                        hw_locs = (await self.db.execute(stmt_hw)).scalars().all()
+                        if len(hw_locs) > len(locations):
+                            class _HwPt:
+                                def __init__(self, row):
+                                    self.latitude = row.latitude
+                                    self.longitude = row.longitude
+                                    self.accuracy = getattr(row, "accuracy", None)
+                                    self.timestamp = row.recorded_at
+                            locations = [_HwPt(r) for r in hw_locs]
 
                     if locations and len(locations) > 1:
                         total_distance_km = 0.0

@@ -489,6 +489,12 @@ class LocationService:
                         
                 # We need company_id from vehicle
                 vehicle = await db.get(Vehicle, vehicle_id)
+                if not vehicle:
+                    item_status["status"] = "invalid"
+                    item_status["reason"] = "vehicle_not_found"
+                    result["rejected"] += 1
+                    result["items"].append(item_status)
+                    continue
                 company_id = vehicle.company_id
                 
             elif loc.vehicle_registration and allow_registration_only:

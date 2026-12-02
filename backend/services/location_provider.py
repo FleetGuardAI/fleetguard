@@ -33,15 +33,16 @@ class LocationProvider:
             return []
 
         if self.provider not in ["google", "geoapify"] or not self.api_key:
-            # Fallback mock or none
-            return [
-                PlacePrediction(
-                    place_id=f"mock-{query}",
-                    description=f"{query} (Mock)",
-                    main_text=query,
-                    secondary_text="Mock Location - Add API Key"
-                )
-            ]
+            if getattr(settings, "OTP_MOCK_MODE", False) or getattr(settings, "TESTING", False):
+                return [
+                    PlacePrediction(
+                        place_id=f"mock-{query}",
+                        description=f"{query} (Simulated Dev Location)",
+                        main_text=query,
+                        secondary_text="Simulated Development Mode"
+                    )
+                ]
+            return []
 
         try:
             if self.provider == "geoapify":
@@ -113,12 +114,14 @@ class LocationProvider:
             return None
 
         if self.provider not in ["google", "geoapify"] or not self.api_key:
-            return PlaceDetails(
-                place_id=place_id,
-                formatted_address=f"Mock Location {place_id}",
-                lat=28.6139,
-                lng=77.2090
-            )
+            if getattr(settings, "OTP_MOCK_MODE", False) or getattr(settings, "TESTING", False):
+                return PlaceDetails(
+                    place_id=place_id,
+                    formatted_address=f"Simulated Location {place_id}",
+                    lat=28.6139,
+                    lng=77.2090
+                )
+            return None
 
         try:
             if self.provider == "geoapify":
@@ -174,7 +177,9 @@ class LocationProvider:
 
     async def reverse_geocode(self, lat: float, lng: float) -> Optional[str]:
         if self.provider not in ["google", "geoapify"] or not self.api_key:
-            return "Mock City"
+            if getattr(settings, "OTP_MOCK_MODE", False) or getattr(settings, "TESTING", False):
+                return "Simulated Dev City"
+            return None
 
         try:
             if self.provider == "geoapify":

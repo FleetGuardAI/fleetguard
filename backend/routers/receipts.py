@@ -8,8 +8,10 @@ import asyncio
 import json
 import logging
 from typing import Optional
-from fastapi import APIRouter, File, Form, UploadFile, HTTPException
+from fastapi import APIRouter, Depends, File, Form, UploadFile, HTTPException
 from fastapi.responses import StreamingResponse
+from models.user import User
+from services.auth_service import get_current_user
 
 logger = logging.getLogger("fleetguard.receipts")
 
@@ -23,6 +25,7 @@ async def analyze_receipt(
     driver_id: str = Form(...),
     truck_id: str = Form(...),
     trip_id: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
 ):
     """
     POST /api/v1/receipts/analyze
@@ -122,6 +125,6 @@ async def analyze_receipt(
             yield f"data: {json.dumps(final_assessment)}\n\n"
         except Exception as e:
             logger.error(f"Error in receipts analysis stream: {e}")
-            yield f"data: {json.dumps({'type': 'error', 'detail': str(e)})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'detail': 'Receipt analysis failed.'})}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

@@ -84,6 +84,16 @@ async def trigger_sos(
     1. Records EmergencyAlert for live telemetry and map tracking.
     2. Atomically opens an URGENT SupportTicket in Super Admin support queue.
     """
+    if payload.vehicle_id is not None:
+        v_obj = await db.get(Vehicle, payload.vehicle_id)
+        if not v_obj or v_obj.company_id != driver.company_id:
+            raise HTTPException(status_code=404, detail="Vehicle not found in driver's company")
+    if payload.trip_id is not None:
+        from models.trip_domain import Trip
+        t_obj = await db.get(Trip, payload.trip_id)
+        if not t_obj or t_obj.company_id != driver.company_id:
+            raise HTTPException(status_code=404, detail="Trip not found in driver's company")
+
     sos = EmergencyAlert(
         driver_id=driver.id,
         company_id=driver.company_id,
@@ -163,6 +173,16 @@ async def request_assistance(
     Driver submits an assistance or technical support request.
     Creates a SupportTicket visible in the Super Admin inbox with requester_type=DRIVER.
     """
+    if payload.vehicle_id is not None:
+        v_obj = await db.get(Vehicle, payload.vehicle_id)
+        if not v_obj or v_obj.company_id != driver.company_id:
+            raise HTTPException(status_code=404, detail="Vehicle not found in driver's company")
+    if payload.trip_id is not None:
+        from models.trip_domain import Trip
+        t_obj = await db.get(Trip, payload.trip_id)
+        if not t_obj or t_obj.company_id != driver.company_id:
+            raise HTTPException(status_code=404, detail="Trip not found in driver's company")
+
     ticket_code = f"DRV-{uuid.uuid4().hex[:8].upper()}"
     ticket = SupportTicket(
         ticket_id=ticket_code,
@@ -400,6 +420,26 @@ async def list_active_sos(
     ]
 
 
+@router.post("/assistance/{ticket_id}/reopen", status_code=status.HTTP_200_OK)
+async def reopen_assistance_ticket(
+    ticket_id: int,
+    driver: Driver = Depends(get_current_driver),
+    db: AsyncSession = Depends(get_db),
+):
+    """Allow driver to reopen a resolved/closed assistance ticket."""
+    t = await db.get(SupportTicket, ticket_id)
+    if (
+        not t
+        or t.company_id != driver.company_id
+        or t.requester_type != RequesterType.DRIVER
+        or t.requester_id != driver.id
+    ):
+        raise HTTPException(status_code=404, detail="Support ticket not found")
+    t.status = TicketStatus.OPEN
+    await db.commit()
+    return {"id": t.id, "ticket_id": t.ticket_id, "status": t.status.value}
+
+
 @router.post("/sos/{sos_id}/resolve", status_code=status.HTTP_200_OK)
 async def resolve_driver_sos(
     sos_id: int,
@@ -408,7 +448,7 @@ async def resolve_driver_sos(
 ):
     """Allow driver to mark their active SOS alert as resolved."""
     sos = await db.get(EmergencyAlert, sos_id)
-    if not sos or sos.driver_id != driver.id:
+    if not sos or sos.driver_id != driver.id or sos.company_id != driver.company_id:
         raise HTTPException(status_code=404, detail="SOS alert not found")
     sos.status = EmergencyStatus.RESOLVED
     sos.resolved_at = datetime.now(timezone.utc)
@@ -426,6 +466,7 @@ async def resolve_all_active_driver_sos(
     res = await db.execute(
         select(EmergencyAlert).where(
             EmergencyAlert.driver_id == driver.id,
+            EmergencyAlert.company_id == driver.company_id,
             EmergencyAlert.status == EmergencyStatus.ACTIVE,
         )
     )
@@ -456,7 +497,10 @@ async def list_driver_breakdowns(
         (
             await db.execute(
                 select(BreakdownTicket)
-                .where(BreakdownTicket.driver_id == driver.id)
+                .where(
+                    BreakdownTicket.driver_id == driver.id,
+                    BreakdownTicket.company_id == driver.company_id,
+                )
                 .order_by(BreakdownTicket.id.desc())
                 .limit(50)
             )
@@ -525,6 +569,12 @@ async def report_driver_breakdown(
     veh = await db.get(Vehicle, vehicle_id)
     if not veh or veh.company_id != driver.company_id:
         raise HTTPException(status_code=404, detail="Vehicle not found")
+
+    if payload.trip_id is not None:
+        from models.trip_domain import Trip
+        t_obj = await db.get(Trip, payload.trip_id)
+        if not t_obj or t_obj.company_id != driver.company_id:
+            raise HTTPException(status_code=404, detail="Trip not found in driver's company")
 
     ticket = BreakdownTicket(
         business_id=f"BRK-{uuid.uuid4().hex[:8].upper()}",

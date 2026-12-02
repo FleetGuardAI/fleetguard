@@ -790,8 +790,18 @@ async def refresh_access_token(refresh_token: str, db: AsyncSession) -> TokenRes
 
     result = await db.execute(select(User).where(User.id == user_id))
     user: Optional[User] = result.scalar_one_or_none()
-    if user is None or not user.is_active:
+    if user is None:
         raise _CREDENTIALS_EXCEPTION
+
+    if not user.is_active:
+        if user.role == UserRole.DRIVER:
+            from models.driver_domain import Driver, DriverStatus
+            drv_res = await db.execute(select(Driver).where(Driver.user_id == user.id))
+            driver = drv_res.scalar_one_or_none()
+            if not driver or driver.status == DriverStatus.SUSPENDED:
+                raise _CREDENTIALS_EXCEPTION
+        else:
+            raise _CREDENTIALS_EXCEPTION
 
     auth_session.last_seen_at = now
 
@@ -978,6 +988,23 @@ async def verify_otp(identifier: str, req_id: Optional[str], code: Optional[str]
 
     if msg91_token:
         otp_result = await otp_provider.verify_access_token(msg91_token)
+        if otp_result.success and otp_result.verified_identifier:
+            from services.otp_service import normalize_identifier
+            ver_norm = normalize_identifier(otp_result.verified_identifier)
+            req_norm = normalize_identifier(identifier)
+            if "@" in req_norm or "@" in ver_norm:
+                if ver_norm != req_norm:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="OTP token identity mismatch.",
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+            elif len(ver_norm) >= 10 and len(req_norm) >= 10 and ver_norm[-10:] != req_norm[-10:]:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="OTP token identity mismatch.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
     else:
         if not req_id or not code:
             raise HTTPException(

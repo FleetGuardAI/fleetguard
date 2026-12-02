@@ -363,6 +363,19 @@ async def upload_document(
     norm_target_type = target_type.strip().upper() if target_type else None
     norm_cat = category.strip() if category else None
 
+    if current_user.role == UserRole.DRIVER:
+        from models.driver_domain import Driver
+        drv_res = await db.execute(select(Driver).where(Driver.user_id == current_user.id))
+        own_driver = drv_res.scalar_one_or_none()
+        if not own_driver:
+            raise HTTPException(status_code=403, detail="No driver profile linked to user.")
+        if norm_target_type and norm_target_type != "DRIVER":
+            raise HTTPException(status_code=403, detail="Drivers can only upload documents for their own driver profile.")
+        if target_id and str(target_id) != str(own_driver.id):
+            raise HTTPException(status_code=403, detail="Drivers cannot upload documents for another driver.")
+        norm_target_type = "DRIVER"
+        target_id = str(own_driver.id)
+
     try:
         doc_resp = await service.upload_document(
             file=file,

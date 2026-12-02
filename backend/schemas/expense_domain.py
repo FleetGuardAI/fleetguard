@@ -146,6 +146,8 @@ class ExpenseUpdateRequest(BaseModel):
     price_per_liter: Optional[float] = None
     fuel_station: Optional[str] = None
     odometer: Optional[float] = None
+    receipt_reference: Optional[str] = None
+    receipt_url: Optional[str] = None
     expense_metadata: Optional[Dict[str, Any]] = None
     idempotency_key: Optional[str] = Field(None, max_length=128)
 

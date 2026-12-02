@@ -282,7 +282,12 @@ async def process_receipt_ocr(
 
 
 def _serialize_driver_expense(exp: Expense, plate: Optional[str], driver_name: Optional[str]) -> CanonicalExpenseResponse:
-    signed_url = storage_service.create_signed_url(exp.receipt_reference) if exp.receipt_reference else None
+    signed_url = None
+    if exp.receipt_reference:
+        if exp.receipt_reference.startswith("http://") or exp.receipt_reference.startswith("https://"):
+            signed_url = exp.receipt_reference
+        elif not exp.receipt_reference.startswith("data:"):
+            signed_url = storage_service.create_signed_url(exp.receipt_reference)
     return CanonicalExpenseResponse(
         id=exp.id,
         business_id=exp.business_id,

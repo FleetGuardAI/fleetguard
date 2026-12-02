@@ -53,6 +53,12 @@ def _user_label(user: User, fallback: str = "Manager") -> str:
 
 # ─── 1. ANALYTICS & EXECUTIVE KPIS ───────────────────────────────────────────
 
+def _require_non_driver(user: User) -> User:
+    if user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers must use driver wallet endpoints for settlement records.")
+    return user
+
+
 @router.get("/analytics", response_model=PaymentAnalyticsResponse)
 async def get_payment_analytics(
     db: AsyncSession = Depends(get_db),
@@ -62,6 +68,7 @@ async def get_payment_analytics(
     Retrieve real-time financial metrics: Disbursed today/month, pending approvals,
     active driver advances, verified vendors, reconciliation counts, and payment trends.
     """
+    _require_non_driver(current_user)
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     data = await repo.get_analytics(company_id=cid)
@@ -85,6 +92,7 @@ async def list_transactions(
     current_user: User = Depends(get_current_user)
 ) -> PaginatedPaymentTransactions:
     """Query authoritative transaction ledger with multi-criteria search and pagination."""
+    _require_non_driver(current_user)
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     items, total = await repo.list_transactions(
@@ -186,6 +194,7 @@ async def upload_transaction_proof(
     current_user: User = Depends(get_current_user)
 ) -> PaymentProofDocumentResponse:
     """Upload Proof of Payment (PoP) file or attach verified URL."""
+    _require_non_driver(current_user)
     stmt = select(PaymentTransaction).where(PaymentTransaction.id == transaction_id)
     if current_user.role != UserRole.SUPER_ADMIN:
         stmt = stmt.where(PaymentTransaction.company_id == current_user.company_id)
@@ -251,6 +260,7 @@ async def list_payout_requests(
     current_user: User = Depends(get_current_user)
 ) -> PaginatedPayoutRequests:
     """Fetch pending or historical payout requests in the centralized approval queue."""
+    _require_non_driver(current_user)
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     items, total = await repo.list_payout_requests(
@@ -276,6 +286,7 @@ async def create_payout_request(
     current_user: User = Depends(get_current_user)
 ) -> PayoutRequestResponse:
     """Submit a new payment or settlement request for management review."""
+    _require_non_driver(current_user)
     cid = current_user.company_id
     if not cid:
         raise HTTPException(status_code=400, detail="User must belong to a company.")
@@ -776,6 +787,7 @@ async def list_reconciliation_records(
     current_user: User = Depends(get_current_user)
 ) -> List[ReconciliationRecordResponse]:
     """List bank statement line records and match statuses."""
+    _require_non_driver(current_user)
     repo = PaymentRepository(db)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     records = await repo.list_reconciliation_records(company_id=cid, batch_id=batch_id, match_status=match_status)
@@ -812,6 +824,7 @@ async def get_trip_settlements(
     current_user: User = Depends(get_current_user)
 ) -> Dict[str, Any]:
     """Aggregate all advances, fuel payments, and settlements for a specific trip."""
+    _require_non_driver(current_user)
     cid = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     stmt_tx = select(PaymentTransaction).where(PaymentTransaction.trip_id == trip_id)
     if cid is not None:

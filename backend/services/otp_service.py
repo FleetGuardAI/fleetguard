@@ -39,6 +39,20 @@ def normalize_identifier(identifier: Optional[str]) -> str:
     return digits
 
 
+def _mask_identifier(identifier: Optional[str]) -> str:
+    """Return masked phone/email safe for application logs."""
+    raw = str(identifier or "").strip()
+    if not raw:
+        return "***"
+    if "@" in raw:
+        local, _, domain = raw.partition("@")
+        return f"{local[:2]}***@{domain}"
+    digits = "".join(filter(str.isdigit, raw))
+    if len(digits) >= 4:
+        return f"***{digits[-4:]}"
+    return "***"
+
+
 import math
 from collections import Counter
 
@@ -403,46 +417,68 @@ class MSG91OTPProvider(OTPProvider):
         cleaned_id = "".join(filter(str.isdigit, identifier))
         if len(cleaned_id) == 10:
             cleaned_id = f"91{cleaned_id}"
+        elif cleaned_id.startswith("0") and len(cleaned_id) == 11:
+            cleaned_id = f"91{cleaned_id[1:]}"
+
+        if len(cleaned_id) < 10:
+            return OTPRequestResult(False, "Invalid phone number format for SMS OTP.")
+
+        tx_req_id = f"msg91_{cleaned_id}_{uuid.uuid4().hex[:8]}"
 
         # FG-SEC-020: Authkey passed securely via headers (_get_headers), not in query parameters
         url = f"https://control.msg91.com/api/v5/otp?template_id={self.template_id}&mobile={cleaned_id}"
 
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 response = await client.post(url, headers=self._get_headers(), json={})
                 data = response.json()
 
                 if data.get("type") == "success":
-                    logger.info(f"MSG91 Standard OTP sent for {cleaned_id}")
-                    # FG-SEC-002: Persist OTP request binding to recipient fingerprint
-                    await otp_tracker.record_request(cleaned_id, identifier, provider="MSG91", db=db)
-                    return OTPRequestResult(True, "OTP sent successfully", provider_reference=cleaned_id)
+                    logger.info(f"MSG91 Standard OTP sent for {_mask_identifier(cleaned_id)}")
+                    # FG-SEC-002: Persist unique OTP request binding to recipient fingerprint
+                    await otp_tracker.record_request(tx_req_id, identifier, provider="MSG91", db=db)
+                    return OTPRequestResult(True, "OTP sent successfully", provider_reference=tx_req_id)
                 else:
-                    logger.error(f"MSG91 Standard request failed: {data}")
+                    logger.error(f"MSG91 Standard request failed: type={data.get('type')}")
                     error_detail = data.get("message", "Unknown MSG91 error")
                     return OTPRequestResult(False, f"MSG91 Error: {error_detail}")
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"MSG91 API exception: {_sanitize_error_message(e, self.auth_key)}")
             return OTPRequestResult(False, "Provider API error")
+
+    @staticmethod
+    def _extract_mobile_from_req_id(req_id: str) -> str:
+        raw = str(req_id or "").strip()
+        if raw.startswith("msg91_"):
+            parts = raw.split("_")
+            if len(parts) >= 2 and parts[1].isdigit():
+                return parts[1]
+        digits = "".join(filter(str.isdigit, raw))
+        return digits or raw
 
     async def retry_otp(self, req_id: str, channel: str = "SMS") -> OTPRequestResult:
         if not self.auth_key:
             logger.error("OTP Retry Failed: MSG91 is not fully configured.")
             return OTPRequestResult(False, "Configuration Error: MSG91 is not fully configured")
 
+        mobile = self._extract_mobile_from_req_id(req_id)
+        retry_type = "voice" if (channel or "").upper() == "VOICE" else "text"
+
         # FG-SEC-020: Authkey passed securely via headers (_get_headers), not in query parameters
-        url = f"https://control.msg91.com/api/v5/otp/retry?retrytype=text&mobile={req_id}"
+        url = f"https://control.msg91.com/api/v5/otp/retry?retrytype={retry_type}&mobile={mobile}"
 
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 response = await client.get(url, headers=self._get_headers())
                 data = response.json()
 
                 if data.get("type") == "success":
-                    logger.info(f"MSG91 Standard OTP retried for {req_id}")
+                    logger.info(f"MSG91 Standard OTP retried for {_mask_identifier(mobile)}")
                     return OTPRequestResult(True, "OTP resent successfully", provider_reference=req_id)
                 else:
-                    logger.error(f"MSG91 Standard retry failed: {data}")
+                    logger.error(f"MSG91 Standard retry failed: type={data.get('type')}")
                     return OTPRequestResult(False, "Failed to resend OTP via provider")
         except Exception as e:
             logger.error(f"MSG91 API exception: {_sanitize_error_message(e, self.auth_key)}")
@@ -453,19 +489,21 @@ class MSG91OTPProvider(OTPProvider):
             logger.error("OTP Verify Failed: MSG91 is not fully configured.")
             return OTPVerificationResult(False, "Configuration Error: MSG91 is not fully configured")
 
+        mobile = self._extract_mobile_from_req_id(req_id)
+
         # FG-SEC-020: Authkey passed securely via headers (_get_headers), not in query parameters
-        url = f"https://control.msg91.com/api/v5/otp/verify?otp={code}&mobile={req_id}"
+        url = f"https://control.msg91.com/api/v5/otp/verify?otp={code}&mobile={mobile}"
 
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 response = await client.get(url, headers=self._get_headers())
                 data = response.json()
 
                 if data.get("type") == "success":
-                    logger.info(f"MSG91 Standard OTP verified for {req_id}")
-                    return OTPVerificationResult(True, "OTP verified successfully")
+                    logger.info(f"MSG91 Standard OTP verified for {_mask_identifier(mobile)}")
+                    return OTPVerificationResult(True, "OTP verified successfully", verified_identifier=mobile)
                 else:
-                    logger.warning(f"MSG91 Standard verification failed for {req_id}: {data}")
+                    logger.warning(f"MSG91 Standard verification failed for {_mask_identifier(mobile)}")
                     return OTPVerificationResult(False, "Invalid or expired OTP")
         except Exception as e:
             logger.error(f"MSG91 API exception: {_sanitize_error_message(e, self.auth_key)}")
@@ -482,17 +520,26 @@ class MSG91OTPProvider(OTPProvider):
         }
 
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 response = await client.post(url, json=payload, headers=self._get_headers())
                 data = response.json()
 
                 if data.get("type") == "success":
-                    return OTPVerificationResult(True, "Access Token verified successfully")
+                    # Extract verified phone/email claim if returned by MSG91 widget verification response
+                    verified_id = None
+                    if isinstance(data.get("data"), dict):
+                        verified_id = data["data"].get("mobile") or data["data"].get("email") or data["data"].get("identifier")
+                    if not verified_id:
+                        msg_val = str(data.get("message") or "").strip()
+                        msg_digits = "".join(filter(str.isdigit, msg_val))
+                        if "@" in msg_val or len(msg_digits) >= 10:
+                            verified_id = msg_val
+                    return OTPVerificationResult(True, "Access Token verified successfully", verified_identifier=verified_id)
                 else:
-                    logger.warning(f"MSG91 Widget access token verification failed: {data}")
+                    logger.warning(f"MSG91 Widget access token verification failed: type={data.get('type')}")
                     return OTPVerificationResult(False, "Invalid access token")
         except Exception as e:
-            logger.error(f"MSG91 API exception during token verify: {e}")
+            logger.error(f"MSG91 API exception during token verify: {_sanitize_error_message(e, self.auth_key)}")
             return OTPVerificationResult(False, "Provider API error")
 
 

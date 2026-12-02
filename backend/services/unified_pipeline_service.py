@@ -41,6 +41,10 @@ class UnifiedPipelineService:
         uploaded_by: str,
         company_id: Optional[int] = None,
         category: Optional[str] = None,
+        expiry_date: Optional[str] = None,
+        is_non_expiring: bool = False,
+        non_expiring_justification: Optional[str] = None,
+        document_number: Optional[str] = None,
     ) -> Tuple[str, Optional[Dict[str, Any]]]:
         """
         Process a document upload through the unified pipeline.
@@ -60,7 +64,12 @@ class UnifiedPipelineService:
                 company_id=company_id,
                 target_id=entity_id,
                 target_type=entity_type.value,
-                category=category or document_type
+                category=category or document_type,
+                expiry_date=expiry_date,
+                is_non_expiring=is_non_expiring,
+                non_expiring_justification=non_expiring_justification,
+                non_expiring_authorized_by=uploaded_by if is_non_expiring else None,
+                document_number=document_number,
             )
             # Use raw_storage_path (the actual Supabase object path) not the signed URL
             url = doc_response.raw_storage_path or doc_response.storage_path

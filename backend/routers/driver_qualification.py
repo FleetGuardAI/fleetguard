@@ -42,6 +42,18 @@ VERIFICATION_PERMITTED_ROLES = {
 }
 
 
+def _ensure_driver_access(driver: Driver, current_user: User) -> None:
+    """Owners/managers/admins access any company driver; drivers only access their own record."""
+    if current_user.role in VERIFICATION_PERMITTED_ROLES:
+        return
+    if current_user.role == UserRole.DRIVER and driver.user_id == current_user.id:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="You do not have permission to access or modify another driver's qualifications.",
+    )
+
+
 @router.post("/drivers/{driver_id}/qualifications", response_model=DriverQualificationResponse, status_code=status.HTTP_201_CREATED)
 async def create_driver_qualification(
     driver_id: int,
@@ -51,11 +63,12 @@ async def create_driver_qualification(
 ) -> DriverQualificationResponse:
     """
     Create a qualification/endorsement for a driver.
-    Ensures company tenant isolation.
+    Ensures company tenant isolation and RBAC ownership.
     """
     driver = await db.get(Driver, driver_id)
     if not driver or driver.company_id != current_user.company_id:
         raise HTTPException(status_code=404, detail="Driver not found")
+    _ensure_driver_access(driver, current_user)
 
     qual = DriverQualification(
         driver_id=driver.id,
@@ -87,6 +100,7 @@ async def list_driver_qualifications(
     driver = await db.get(Driver, driver_id)
     if not driver or driver.company_id != current_user.company_id:
         raise HTTPException(status_code=404, detail="Driver not found")
+    _ensure_driver_access(driver, current_user)
 
     stmt = select(DriverQualification).where(
         DriverQualification.driver_id == driver.id,
@@ -110,6 +124,9 @@ async def get_driver_qualification(
     qual = await db.get(DriverQualification, qualification_id)
     if not qual or qual.company_id != current_user.company_id:
         raise HTTPException(status_code=404, detail="Qualification not found")
+    driver = await db.get(Driver, qual.driver_id)
+    if driver:
+        _ensure_driver_access(driver, current_user)
 
     return DriverQualificationResponse.model_validate(qual)
 
@@ -127,6 +144,14 @@ async def update_driver_qualification(
     qual = await db.get(DriverQualification, qualification_id)
     if not qual or qual.company_id != current_user.company_id:
         raise HTTPException(status_code=404, detail="Qualification not found")
+    driver = await db.get(Driver, qual.driver_id)
+    if driver:
+        _ensure_driver_access(driver, current_user)
+    if current_user.role == UserRole.DRIVER and qual.verification_status == QualificationVerificationStatus.VERIFIED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verified qualifications cannot be edited directly by drivers.",
+        )
 
     if payload.qualification_type is not None:
         qual.qualification_type = payload.qualification_type

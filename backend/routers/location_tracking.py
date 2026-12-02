@@ -218,10 +218,11 @@ async def batch_upload_locations(
     if driver is None:
         raise HTTPException(404, "Driver not found")
 
-    # Check for active trip and vehicle
+    # Check for active trip and vehicle scoped by company_id
     active_trip_res = await db.execute(
         select(Trip.trip_id, Trip.vehicle_id).where(
             Trip.driver_id == driver.id,
+            Trip.company_id == driver.company_id,
             Trip.status == TripStatus.IN_PROGRESS
         ).limit(1)
     )
@@ -231,7 +232,10 @@ async def batch_upload_locations(
 
     if not current_vehicle_id:
         veh_res = await db.execute(
-            select(Vehicle.id).where(Vehicle.assigned_driver_id == driver.id).limit(1)
+            select(Vehicle.id).where(
+                Vehicle.assigned_driver_id == driver.id,
+                Vehicle.company_id == driver.company_id,
+            ).limit(1)
         )
         current_vehicle_id = veh_res.scalar_one_or_none()
 
@@ -239,9 +243,9 @@ async def batch_upload_locations(
     latest_location = None
 
     for loc in payload.locations:
-        # Validate coordinate range
+        # Validate coordinate range (redact raw coordinates from logs)
         if not (-90.0 <= loc.latitude <= 90.0) or not (-180.0 <= loc.longitude <= 180.0):
-            logger.warning(f"Skipping invalid GPS coordinates from driver #{driver.id}: ({loc.latitude}, {loc.longitude})")
+            logger.warning(f"Skipping out-of-range GPS point from driver #{driver.id}")
             continue
 
         try:
@@ -988,7 +992,10 @@ async def get_driver_live_location(
     # Get speed from latest location point if available
     latest_pt_res = await db.execute(
         select(DriverLocation.speed, DriverLocation.heading, DriverLocation.battery_percent)
-        .where(DriverLocation.driver_id == driver.id)
+        .where(
+            DriverLocation.driver_id == driver.id,
+            DriverLocation.company_id == current_user.company_id,
+        )
         .order_by(DriverLocation.timestamp.desc())
         .limit(1)
     )
@@ -1159,7 +1166,10 @@ async def get_fleet_live_locations(
         # Get latest point for each driver
         latest_pts_query = (
             select(DriverLocation.driver_id, DriverLocation.speed, DriverLocation.heading, DriverLocation.battery_percent)
-            .where(DriverLocation.driver_id.in_(driver_ids))
+            .where(
+                DriverLocation.driver_id.in_(driver_ids),
+                DriverLocation.company_id == current_user.company_id,
+            )
             .order_by(DriverLocation.driver_id, DriverLocation.timestamp.desc())
         )
         pts_res = await db.execute(latest_pts_query)

@@ -27,6 +27,7 @@ from models.route_domain import (
     RouteVersion, RouteDeviationEvent, RouteVersionStatus, RouteType,
     DeviationStatus, DeviationSeverity, ObstructionReason
 )
+from models.notification import Notification, NotificationCategory
 from services.auth_service import get_current_user
 from routers.driver_mobile import get_current_driver
 from services.routing.engine import RoutingEngine
@@ -57,7 +58,8 @@ class RouteRecalculateRequest(BaseModel):
 
 
 class DriverObstructionReport(BaseModel):
-    reason_category: ObstructionReason
+    reason_category: Optional[ObstructionReason] = None
+    reason: Optional[str] = None
     notes: Optional[str] = None
     current_lat: Optional[float] = None
     current_lng: Optional[float] = None
@@ -167,7 +169,7 @@ async def optimize_routes_pre_dispatch(
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"Error calculating pre-dispatch route options: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Route calculation failed")
 
 
 @router.post("/api/v1/trips/{trip_id}/routes/calculate", response_model=RouteCalculationOutput)
@@ -197,7 +199,7 @@ async def calculate_trip_routes(
     vehicle_class = trip.required_vehicle_class
     if trip.vehicle_id:
         veh = await db.get(Vehicle, trip.vehicle_id)
-        if veh:
+        if veh and veh.company_id == current_user.company_id:
             vehicle_mileage = getattr(veh, "mileage_empty", None) or getattr(veh, "mileage_loaded", None)
             if not vehicle_class:
                 vehicle_class = getattr(veh, "vehicle_class", None)
@@ -220,7 +222,7 @@ async def calculate_trip_routes(
         return output
     except Exception as e:
         logger.error(f"Error calculating routes for trip #{trip_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Route calculation failed")
 
 
 @router.post("/api/v1/trips/{trip_id}/routes/approve", response_model=RouteVersionResponse)
@@ -364,6 +366,12 @@ async def recalculate_route_from_current_position(
             detail="Driver's current GPS position is unavailable for route recalculation."
         )
 
+    if trip.destination_lat is None or trip.destination_lng is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Trip destination coordinates are missing for route recalculation."
+        )
+
     engine = RoutingEngine()
     req_input = RouteCalculationInput(
         origin_lat=origin_lat,
@@ -401,6 +409,16 @@ async def report_deviation_explanation(
         raise HTTPException(status_code=404, detail="Trip not found for authenticated driver")
 
     now = datetime.now(timezone.utc)
+    resolved_category = payload.reason_category
+    if resolved_category is None and payload.reason:
+        normalized_reason = payload.reason.strip().upper().replace(" ", "_")
+        try:
+            resolved_category = ObstructionReason(normalized_reason)
+        except Exception:
+            resolved_category = ObstructionReason.OTHER
+    if resolved_category is None:
+        raise HTTPException(status_code=422, detail="reason_category is required")
+    resolved_notes = payload.notes or (payload.reason if payload.reason_category is None else None)
 
     # Find the most recent active deviation event
     stmt = (
@@ -438,15 +456,15 @@ async def report_deviation_explanation(
             last_longitude=payload.current_lng or driver.last_known_lng or trip.origin_lng or 0.0,
             first_detected_at=now,
             last_detected_at=now,
-            driver_explanation_category=payload.reason_category,
-            driver_explanation_notes=payload.notes,
+            driver_explanation_category=resolved_category,
+            driver_explanation_notes=resolved_notes,
             driver_reported_at=now
         )
         db.add(event)
     else:
         event.status = DeviationStatus.OBSTRUCTION_REPORTED
-        event.driver_explanation_category = payload.reason_category
-        event.driver_explanation_notes = payload.notes
+        event.driver_explanation_category = resolved_category
+        event.driver_explanation_notes = resolved_notes
         event.driver_reported_at = now
 
     await db.commit()
@@ -456,7 +474,7 @@ async def report_deviation_explanation(
     notif = Notification(
         category=NotificationCategory.ALERT,
         title="Driver Reported Road Obstruction",
-        description=f"Driver {driver.name} reported {payload.reason_category.value} on trip {trip.trip_id}: {payload.notes or 'No additional notes'}",
+        description=f"Driver {driver.name} reported {resolved_category.value} on trip {trip.trip_id}: {resolved_notes or 'No additional notes'}",
         company_id=driver.company_id,
         user_id=None,
     )
@@ -471,8 +489,8 @@ async def report_deviation_explanation(
             "event_id": event.event_id,
             "trip_id": trip.trip_id,
             "driver_name": driver.name,
-            "reason": payload.reason_category.value,
-            "notes": payload.notes,
+            "reason": resolved_category.value,
+            "notes": resolved_notes,
             "reported_at": now.isoformat()
         })
     except Exception as e:

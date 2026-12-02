@@ -59,6 +59,8 @@ def resolve_receipt_url(ref: Optional[str]) -> Optional[str]:
         return None
     if ref.startswith("http://") or ref.startswith("https://"):
         return ref
+    if ref.startswith("data:"):
+        return None
     try:
         signed = storage_service.create_signed_url(ref, expires_in=86400)
         return signed or ref
@@ -168,15 +170,15 @@ async def list_expenses(
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     
-    # If the user is a driver, scope to their own submissions only
+    # If the user is a driver, strictly scope to their own submissions only
     target_driver_id = driver_id
     if current_user.role == UserRole.DRIVER:
-        # Find driver id linked to user
         d_stmt = select(Driver.id).where(Driver.user_id == current_user.id)
         d_res = await db.execute(d_stmt)
         my_driver_id = d_res.scalar_one_or_none()
-        if my_driver_id:
-            target_driver_id = my_driver_id
+        if not my_driver_id:
+            raise HTTPException(status_code=403, detail="Authenticated user is not linked to a driver profile.")
+        target_driver_id = my_driver_id
 
     rows, total_count = await repo.search_expenses_with_details(
         category=category,
@@ -213,6 +215,8 @@ async def get_expense_analytics(
     Get aggregated expense analytics with clear separation between claimed, pending,
     approved, rejected, and paid totals.
     """
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     data = await repo.calculate_analytics(company_id=co_id, start_date=start_date, end_date=end_date, status=status)
@@ -313,6 +317,8 @@ async def get_expense_by_id(
     current_user: User = Depends(get_current_user)
 ) -> ExpenseResponse:
     """Get a single expense record with full details and verified entity relationships."""
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     row = await repo.get_expense_with_details(expense_id, company_id=co_id)
@@ -545,11 +551,24 @@ async def update_expense_details(
     if payload.category is not None:
         expense.category = ExpenseCategory.normalize(payload.category)
     if payload.vehicle_id is not None:
+        veh = await db.get(Vehicle, payload.vehicle_id)
+        if not veh or (current_user.role != UserRole.SUPER_ADMIN and veh.company_id != expense.company_id):
+            raise HTTPException(status_code=404, detail="Vehicle not found in company")
         expense.vehicle_id = payload.vehicle_id
     if payload.driver_id is not None:
+        drv_target = await db.get(Driver, payload.driver_id)
+        if not drv_target or (current_user.role != UserRole.SUPER_ADMIN and drv_target.company_id != expense.company_id):
+            raise HTTPException(status_code=404, detail="Driver not found in company")
         expense.driver_id = payload.driver_id
     if payload.trip_id is not None:
+        from models.trip_domain import Trip
+        trp = await db.get(Trip, payload.trip_id)
+        if not trp or (current_user.role != UserRole.SUPER_ADMIN and trp.company_id != expense.company_id):
+            raise HTTPException(status_code=404, detail="Trip not found in company")
         expense.trip_id = payload.trip_id
+    new_receipt = payload.receipt_reference or payload.receipt_url
+    if new_receipt is not None and not str(new_receipt).startswith("data:"):
+        expense.receipt_reference = new_receipt
     if payload.fuel_liters is not None:
         expense.fuel_liters = payload.fuel_liters
     if payload.fuel_type is not None:
@@ -1126,6 +1145,8 @@ async def get_vehicle_expenses(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> List[ExpenseResponse]:
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     rows, _ = await repo.search_expenses_with_details(vehicle_id=vehicle_id, limit=limit, offset=offset, company_id=co_id)
@@ -1140,6 +1161,8 @@ async def get_driver_expenses_by_id(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> List[ExpenseResponse]:
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     rows, _ = await repo.search_expenses_with_details(driver_id=driver_id, limit=limit, offset=offset, company_id=co_id)
@@ -1154,6 +1177,8 @@ async def get_trip_expenses(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> List[ExpenseResponse]:
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     rows, _ = await repo.search_expenses_with_details(trip_id=trip_id, limit=limit, offset=offset, company_id=co_id)
@@ -1168,6 +1193,8 @@ async def get_maintenance_expenses(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> List[ExpenseResponse]:
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to view company-wide expense analytics.")
     repo = ExpenseRepository(db)
     co_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
     rows, _ = await repo.search_expenses_with_details(limit=limit, offset=offset, company_id=co_id)

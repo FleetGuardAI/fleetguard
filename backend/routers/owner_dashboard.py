@@ -4,7 +4,7 @@ Aggregation endpoints for the Owner Mobile App Dashboard.
 """
 
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, func, or_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,11 +15,24 @@ from models.expense_domain import Expense, ExpenseStatus
 from models.trip_domain import Trip, TripStatus
 from models.user import User, UserRole
 from services.auth_service import get_current_user
-from schemas.trip_domain import TripResponse
 from typing import List, Optional
 from pydantic import BaseModel
 
-router = APIRouter(prefix="/api/v1/owner/dashboard", tags=["Owner Dashboard"])
+
+def _require_owner_dashboard_role(current_user: User = Depends(get_current_user)) -> User:
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Drivers cannot access owner dashboard endpoints.",
+        )
+    return current_user
+
+
+router = APIRouter(
+    prefix="/api/v1/owner/dashboard",
+    tags=["Owner Dashboard"],
+    dependencies=[Depends(_require_owner_dashboard_role)],
+)
 
 
 class OwnerDashboardKPIs(BaseModel):
@@ -192,42 +205,6 @@ async def get_recent_activity(
         }
         for ticket, driver_name, truck_plate in rows
     ]
-
-@router.get("/trips", response_model=List[TripResponse])
-async def get_owner_trips(
-    search: str = None,
-    status: str = None,
-    limit: int = 50,
-    offset: int = 0,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> List[TripResponse]:
-    """
-    Get all trips belonging to the authenticated owner's fleet.
-    Supports optional search and status filtering.
-    """
-    from services.trip_service import TripService
-    from infrastructure.uow import SqlAlchemyUnitOfWork
-    
-    uow = SqlAlchemyUnitOfWork(db)
-    service = TripService(uow)
-    
-    # Try parsing the status string into TripStatus enum if provided
-    status_enum = None
-    if status and status.upper() != 'ALL':
-        try:
-            status_enum = TripStatus(status.upper())
-        except ValueError:
-            pass
-            
-    trips = await service.search_trips(
-        status=status_enum,
-        limit=limit,
-        offset=offset,
-        company_id=current_user.company_id,
-        search=search
-    )
-    return [TripResponse.model_validate(t) for t in trips]
 
 @router.patch("/expenses/{expense_id}/approve")
 async def approve_expense(

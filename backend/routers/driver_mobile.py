@@ -104,13 +104,18 @@ class SendOtpRequest(BaseModel):
 
 class VerifyOtpRequest(BaseModel):
     phone_number: str
-    req_id: str
-    otp_code: str
+    req_id: Optional[str] = None
+    otp_code: Optional[str] = None
     invite_token: Optional[str] = None
     msg91_token: Optional[str] = None
 
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str
+
 class VerifyOtpResponse(BaseModel):
     access_token: str
+    refresh_token: Optional[str] = None
+    expires_in: int = 3600
     token_type: str = "bearer"
     driver_id: Optional[int] = None
     is_new_driver: bool = True
@@ -254,10 +259,24 @@ async def get_optional_driver(
         return None
 
 
+def _canonical_phone(phone: str) -> str:
+    """Normalize 10/12-digit Indian phone numbers to canonical E.164 (+91XXXXXXXXXX)."""
+    raw = str(phone or "").strip()
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if len(digits) == 10:
+        return f"+91{digits}"
+    if len(digits) == 12 and digits.startswith("91"):
+        return f"+{digits}"
+    if digits.startswith("0") and len(digits) == 11:
+        return f"+91{digits[1:]}"
+    return raw
+
+
 async def find_driver_by_phone(phone: str, db: AsyncSession) -> Optional[Driver]:
     """Find a driver record by phone number supporting normalized variants."""
-    cleaned = "".join(ch for ch in phone if ch.isdigit())
-    candidates = {phone, cleaned}
+    raw = str(phone or "").strip()
+    cleaned = "".join(ch for ch in raw if ch.isdigit())
+    candidates = {raw, cleaned}
     if len(cleaned) >= 10:
         last10 = cleaned[-10:]
         candidates.update([last10, f"+91{last10}", f"91{last10}"])
@@ -408,15 +427,31 @@ async def send_otp(request: Request, payload: SendOtpRequest, db: AsyncSession =
     """
     Send OTP to driver's phone number.
     """
+    canonical_phone = _canonical_phone(payload.phone_number)
     otp_provider = get_otp_provider()
-    result = await otp_provider.request_otp(payload.phone_number, db=db)
+    result = await otp_provider.request_otp(canonical_phone, db=db)
     if not result.success:
-        raise HTTPException(500, result.message)
+        raise HTTPException(502, "Failed to send verification code. Please check phone number or retry.")
     return {
         "message": result.message,
         "req_id": result.provider_reference,
+        "phone_number": canonical_phone,
         "demo_otp": "123456" if getattr(settings, 'OTP_MOCK_MODE', False) else None
     }
+
+
+@router.post("/resend-otp")
+@limiter.limit("3/10minute")
+async def resend_driver_otp(
+    request: Request,
+    req_id: str = Form(...),
+    channel: str = Form("SMS"),
+):
+    otp_provider = get_otp_provider()
+    result = await otp_provider.retry_otp(req_id, channel)
+    if not result.success:
+        raise HTTPException(400, result.message)
+    return {"message": result.message, "req_id": result.provider_reference}
 
 
 @router.post("/verify-otp", response_model=VerifyOtpResponse)
@@ -428,23 +463,38 @@ async def verify_otp(
 ) -> VerifyOtpResponse:
     """
     Verify OTP and authenticate/register driver.
-    - If invite_token provided:
-        * Same fleet: authenticate directly to account.
-        * Different fleet: detect mismatch, do not overwrite assignment, return mismatch details.
-        * New driver: register under target fleet.
-    - If invite_token NOT provided (Direct Mobile Login):
-        * Existing driver with fleet: login directly.
-        * New driver without fleet: return 404 prompt to scan QR.
+    - Enforces MSG91 token success + identity binding
+    - Links or provisions User account even for fleet-created drivers
+    - Issues short-lived access_token and 30-day refresh_token
     """
-    # Verify OTP
+    canonical_phone = _canonical_phone(payload.phone_number)
     otp_provider = get_otp_provider()
 
     if payload.msg91_token:
         result = await otp_provider.verify_access_token(payload.msg91_token)
+        if not result.success:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=result.message or "Invalid or expired MSG91 OTP token.",
+            )
+        if result.verified_identifier:
+            from services.otp_service import normalize_identifier
+            ver_norm = normalize_identifier(result.verified_identifier)
+            req_norm = normalize_identifier(canonical_phone)
+            if len(ver_norm) >= 10 and len(req_norm) >= 10 and ver_norm[-10:] != req_norm[-10:]:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="OTP token does not match the submitted phone number.",
+                )
     else:
+        if not payload.req_id or not payload.otp_code:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing req_id or otp_code.",
+            )
         # FG-SEC-002: Pre-validate identity binding before verifying OTP code
         from services.otp_service import otp_tracker
-        is_bound, bind_err = await otp_tracker.validate_binding(payload.req_id, payload.phone_number, db=db)
+        is_bound, _ = await otp_tracker.validate_binding(payload.req_id, canonical_phone, db=db)
         if not is_bound:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -457,7 +507,7 @@ async def verify_otp(
                 detail=result.message
             )
         # Atomically consume transaction after code is verified
-        is_consumed, consume_err = await otp_tracker.consume_transaction(payload.req_id, payload.phone_number, db=db)
+        is_consumed, _ = await otp_tracker.consume_transaction(payload.req_id, canonical_phone, db=db)
         if not is_consumed:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -482,7 +532,7 @@ async def verify_otp(
             raise HTTPException(400, "The fleet associated with this QR code is inactive.")
 
     # Find driver by normalized phone number
-    driver = await find_driver_by_phone(payload.phone_number, db)
+    driver = await find_driver_by_phone(canonical_phone, db)
 
     is_new = driver is None
 
@@ -494,12 +544,15 @@ async def verify_otp(
 
     if is_new:
         # Create new user and driver under target_company_id
-        disambiguated_phone = f"{payload.phone_number}_d{target_company_id}"
+        disambiguated_phone = f"{canonical_phone}_d{target_company_id}"
+        cleaned_digits = "".join(ch for ch in canonical_phone if ch.isdigit())
+        phone_candidates = {canonical_phone, disambiguated_phone}
+        if len(cleaned_digits) >= 10:
+            last10 = cleaned_digits[-10:]
+            phone_candidates.update([last10, f"91{last10}", f"+91{last10}"])
 
         user_result = await db.execute(
-            select(User).where(
-                User.mobile_number.in_([payload.phone_number, disambiguated_phone])
-            )
+            select(User).where(User.mobile_number.in_(list(phone_candidates)))
         )
         existing_users = user_result.scalars().all()
         user_map = {u.mobile_number: u for u in existing_users}
@@ -507,14 +560,14 @@ async def verify_otp(
         user = None
         if disambiguated_phone in user_map:
             user = user_map[disambiguated_phone]
-        elif payload.phone_number in user_map:
-            primary_user = user_map[payload.phone_number]
+        elif existing_users:
+            primary_user = existing_users[0]
             if primary_user.company_id == target_company_id and primary_user.role == UserRole.DRIVER:
                 user = primary_user
             else:
                 user = User(
                     company_id=target_company_id,
-                    full_name=payload.phone_number,
+                    full_name=canonical_phone,
                     mobile_number=disambiguated_phone,
                     password_hash=hash_password(secrets.token_urlsafe(24)),
                     role=UserRole.DRIVER,
@@ -532,8 +585,8 @@ async def verify_otp(
         else:
             user = User(
                 company_id=target_company_id,
-                full_name=payload.phone_number,
-                mobile_number=payload.phone_number,
+                full_name=canonical_phone,
+                mobile_number=canonical_phone,
                 password_hash=hash_password(secrets.token_urlsafe(24)),
                 role=UserRole.DRIVER,
                 is_active=False,
@@ -544,13 +597,13 @@ async def verify_otp(
                     await db.flush()
             except IntegrityError:
                 user_result = await db.execute(
-                    select(User).where(User.mobile_number == payload.phone_number)
+                    select(User).where(User.mobile_number == canonical_phone)
                 )
                 user = user_result.scalar_one()
 
         driver = Driver(
-            name=payload.phone_number,
-            phone_number=payload.phone_number,
+            name=canonical_phone,
+            phone_number=canonical_phone,
             company_id=target_company_id,
             user_id=user.id,
             status=DriverStatus.INACTIVE,
@@ -562,10 +615,7 @@ async def verify_otp(
             async with db.begin_nested():
                 await db.flush()
         except IntegrityError:
-            driver_result = await db.execute(
-                select(Driver).where(Driver.phone_number == payload.phone_number)
-            )
-            driver = driver_result.scalar_one()
+            driver = await find_driver_by_phone(canonical_phone, db)
 
         if invite is not None:
             invite.use_count += 1
@@ -576,6 +626,35 @@ async def verify_otp(
         current_comp_name = target_comp_name
         has_pending = False
     else:
+        # Ensure existing fleet-created driver always has a linked User row
+        if not driver.user_id:
+            disambig = f"{canonical_phone}_d{driver.company_id or 0}"
+            existing_user_res = await db.execute(
+                select(User).where(
+                    User.mobile_number.in_([canonical_phone, driver.phone_number, disambig]),
+                    User.role == UserRole.DRIVER,
+                )
+            )
+            linked_user = existing_user_res.scalars().first()
+            if linked_user is None:
+                linked_user = User(
+                    company_id=driver.company_id,
+                    full_name=driver.name or canonical_phone,
+                    mobile_number=disambig if driver.company_id else canonical_phone,
+                    password_hash=hash_password(secrets.token_urlsafe(24)),
+                    role=UserRole.DRIVER,
+                    is_active=(driver.status == DriverStatus.ACTIVE),
+                )
+                db.add(linked_user)
+                try:
+                    async with db.begin_nested():
+                        await db.flush()
+                except IntegrityError:
+                    res_retry = await db.execute(select(User).where(User.mobile_number == disambig))
+                    linked_user = res_retry.scalar_one()
+            driver.user_id = linked_user.id
+            await db.flush()
+
         # Existing driver
         active_company_id = driver.company_id
         current_comp_name = driver.company.company_name if driver.company else None
@@ -583,8 +662,6 @@ async def verify_otp(
 
         # Check for fleet mismatch if invite was provided
         if target_company_id is not None and driver.company_id != target_company_id:
-            # IMPORTANT: Do NOT silently overwrite driver.company_id!
-            # Preserve current fleet assignment and flag mismatch for user confirmation.
             is_mismatch = True
 
             # Check for existing pending transfer
@@ -602,33 +679,49 @@ async def verify_otp(
             if target_company_id is not None and invite is not None:
                 invite.use_count += 1
 
-    # Generate JWT session for driver under their currently authoritative company
+    if driver.status == DriverStatus.SUSPENDED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your driver account has been suspended by fleet administration.",
+        )
+
+    # Generate JWT access + refresh session for driver
+    from datetime import timedelta
     from models.auth_session import AuthSession
     jti = secrets.token_urlsafe(24)
     session = AuthSession(
-        user_id=driver.user_id or 0,
+        user_id=driver.user_id,
         company_id=active_company_id or 0,
         session_jti=jti,
         remember_me=True,
-        expires_at=datetime.now(tz=timezone.utc) + __import__('datetime').timedelta(days=30),
+        expires_at=datetime.now(tz=timezone.utc) + timedelta(days=settings.REMEMBER_ME_EXPIRE_DAYS),
     )
     db.add(session)
 
+    token_claims = {
+        "sub": str(driver.user_id),
+        "company_id": active_company_id,
+        "role": UserRole.DRIVER.value,
+        "driver_id": driver.id,
+        "jti": jti,
+        "remember_me": True,
+    }
+    access_ttl_min = settings.ACCESS_TOKEN_EXPIRE_MINUTES
     token = create_access_token(
-        data={
-            "sub": str(driver.user_id),
-            "company_id": active_company_id,
-            "role": UserRole.DRIVER.value,
-            "driver_id": driver.id,
-            "jti": jti,
-            "remember_me": True,
-        }
+        data={**token_claims, "type": "access"},
+        expires_delta=timedelta(minutes=access_ttl_min),
+    )
+    refresh_tok = create_access_token(
+        data={**token_claims, "type": "refresh"},
+        expires_delta=timedelta(days=settings.REMEMBER_ME_EXPIRE_DAYS),
     )
 
     await db.commit()
 
     return VerifyOtpResponse(
         access_token=token,
+        refresh_token=refresh_tok,
+        expires_in=access_ttl_min * 60,
         driver_id=driver.id,
         is_new_driver=is_new,
         verification_status=driver.verification_status.value if driver.verification_status else None,
@@ -642,6 +735,25 @@ async def verify_otp(
         target_company_name=target_comp_name if is_mismatch else None,
         has_pending_transfer=has_pending,
     )
+
+
+@router.post("/refresh-token")
+@limiter.limit("30/minute")
+async def refresh_driver_token(
+    request: Request,
+    payload: RefreshTokenRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Refresh an expired or expiring driver access token using a valid refresh token."""
+    from services.auth_service import refresh_access_token
+    token_resp = await refresh_access_token(payload.refresh_token, db)
+    await db.commit()
+    return {
+        "access_token": token_resp.access_token,
+        "refresh_token": token_resp.refresh_token,
+        "token_type": token_resp.token_type,
+        "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    }
 
 
 @router.post("/fleet-transfer", response_model=FleetTransferResponse)
@@ -847,7 +959,8 @@ async def register_driver_profile(
         if user:
             user.full_name = payload.name
 
-    driver.verification_status = VerificationStatus.PENDING_DOCUMENTS
+    if driver.verification_status in (None, VerificationStatus.REJECTED):
+        driver.verification_status = VerificationStatus.PENDING_DOCUMENTS
 
     try:
         await db.commit()
@@ -869,21 +982,20 @@ async def register_driver_profile(
 async def upload_document(
     document_type: str = Form(..., description="license_front, license_back, aadhaar_front, aadhaar_back, selfie"),
     file: UploadFile = File(...),
+    expiry_date: Optional[str] = Form(None),
+    is_non_expiring: bool = Form(False),
+    non_expiring_justification: Optional[str] = Form(None),
+    document_number: Optional[str] = Form(None),
     driver: Driver = Depends(get_onboarding_driver),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Upload a driver document (license, aadhaar, selfie).
-    Uses the unified document pipeline to upload, OCR, and store metadata.
+    Enforces expiry date on expiring driver KYC documents (driving license) and uses
+    UnifiedPipelineService to upload, OCR, and store metadata + expiry tracking.
     """
     try:
-        logger.info("[UPLOAD DEBUG] REQUEST START")
-        logger.info("[UPLOAD DEBUG] authenticated user/driver resolved")
-        logger.info(f"[UPLOAD DEBUG] document type: {document_type}")
-        logger.info(f"[UPLOAD DEBUG] filename: {file.filename}")
-        logger.info(f"[UPLOAD DEBUG] content type: {file.content_type}")
-        logger.info(f"[UPLOAD DEBUG] file size: {getattr(file, 'size', 'unknown')}")
-        logger.info("[UPLOAD DEBUG] database lookup completed")
+        logger.info(f"[UPLOAD DEBUG] doc upload type={document_type} driver={driver.id}")
 
         # Validate document type
         kyc_types = ["license_front", "license_back", "aadhaar_front", "aadhaar_back", "selfie"]
@@ -937,11 +1049,31 @@ async def upload_document(
             }
 
         from services.unified_pipeline_service import UnifiedPipelineService
+        from services.document_expiry_service import parse_date_safe, validate_expiry_or_raise
         from models.operational_event import EntityType
+
+        norm_exp: Optional[str] = None
+        final_non_expiring = bool(is_non_expiring)
+        final_justification = non_expiring_justification
+
+        if document_type in ("selfie", "aadhaar_front", "aadhaar_back"):
+            if not expiry_date:
+                final_non_expiring = True
+                final_justification = final_justification or (
+                    "Driver verification selfie" if document_type == "selfie" else "Permanent national identity KYC record"
+                )
+            else:
+                norm_exp, _ = validate_expiry_or_raise(expiry_date=expiry_date, is_non_expiring=False)
+        elif document_type in ("license_front", "license_back"):
+            # Enforce mandatory expiry_date on driving license uploads (accepting non-expiring only via admin)
+            norm_exp, _ = validate_expiry_or_raise(
+                expiry_date=expiry_date,
+                is_non_expiring=False,
+                user_role=UserRole.DRIVER,
+            )
 
         pipeline = UnifiedPipelineService(db)
 
-        logger.info("[UPLOAD DEBUG] storage upload started")
         url, extracted_fields = await pipeline.process_document(
             file=file,
             document_type=document_type,
@@ -949,14 +1081,23 @@ async def upload_document(
             entity_id=str(driver.id),
             uploaded_by=f"driver_{driver.id}",
             company_id=driver.company_id,
-            category=document_type
+            category=document_type,
+            expiry_date=norm_exp,
+            is_non_expiring=final_non_expiring,
+            non_expiring_justification=final_justification,
+            document_number=document_number,
         )
-        logger.info("[UPLOAD DEBUG] storage upload completed")
 
         if document_type in kyc_types:
-            logger.info("[UPLOAD DEBUG] database insert/update started for KYC document")
-            # Update driver record
             setattr(driver, f"{document_type}_url", url)
+            if document_type in ("license_front", "license_back") and norm_exp:
+                parsed_lic = parse_date_safe(norm_exp)
+                if parsed_lic:
+                    driver.license_valid_until = parsed_lic
+            if document_number and document_type in ("license_front", "license_back") and not driver.license_number:
+                driver.license_number = document_number
+            elif document_number and document_type in ("aadhaar_front", "aadhaar_back") and not driver.aadhaar_number:
+                driver.aadhaar_number = document_number
 
             # Check driver verification status by looking at the latest document in each category
             from models.document import Document, DocumentVerificationStatus
@@ -965,6 +1106,7 @@ async def upload_document(
                 select(Document)
                 .where(Document.target_id == str(driver.id))
                 .where(Document.target_type == "DRIVER")
+                .where(Document.company_id == driver.company_id)
                 .order_by(desc(Document.created_at))
             )
             all_docs = all_docs_result.scalars().all()
@@ -1047,11 +1189,11 @@ async def get_my_documents(
         if d.category and d.category not in latest_by_category:
             latest_by_category[d.category] = d
 
+    from services.document_service import enrich_document_response
     results = []
     for doc in latest_by_category.values():
-        resp = DocumentResponse.model_validate(doc)
-        resp.storage_path = storage_service.create_signed_url(doc.storage_path)
-        results.append(resp)
+        signed_url = storage_service.create_signed_url(doc.storage_path)
+        results.append(enrich_document_response(doc, signed_url))
 
     return results
 

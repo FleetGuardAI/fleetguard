@@ -9,6 +9,9 @@ FastAPI app with:
 """
 
 import os
+import uuid
+import time
+import contextvars
 import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
@@ -24,11 +27,22 @@ from slowapi.errors import RateLimitExceeded
 from utils.rate_limiter import limiter
 from utils.security_headers import SecurityHeadersMiddleware
 
-# --- Logging ---
+# --- Structured Request-ID Correlation Logging ---
+request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
+
+
+class _RequestIdFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = request_id_ctx.get("-")
+        return True
+
+
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+    format="%(asctime)s | %(levelname)-8s | req=%(request_id)s | %(name)s | %(message)s",
 )
+for _h in logging.getLogger().handlers:
+    _h.addFilter(_RequestIdFilter())
 logger = logging.getLogger("fleetguard")
 from infrastructure.events.kafka_bus import KafkaEventBus
 from infrastructure.events.kafka_consumer import KafkaConsumerRunner
@@ -420,6 +434,23 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(SecurityHeadersMiddleware)
+
+
+@app.middleware("http")
+async def request_id_logging_middleware(request: Request, call_next):
+    req_id = (request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]).strip()[:64]
+    token = request_id_ctx.set(req_id)
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = req_id
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+        logger.info("%s %s -> %s (%sms)", request.method, request.url.path, response.status_code, elapsed_ms)
+        return response
+    finally:
+        request_id_ctx.reset(token)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,

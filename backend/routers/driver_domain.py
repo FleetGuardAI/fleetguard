@@ -271,17 +271,29 @@ async def create_driver(
             detail="Only fleet managers or administrators can register new drivers."
         )
 
+    # Normalize phone to E.164 when 10/12 Indian digits and check all variants
+    raw_phone = payload.phone_number.strip()
+    digits = "".join(ch for ch in raw_phone if ch.isdigit())
+    candidates = {raw_phone, digits}
+    canonical_phone = raw_phone
+    if len(digits) == 10:
+        canonical_phone = f"+91{digits}"
+        candidates.update([digits, f"+91{digits}", f"91{digits}"])
+    elif len(digits) == 12 and digits.startswith("91"):
+        canonical_phone = f"+{digits}"
+        candidates.update([digits[-10:], f"+{digits}", digits])
+
     # Check if driver with phone already exists
-    existing = await db.execute(select(Driver).where(Driver.phone_number == payload.phone_number))
+    existing = await db.execute(select(Driver).where(Driver.phone_number.in_(list(candidates))))
     if existing.scalar_one_or_none():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Driver with phone number {payload.phone_number} is already registered."
+            detail="Driver with this phone number is already registered."
         )
 
     driver = Driver(
         name=payload.name,
-        phone_number=payload.phone_number,
+        phone_number=canonical_phone,
         avatar_url=payload.avatar_url,
         employee_id=payload.employee_id,
         license_number=payload.license_number,
@@ -334,6 +346,86 @@ async def update_driver(
         driver.phone_number = payload.phone_number
     if payload.avatar_url is not None:
         driver.avatar_url = payload.avatar_url
+    if payload.employment_status is not None:
+        driver.employment_status = payload.employment_status
+
+    target_status: Optional[DriverStatus] = payload.status
+    if target_status is None and payload.is_active is not None:
+        target_status = DriverStatus.ACTIVE if payload.is_active else DriverStatus.INACTIVE
+    if target_status is not None:
+        driver.status = target_status
+        if driver.user_id:
+            linked_user = await db.get(User, driver.user_id)
+            if linked_user:
+                linked_user.is_active = target_status == DriverStatus.ACTIVE
+            if target_status == DriverStatus.SUSPENDED:
+                from models.auth_session import AuthSession
+                await db.execute(
+                    AuthSession.__table__.update()
+                    .where(AuthSession.user_id == driver.user_id, AuthSession.revoked_at.is_(None))
+                    .values(revoked_at=datetime.now(timezone.utc))
+                )
+
+    await db.commit()
+    await db.refresh(driver)
+    return DriverResponse.model_validate(driver)
+
+
+class DriverStatusUpdateRequest(BaseModel):
+    status: DriverStatus = Field(..., description="ACTIVE, INACTIVE, or SUSPENDED")
+    reason: Optional[str] = Field(None, description="Optional note or suspension reason")
+
+
+@router.post("/drivers/{driver_id}/status", response_model=DriverResponse)
+async def update_driver_status(
+    driver_id: int,
+    payload: DriverStatusUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DriverResponse:
+    """Explicitly activate, deactivate, or suspend a driver and sync linked User & sessions."""
+    if current_user.role not in DRIVER_MANAGEMENT_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only fleet managers or administrators can update driver status.",
+        )
+
+    driver = await db.get(Driver, driver_id)
+    if not driver or (current_user.role != UserRole.SUPER_ADMIN and driver.company_id != current_user.company_id):
+        raise HTTPException(404, f"Driver {driver_id} not found")
+
+    if payload.status == DriverStatus.ACTIVE and driver.verification_status not in (
+        None, VerificationStatus.APPROVED
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Driver must be verified/approved before activation.",
+        )
+
+    driver.status = payload.status
+    if driver.user_id:
+        linked_user = await db.get(User, driver.user_id)
+        if linked_user:
+            linked_user.is_active = payload.status == DriverStatus.ACTIVE
+        if payload.status == DriverStatus.SUSPENDED:
+            from models.auth_session import AuthSession
+            await db.execute(
+                AuthSession.__table__.update()
+                .where(AuthSession.user_id == driver.user_id, AuthSession.revoked_at.is_(None))
+                .values(revoked_at=datetime.now(timezone.utc))
+            )
+        from services.realtime_sync import emit_realtime_notification
+        from models.notification import NotificationCategory
+        await emit_realtime_notification(
+            db,
+            company_id=driver.company_id or current_user.company_id,
+            category=NotificationCategory.SYSTEM,
+            title=f"Account {payload.status.value.title()}",
+            description=payload.reason or f"Your driver status was updated to {payload.status.value}.",
+            event_type="driver_status_changed",
+            payload={"driver_id": driver.id, "status": payload.status.value},
+            target_driver_id=driver.id,
+        )
 
     await db.commit()
     await db.refresh(driver)
@@ -405,10 +497,11 @@ async def approve_driver(
     if payload.action == "REJECTED" and not payload.reason:
         raise HTTPException(status_code=400, detail="Rejection reason is required")
 
-    # Fetch driver with company check
+    # Fetch driver with company check (SUPER_ADMIN can act across companies)
     driver = await db.get(Driver, driver_id)
-    if not driver or driver.company_id != current_user.company_id:
+    if not driver or (current_user.role != UserRole.SUPER_ADMIN and driver.company_id != current_user.company_id):
         raise HTTPException(status_code=404, detail=f"Driver {driver_id} not found")
+    target_company_id = driver.company_id or current_user.company_id
 
     if payload.action == "APPROVED":
         # Verify all 5 required document categories are present and approved
@@ -416,7 +509,7 @@ async def approve_driver(
             select(Document)
             .where(Document.target_id == str(driver_id))
             .where(Document.target_type == "DRIVER")
-            .where(Document.company_id == current_user.company_id)
+            .where(Document.company_id == target_company_id)
             .order_by(Document.created_at.desc())
         )
         all_docs = all_docs_result.scalars().all()
@@ -461,8 +554,8 @@ async def approve_driver(
             notification = Notification(
                 category=NotificationCategory.SYSTEM,
                 title="Driver Account Approved",
-                description="Your driver account has been approved. You can now use the FleetGuard driver app.",
-                company_id=current_user.company_id,
+                description="Your driver account has been approved. You can now use the the vahan driver app.",
+                company_id=target_company_id,
                 user_id=driver.user_id,
             )
             db.add(notification)
@@ -484,7 +577,7 @@ async def approve_driver(
                 category=NotificationCategory.SYSTEM,
                 title="Driver Account Rejected",
                 description=f"Your driver account has been rejected. Reason: {payload.reason}",
-                company_id=current_user.company_id,
+                company_id=target_company_id,
                 user_id=driver.user_id,
             )
             db.add(notification)

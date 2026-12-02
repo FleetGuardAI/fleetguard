@@ -76,6 +76,8 @@ class DriverUpdated(BaseModel):
     phone_number: Optional[str] = None
     avatar_url: Optional[str] = None
     employment_status: Optional[EmploymentStatus] = None
+    status: Optional[DriverStatus] = None
+    is_active: Optional[bool] = None
 
 
 class DriverLicenseUpdated(BaseModel):

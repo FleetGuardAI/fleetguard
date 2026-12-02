@@ -59,15 +59,21 @@ async def get_driver_wallet(
     driver_id = driver.id
     result = await db.execute(
         select(WalletTransaction)
-        .where(WalletTransaction.driver_id == driver_id)
+        .where(
+            WalletTransaction.driver_id == driver_id,
+            WalletTransaction.company_id == driver.company_id,
+        )
         .order_by(desc(WalletTransaction.created_at))
     )
     txs = result.scalars().all()
 
-    # Query authoritative DriverAdvance records
+    # Query authoritative DriverAdvance records scoped to active company
     adv_result = await db.execute(
         select(DriverAdvance)
-        .where(DriverAdvance.driver_id == driver_id)
+        .where(
+            DriverAdvance.driver_id == driver_id,
+            DriverAdvance.company_id == driver.company_id,
+        )
         .order_by(desc(DriverAdvance.created_at))
     )
     advances = adv_result.scalars().all()

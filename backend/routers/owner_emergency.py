@@ -14,9 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from models.emergency import EmergencyAlert, EmergencyStatus
 from routers.auth import get_current_user
-from models.user import User
+from models.user import User, UserRole
 
 router = APIRouter(prefix="/v1", tags=["Owner Emergency"])
+
+OWNER_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN}
 
 class SosResponse(BaseModel):
     id: int
@@ -43,10 +45,13 @@ async def list_active_sos(
     current_user: User = Depends(get_current_user),
 ):
     """List active emergency SOS alerts for fleet dashboard."""
+    if current_user.role not in OWNER_ROLES:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to list fleet SOS alerts")
     result = await db.execute(
         select(EmergencyAlert)
         .where(
             EmergencyAlert.company_id == current_user.company_id,
+            EmergencyAlert.status == EmergencyStatus.ACTIVE,
         )
         .order_by(desc(EmergencyAlert.created_at))
         .limit(limit)
@@ -67,6 +72,8 @@ async def resolve_sos(
     current_user: User = Depends(get_current_user),
 ):
     """Resolve an emergency alert."""
+    if current_user.role not in OWNER_ROLES:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to resolve fleet SOS alerts")
     sos = await db.get(EmergencyAlert, sos_id)
     if not sos or sos.company_id != current_user.company_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")

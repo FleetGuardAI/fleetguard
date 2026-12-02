@@ -87,6 +87,12 @@ def _actor_label(user: User) -> str:
     return f"{user.full_name or user.mobile_number} (#{user.id})"
 
 
+async def _require_non_driver(current_user: User = Depends(get_current_user)) -> User:
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to perform workshop/fleet maintenance mutations.")
+    return current_user
+
+
 def _compute_stock_status(part: SparePart) -> str:
     if (part.current_stock or 0.0) <= 0:
         return "OUT_OF_STOCK"
@@ -643,7 +649,7 @@ async def list_maintenance_schedules(
 async def create_maintenance_schedule(
     payload: MaintenanceScheduleCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ):
     if not payload.interval_km and not payload.interval_days:
         raise HTTPException(400, "Provide at least interval_km or interval_days for preventive schedule.")
@@ -706,7 +712,7 @@ async def update_maintenance_schedule(
     schedule_id: int,
     payload: MaintenanceScheduleUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ):
     sched = await db.get(MaintenanceSchedule, schedule_id)
     if not sched or sched.company_id != current_user.company_id:
@@ -752,7 +758,7 @@ async def update_maintenance_schedule(
 async def delete_maintenance_schedule(
     schedule_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ):
     sched = await db.get(MaintenanceSchedule, schedule_id)
     if not sched or sched.company_id != current_user.company_id:
@@ -764,7 +770,7 @@ async def delete_maintenance_schedule(
 @router.post("/maintenance/evaluate-due")
 async def evaluate_preventive_due_statuses(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ):
     """Run Preventive Maintenance evaluation sweep for all company vehicles."""
     svc = MaintenanceDueService(db)
@@ -870,7 +876,7 @@ async def list_all_inventory_movements(
 async def create_spare_part(
     payload: SparePartCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ):
     sku_clean = payload.sku.strip().upper()
     existing = (
@@ -936,7 +942,7 @@ async def update_spare_part(
     part_id: int,
     payload: SparePartUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ):
     part = await db.get(SparePart, part_id)
     if not part or part.company_id != current_user.company_id:
@@ -957,7 +963,7 @@ async def update_spare_part(
 async def delete_spare_part(
     part_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ):
     part = await db.get(SparePart, part_id)
     if not part or part.company_id != current_user.company_id:
@@ -972,7 +978,7 @@ async def adjust_spare_part_stock(
     part_id: int,
     payload: SparePartStockOperation,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ):
     """Execute stock PURCHASE / RECEIVE / ISSUE / RETURN / ADJUSTMENT / TRANSFER with ledger audit."""
     op = payload.operation.strip().upper()
@@ -1191,7 +1197,7 @@ async def update_breakdown_ticket(
     ticket_id: int,
     payload: BreakdownTicketUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ):
     ticket = await db.get(BreakdownTicket, ticket_id)
     if not ticket or ticket.company_id != current_user.company_id:
@@ -1399,7 +1405,7 @@ async def get_maintenance(
 async def create_maintenance(
     payload: MaintenanceCreateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ) -> MaintenanceRecordResponse:
     company_id = current_user.company_id
 
@@ -1508,7 +1514,7 @@ async def update_maintenance(
     maintenance_id: int,
     payload: MaintenanceUpdateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ) -> MaintenanceRecordResponse:
     company_id = current_user.company_id
     record = await _get_locked_maintenance_record(db, maintenance_id, company_id)
@@ -1570,7 +1576,7 @@ async def complete_maintenance_record(
     maintenance_id: int,
     payload: MaintenanceCompleteRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_non_driver),
 ) -> MaintenanceRecordResponse:
     """Dedicated workflow endpoint to finalize service, deduct inventory, update vehicle & sync expense."""
     company_id = current_user.company_id

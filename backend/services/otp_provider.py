@@ -13,9 +13,10 @@ class OTPRequestResult:
         self.provider_reference = provider_reference
 
 class OTPVerificationResult:
-    def __init__(self, success: bool, message: str):
+    def __init__(self, success: bool, message: str, verified_identifier: Optional[str] = None):
         self.success = success
         self.message = message
+        self.verified_identifier = verified_identifier
 
 class OTPProvider(ABC):
     """

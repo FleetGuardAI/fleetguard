@@ -73,6 +73,9 @@ async def list_tickets(
     current_user: User = Depends(get_current_user),
 ) -> list[TicketResponse]:
     """List all tickets with optional filters. Scoped to authenticated company."""
+    if getattr(current_user, "role", None) and current_user.role.value == "DRIVER":
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to access legacy admin tickets.")
+
     company_id = current_user.company_id
 
     query = (
@@ -118,6 +121,9 @@ async def get_ticket(
     current_user: User = Depends(get_current_user),
 ) -> TicketResponse:
     """Get a single ticket by ID. Verifies company ownership."""
+    if getattr(current_user, "role", None) and current_user.role.value == "DRIVER":
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to access legacy admin tickets.")
+
     company_id = current_user.company_id
 
     result = await db.execute(
@@ -141,6 +147,9 @@ async def create_ticket(
     current_user: User = Depends(get_current_user),
 ) -> TicketResponse:
     """Create a new expense ticket. Validates driver and vehicle belong to the same company."""
+    if getattr(current_user, "role", None) and current_user.role.value == "DRIVER":
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to create legacy admin tickets.")
+
     company_id = current_user.company_id
 
     # Verify vehicle belongs to the authenticated company
@@ -195,6 +204,9 @@ async def approve_or_reject_ticket(
     - Records the rejection reason
     - Phase 2 will notify the driver via WhatsApp
     """
+    if getattr(current_user, "role", None) and current_user.role.value == "DRIVER":
+        raise HTTPException(status_code=403, detail="Drivers are not authorized to approve or reject tickets.")
+
     company_id = current_user.company_id
 
     result = await db.execute(
