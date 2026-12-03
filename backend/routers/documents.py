@@ -288,13 +288,26 @@ async def update_document_expiry_config(
         raise HTTPException(status_code=403, detail="Drivers cannot modify company expiry alert settings.")
     company_id = current_user.company_id or 1
     svc = DocumentExpiryService(db)
-    return await svc.update_config(
+    res_cfg = await svc.update_config(
         company_id=company_id,
         reminder_days=payload.reminder_days,
         auto_notify_driver=payload.auto_notify_driver,
         auto_notify_owner=payload.auto_notify_owner,
         actor=f"{current_user.full_name} (#{current_user.id})",
     )
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=company_id,
+        actor_user=current_user,
+        action="EXPIRY_CONFIG_UPDATED",
+        category="COMPANY_SETTINGS",
+        resource_type="EXPIRY_CONFIG",
+        resource_id=str(company_id),
+        new_value={"reminder_days": payload.reminder_days, "auto_notify_driver": payload.auto_notify_driver},
+    )
+    await db.commit()
+    return res_cfg
 
 
 @router.post("/expiry/sweep", summary="Evaluate expiring documents and send threshold alerts")
@@ -447,6 +460,18 @@ async def upload_document(
                 reference_type="document",
                 reference_id=str(doc_resp.id),
                 action_url="/dashboard/documents",
+            )
+            from services.audit_service import record_audit_event
+            await record_audit_event(
+                db,
+                company_id=current_user.company_id,
+                actor_user=current_user,
+                action="DOCUMENT_UPLOADED",
+                category="DOCUMENTS_COMPLIANCE",
+                resource_type="DOCUMENT",
+                resource_id=str(doc_resp.id),
+                resource_name=name or file.filename,
+                new_value={"category": norm_cat, "expiry_date": norm_expiry, "target_type": norm_target_type},
             )
         await db.commit()
         return doc_resp
@@ -1185,6 +1210,20 @@ async def verify_document(
             persist_notification=True,
         )
 
+    if doc.company_id:
+        from services.audit_service import record_audit_event
+        act_name = "DOCUMENT_REJECTED" if payload.status == DocumentVerificationStatus.REJECTED else "DOCUMENT_VERIFIED"
+        await record_audit_event(
+            db,
+            company_id=doc.company_id,
+            actor_user=current_user,
+            action=act_name,
+            category="DOCUMENTS_COMPLIANCE",
+            resource_type="DOCUMENT",
+            resource_id=str(doc.id),
+            resource_name=doc.name,
+            new_value={"status": payload.status.value, "rejection_reason": payload.rejection_reason},
+        )
     await db.commit()
     await db.refresh(doc)
 
@@ -1238,6 +1277,19 @@ async def delete_document(
         except Exception as e:
             logger.warning(f"Storage cleanup warning for {doc.storage_path}: {e}")
 
+    from services.audit_service import record_audit_event
+    if doc.company_id:
+        await record_audit_event(
+            db,
+            company_id=doc.company_id,
+            actor_user=current_user,
+            action="DOCUMENT_DELETED",
+            category="DOCUMENTS_COMPLIANCE",
+            resource_type="DOCUMENT",
+            resource_id=str(doc.id),
+            resource_name=doc.name,
+            previous_value={"category": doc.category, "name": doc.name},
+        )
     await db.delete(doc)
     await db.commit()
     return None

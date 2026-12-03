@@ -320,7 +320,20 @@ async def revoke_session(
     
     if result.rowcount == 0:
         raise HTTPException(status_code=404, detail="Session not found or already revoked")
-        
+
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="SESSION_REVOKED",
+        category="AUTH_SECURITY",
+        resource_type="SESSION",
+        resource_id=str(session_id),
+        target_user_id=current_user.id,
+    )
+    await db.commit()
+
     return GenericMessageResponse(message="Session revoked successfully")
 
 

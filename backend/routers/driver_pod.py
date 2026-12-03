@@ -125,6 +125,13 @@ async def submit_pod(
         # Trigger canonical telemetry calculation in background
         background_tasks.add_task(TripCompletionService.run_telemetry_finalization_task, trip.id)
 
+    await db.flush()
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=driver, action="POD_SUBMITTED", category="TRIP_MANAGEMENT",
+        resource_type="POD", resource_id=str(pod.id), resource_name=trip.trip_id,
+        new_value={"trip_id": trip.id, "receiver_name": payload.receiver_name},
+    )
     await db.commit()
     await db.refresh(pod)
 

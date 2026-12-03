@@ -2,6 +2,7 @@
 FleetGuard — Enterprise Multi-Tenant IAM, RBAC, Departments, Invitations & Audit Models
 """
 
+import uuid
 from datetime import date, datetime
 from typing import Any, Optional
 
@@ -10,11 +11,13 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
     Text,
     UniqueConstraint,
+    event,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -234,11 +237,20 @@ class UserInvitation(Base):
 
 
 class IamAuditLog(Base):
-    """Immutable tenant-scoped audit trail for users, roles, permissions, sessions & invitations."""
+    """Immutable, hash-chained tenant-scoped audit trail across all modules and apps."""
 
     __tablename__ = "iam_audit_logs"
+    __table_args__ = (
+        Index("ix_iam_audit_logs_company_created", "company_id", "created_at"),
+        Index("ix_iam_audit_logs_company_category_created", "company_id", "category", "created_at"),
+        Index("ix_iam_audit_logs_company_request_id", "company_id", "request_id"),
+        Index("ix_iam_audit_logs_company_result_created", "company_id", "result", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_uuid: Mapped[str] = mapped_column(
+        String(36), nullable=False, default=lambda: str(uuid.uuid4()), unique=True, index=True
+    )
     company_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -246,17 +258,117 @@ class IamAuditLog(Base):
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     actor_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    actor_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    actor_identity_type: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, index=True)
+    actor_role: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    actor_department: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     target_user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    resource_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    action_label: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    category: Mapped[str] = mapped_column(String(50), nullable=False, default="USER_MANAGEMENT", index=True)
+    resource_type: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     resource_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    resource_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     previous_value: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     new_value: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     user_agent: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    result: Mapped[str] = mapped_column(String(20), nullable=False, default="SUCCESS")
+    device_info: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    source_app: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
+    request_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    endpoint: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    http_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    result: Mapped[str] = mapped_column(String(20), nullable=False, default="SUCCESS", index=True)
+    failure_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False, default="INFO", index=True)
+    metadata_json: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    prev_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    event_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+
+
+@event.listens_for(IamAuditLog, "before_update")
+def _prevent_audit_log_update(mapper, connection, target) -> None:
+    raise ValueError("IamAuditLog records are strictly append-only and cannot be modified.")
+
+
+@event.listens_for(IamAuditLog, "before_delete")
+def _prevent_audit_log_delete(mapper, connection, target) -> None:
+    raise ValueError("IamAuditLog records are strictly append-only and cannot be deleted.")
+
+
+class SecurityAlert(Base):
+    """Rule-based security anomaly detections derived strictly from real audit events."""
+
+    __tablename__ = "audit_security_alerts"
+    __table_args__ = (
+        Index("ix_audit_security_alerts_company_status", "company_id", "status", "last_seen_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    rule_code: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False, default="MEDIUM", index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="OPEN", index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    actor_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    actor_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    source_app: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    occurrence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    related_event_ids: Mapped[Optional[list[int]]] = mapped_column(JSON, nullable=True)
+    detection_metadata: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+    reviewed_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolution_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AuditRetentionPolicy(Base):
+    """Per-company audit log retention, archival metadata & security detection thresholds."""
+
+    __tablename__ = "audit_retention_policies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+    )
+    hot_retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=365)
+    archive_retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=2555)
+    auto_archive_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    brute_force_threshold: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    forbidden_burst_threshold: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    window_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    last_archived_before: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_integrity_check_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_integrity_status: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    updated_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )

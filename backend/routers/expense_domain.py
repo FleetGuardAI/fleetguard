@@ -503,6 +503,19 @@ async def create_expense_claim(
         action_url="/dashboard/expenses",
     )
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="EXPENSE_CREATED",
+        category="FINANCIAL",
+        resource_type="EXPENSE",
+        resource_id=str(expense.id),
+        resource_name=expense.business_id,
+        new_value={"amount": expense.amount, "category": category_enum.value, "status": expense.status.value},
+    )
+
     await db.commit()
     await db.refresh(expense)
 
@@ -799,6 +812,19 @@ async def approve_expense_claim(
         action_url="/dashboard/expenses",
     )
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=expense.company_id or current_user.company_id,
+        actor_user=current_user,
+        action="EXPENSE_APPROVED",
+        category="FINANCIAL",
+        resource_type="EXPENSE",
+        resource_id=str(expense.id),
+        resource_name=expense.business_id,
+        new_value={"approved_amount": approved_amt, "status": expense.status.value},
+    )
+
     await db.commit()
     await db.refresh(expense)
 
@@ -853,6 +879,19 @@ async def reject_expense_claim(
         reference_type="expense",
         reference_id=str(expense.id),
         action_url="/dashboard/expenses",
+    )
+
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=expense.company_id or current_user.company_id,
+        actor_user=current_user,
+        action="EXPENSE_REJECTED",
+        category="FINANCIAL",
+        resource_type="EXPENSE",
+        resource_id=str(expense.id),
+        resource_name=expense.business_id,
+        new_value={"status": expense.status.value, "rejection_reason": expense.rejection_reason},
     )
 
     await db.commit()
@@ -950,6 +989,19 @@ async def record_expense_payment(
         reference_type="expense",
         reference_id=str(expense.id),
         action_url="/dashboard/expenses",
+    )
+
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=expense.company_id or current_user.company_id,
+        actor_user=current_user,
+        action="EXPENSE_PAID",
+        category="FINANCIAL",
+        resource_type="EXPENSE",
+        resource_id=str(expense.id),
+        resource_name=expense.business_id,
+        new_value={"paid_amount": paid_val, "payment_reference": expense.payment_reference},
     )
 
     await db.commit()

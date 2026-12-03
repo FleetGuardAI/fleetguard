@@ -216,6 +216,18 @@ async def create_vehicle(
         payload={"make": vehicle.make, "registration_number": vehicle.registration_number},
     )
     db.add(event)
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="VEHICLE_CREATED",
+        category="FLEET_OPERATIONS",
+        resource_type="VEHICLE",
+        resource_id=str(vehicle.id),
+        resource_name=vehicle.registration_number,
+        new_value={"registration_number": vehicle.registration_number, "make": vehicle.make, "model": vehicle.model},
+    )
     await db.commit()
 
     return VehicleResponse.model_validate(vehicle)
@@ -252,6 +264,18 @@ async def update_vehicle(
             raise HTTPException(400, "Invalid driver_id or driver belongs to another company")
         vehicle.assigned_driver_id = payload.driver_id
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="VEHICLE_UPDATED",
+        category="FLEET_OPERATIONS",
+        resource_type="VEHICLE",
+        resource_id=str(vehicle.id),
+        resource_name=vehicle.registration_number,
+        new_value={"make": vehicle.make, "model": vehicle.model, "assigned_driver_id": vehicle.assigned_driver_id},
+    )
     await db.commit()
     await db.refresh(vehicle)
     return VehicleResponse.model_validate(vehicle)
@@ -268,6 +292,18 @@ async def delete_vehicle(
     if not vehicle or vehicle.company_id != current_user.company_id:
         raise HTTPException(404, f"Vehicle {vehicle_id} not found")
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="VEHICLE_DELETED",
+        category="FLEET_OPERATIONS",
+        resource_type="VEHICLE",
+        resource_id=str(vehicle.id),
+        resource_name=vehicle.registration_number,
+        previous_value={"registration_number": vehicle.registration_number, "make": vehicle.make},
+    )
     await db.delete(vehicle)
     await db.commit()
     return {"message": f"Vehicle {vehicle_id} deleted successfully"}
@@ -357,6 +393,18 @@ async def assign_driver_to_vehicle(
         )
         db.add(notification)
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="VEHICLE_DRIVER_ASSIGNED",
+        category="FLEET_OPERATIONS",
+        resource_type="VEHICLE",
+        resource_id=str(vehicle.id),
+        resource_name=vehicle.registration_number,
+        new_value={"driver_id": driver_id, "driver_name": driver.name},
+    )
     await db.commit()
     await db.refresh(vehicle)
     return VehicleResponse.model_validate(vehicle)
@@ -390,6 +438,19 @@ async def unassign_driver_from_vehicle(
             )
             db.add(notification)
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="VEHICLE_DRIVER_UNASSIGNED",
+        category="FLEET_OPERATIONS",
+        resource_type="VEHICLE",
+        resource_id=str(vehicle.id),
+        resource_name=vehicle.registration_number,
+        previous_value={"driver_id": old_driver_id},
+        new_value={"driver_id": None},
+    )
     await db.commit()
     await db.refresh(vehicle)
     return VehicleResponse.model_validate(vehicle)

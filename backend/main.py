@@ -275,6 +275,8 @@ from routers.location import router as location_router
 from routers.route_intelligence import router as route_intelligence_router
 from routers.telematics import router as telematics_router
 from routers.iam_domain import router as iam_domain_router
+from routers.audit_center import router as audit_center_router
+from services.audit_context import audit_req_ctx, build_request_audit_context
 
 # Import Driver Mobile App routers
 from routers.driver_mobile import router as driver_mobile_router
@@ -443,6 +445,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 async def request_id_logging_middleware(request: Request, call_next):
     req_id = (request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]).strip()[:64]
     token = request_id_ctx.set(req_id)
+    audit_token = audit_req_ctx.set(build_request_audit_context(request, req_id))
     started = time.perf_counter()
     try:
         response = await call_next(request)
@@ -451,6 +454,7 @@ async def request_id_logging_middleware(request: Request, call_next):
         logger.info("%s %s -> %s (%sms)", request.method, request.url.path, response.status_code, elapsed_ms)
         return response
     finally:
+        audit_req_ctx.reset(audit_token)
         request_id_ctx.reset(token)
 
 
@@ -461,6 +465,7 @@ _CORS_ALLOWED_HEADERS = [
     "Origin",
     "X-Requested-With",
     "X-Request-Id",
+    "X-Client-App",
 ]
 _CORS_EXPOSED_HEADERS = ["X-Total-Count", "Content-Disposition", "X-Request-Id"]
 app.add_middleware(
@@ -561,6 +566,7 @@ app.include_router(fuel_router)  # Direct /fuel mount
 app.include_router(fuel_domain_ops_router, prefix=API_PREFIX)
 app.include_router(auth_router)                   # carries its own /api/v1/auth prefix
 app.include_router(iam_domain_router)             # carries its own /api/v1/iam prefix
+app.include_router(audit_center_router)           # carries its own /api/v1/audit prefix
 app.include_router(operational_events_router)     # carries its own /api/v1/events prefix
 app.include_router(documents_router)              # carries its own /api/v1/documents prefix
 app.include_router(evidence_router)               # carries its own /api/v1/events/{event_id}/evidence prefix

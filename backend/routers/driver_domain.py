@@ -306,6 +306,18 @@ async def create_driver(
         payload={"name": driver.name, "phone_number": driver.phone_number},
     )
     db.add(event)
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="DRIVER_CREATED",
+        category="FLEET_OPERATIONS",
+        resource_type="DRIVER",
+        resource_id=str(driver.id),
+        resource_name=driver.name,
+        new_value={"phone_number": driver.phone_number, "license_number": driver.license_number},
+    )
     await db.commit()
 
     return DriverResponse.model_validate(driver)
@@ -381,6 +393,7 @@ async def update_driver_status(
             detail="Driver must be verified/approved before activation.",
         )
 
+    old_status_val = driver.status.value if driver.status else None
     driver.status = payload.status
     if driver.user_id:
         linked_user = await db.get(User, driver.user_id)
@@ -406,6 +419,20 @@ async def update_driver_status(
             target_driver_id=driver.id,
         )
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=driver.company_id or current_user.company_id,
+        actor_user=current_user,
+        action="DRIVER_STATUS_UPDATED",
+        category="FLEET_OPERATIONS",
+        resource_type="DRIVER",
+        resource_id=str(driver.id),
+        resource_name=driver.name,
+        target_user_id=driver.user_id,
+        previous_value={"status": old_status_val},
+        new_value={"status": payload.status.value, "reason": payload.reason},
+    )
     await db.commit()
     await db.refresh(driver)
     return DriverResponse.model_validate(driver)
@@ -423,6 +450,19 @@ async def delete_driver(
     if not driver or (driver.company_id != current_user.company_id and current_user.role != UserRole.SUPER_ADMIN):
         raise HTTPException(404, f"Driver {driver_id} not found")
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="DRIVER_DELETED",
+        category="FLEET_OPERATIONS",
+        resource_type="DRIVER",
+        resource_id=str(driver.id),
+        resource_name=driver.name,
+        target_user_id=driver.user_id,
+        previous_value={"name": driver.name, "phone_number": driver.phone_number},
+    )
     await db.delete(driver)
     await db.commit()
     return {"message": f"Driver {driver_id} deleted successfully"}

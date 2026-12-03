@@ -458,6 +458,13 @@ async def create_expense(
         action_url="/dashboard/expenses",
     )
 
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=target_driver, action="EXPENSE_CREATED", category="FINANCIAL",
+        resource_type="EXPENSE", resource_id=str(expense.id), resource_name=expense.business_id,
+        new_value={"amount": expense.amount, "category": cat_enum.value, "status": expense.status.value},
+    )
+
     await db.commit()
     await db.refresh(expense)
     return _serialize_driver_expense(expense, resolved_plate, driver_name)

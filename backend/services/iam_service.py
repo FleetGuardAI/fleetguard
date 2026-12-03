@@ -555,28 +555,45 @@ async def write_audit_log(
     action: str,
     resource_type: str,
     resource_id: Optional[str] = None,
+    resource_name: Optional[str] = None,
     target_user_id: Optional[int] = None,
+    category: Optional[str] = None,
+    action_label: Optional[str] = None,
+    description: Optional[str] = None,
     previous_value: Optional[dict[str, Any]] = None,
     new_value: Optional[dict[str, Any]] = None,
     ip_address: Optional[str] = None,
     user_agent: Optional[str] = None,
+    source_app: Optional[str] = None,
     result: str = "SUCCESS",
-) -> None:
-    log = IamAuditLog(
+    failure_reason: Optional[str] = None,
+    metadata: Optional[dict[str, Any]] = None,
+    emit_ws: bool = True,
+) -> IamAuditLog:
+    from services.audit_service import record_audit_event
+
+    return await record_audit_event(
+        db,
         company_id=company_id,
-        actor_user_id=actor_user.id if actor_user else None,
-        actor_email=(actor_user.email or actor_user.mobile_number) if actor_user else None,
-        target_user_id=target_user_id,
+        actor_user=actor_user,
         action=action,
         resource_type=resource_type,
-        resource_id=str(resource_id) if resource_id is not None else None,
+        resource_id=resource_id,
+        resource_name=resource_name,
+        target_user_id=target_user_id,
+        category=category,
+        action_label=action_label,
+        description=description,
         previous_value=previous_value,
         new_value=new_value,
         ip_address=ip_address,
-        user_agent=user_agent[:250] if user_agent else None,
+        user_agent=user_agent,
+        source_app=source_app,
         result=result,
+        failure_reason=failure_reason,
+        metadata=metadata,
+        emit_ws=emit_ws,
     )
-    db.add(log)
 
 
 async def revoke_all_user_sessions(user_id: int, db: AsyncSession) -> int:

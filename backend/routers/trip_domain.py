@@ -454,6 +454,23 @@ async def create_trip(
             )
             db.add(notification)
             
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="TRIP_CREATED",
+        category="TRIP_MANAGEMENT",
+        resource_type="TRIP",
+        resource_id=str(trip.id),
+        resource_name=trip.trip_id,
+        new_value={
+            "origin": trip.origin_location,
+            "destination": trip.destination_location,
+            "driver_id": trip.driver_id,
+            "vehicle_id": trip.vehicle_id,
+        },
+    )
     await db.commit()
     await db.refresh(trip)
 
@@ -674,6 +691,18 @@ async def update_trip(
     if payload.waypoints is not None:
         trip.waypoints = [w.model_dump() for w in payload.waypoints]
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="TRIP_UPDATED",
+        category="TRIP_MANAGEMENT",
+        resource_type="TRIP",
+        resource_id=str(trip.id),
+        resource_name=trip.trip_id,
+        new_value={"status": trip.status.value if trip.status else None, "driver_id": trip.driver_id, "vehicle_id": trip.vehicle_id},
+    )
     await db.commit()
     await db.refresh(trip)
     await _broadcast_trip_event(current_user.company_id, "trip_status_changed", trip)
@@ -708,6 +737,7 @@ async def cancel_trip(
     if trip.status == TripStatus.CANCELLED:
         return TripResponse.model_validate(trip)
 
+    prev_trip_status = trip.status.value if trip.status else None
     trip.status = TripStatus.CANCELLED
 
     event = create_trip_operational_event(
@@ -718,6 +748,19 @@ async def cancel_trip(
         created_by=str(current_user.id)
     )
     db.add(event)
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="TRIP_CANCELLED",
+        category="TRIP_MANAGEMENT",
+        resource_type="TRIP",
+        resource_id=str(trip.id),
+        resource_name=trip.trip_id,
+        previous_value={"status": prev_trip_status},
+        new_value={"status": TripStatus.CANCELLED.value},
+    )
     await db.commit()
     await db.refresh(trip)
     await _broadcast_trip_event(current_user.company_id, "trip_status_changed", trip)
@@ -924,6 +967,17 @@ async def update_company_intelligence_settings(
     else:
         for k, v in data.items():
             setattr(row, k, v)
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="INTELLIGENCE_SETTINGS_UPDATED",
+        category="COMPANY_SETTINGS",
+        resource_type="COMPANY_SETTINGS",
+        resource_id=str(current_user.company_id),
+        new_value=data,
+    )
     await db.commit()
     await db.refresh(row)
     return CompanyIntelligenceSettingsSchema.model_validate(row)

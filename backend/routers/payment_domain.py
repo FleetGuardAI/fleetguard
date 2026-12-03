@@ -148,6 +148,20 @@ async def create_transaction(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=cid,
+        actor_user=current_user,
+        action="PAYMENT_TRANSACTION_CREATED",
+        category="FINANCIAL",
+        resource_type="PAYMENT",
+        resource_id=str(tx.id),
+        resource_name=tx.business_id,
+        new_value={"net_amount": float(tx.net_amount), "method": str(tx.payment_method.value), "recipient_name": tx.recipient_name},
+    )
+    await db.commit()
+
     return PaymentTransactionResponse(
         id=tx.id,
         business_id=tx.business_id,
@@ -304,6 +318,19 @@ async def create_payout_request(
         req = await repo.create_payout_request(company_id=cid, data=payload, requested_by=user_label)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=cid,
+        actor_user=current_user,
+        action="PAYOUT_REQUEST_CREATED",
+        category="FINANCIAL",
+        resource_type="PAYOUT",
+        resource_id=str(req.id),
+        resource_name=req.recipient_name,
+        new_value={"amount": float(req.amount), "request_type": req.request_type},
+    )
+    await db.commit()
     return PayoutRequestResponse.model_validate(req)
 
 
@@ -332,6 +359,20 @@ async def review_payout_request(
     )
     if not req:
         raise HTTPException(status_code=404, detail="Payout request not found.")
+    from services.audit_service import record_audit_event
+    dec_up = (payload.decision or "").strip().upper()
+    await record_audit_event(
+        db,
+        company_id=req.company_id,
+        actor_user=current_user,
+        action="PAYOUT_APPROVED" if "APPROV" in dec_up else "PAYOUT_REJECTED",
+        category="FINANCIAL",
+        resource_type="PAYOUT",
+        resource_id=str(req.id),
+        resource_name=req.recipient_name,
+        new_value={"decision": dec_up, "amount": float(req.amount), "payment_reference": payload.payment_reference},
+    )
+    await db.commit()
     return PayoutRequestResponse.model_validate(req)
 
 
@@ -358,6 +399,19 @@ async def approve_payout_request(
     )
     if not req:
         raise HTTPException(status_code=404, detail="Payout request not found.")
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=req.company_id,
+        actor_user=current_user,
+        action="PAYOUT_APPROVED",
+        category="FINANCIAL",
+        resource_type="PAYOUT",
+        resource_id=str(req.id),
+        resource_name=req.recipient_name,
+        new_value={"amount": float(req.amount), "payment_reference": payment_reference},
+    )
+    await db.commit()
     return PayoutRequestResponse.model_validate(req)
 
 
@@ -382,6 +436,19 @@ async def reject_payout_request(
     )
     if not req:
         raise HTTPException(status_code=404, detail="Payout request not found.")
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=req.company_id,
+        actor_user=current_user,
+        action="PAYOUT_REJECTED",
+        category="FINANCIAL",
+        resource_type="PAYOUT",
+        resource_id=str(req.id),
+        resource_name=req.recipient_name,
+        new_value={"rejection_reason": rejection_reason},
+    )
+    await db.commit()
     return PayoutRequestResponse.model_validate(req)
 
 
@@ -575,6 +642,19 @@ async def create_vendor(
         )
 
     v = await repo.create_vendor(company_id=cid, data=payload)
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=cid,
+        actor_user=current_user,
+        action="VENDOR_CREATED",
+        category="FINANCIAL",
+        resource_type="VENDOR",
+        resource_id=str(v.id),
+        resource_name=v.display_name or v.legal_name,
+        new_value={"legal_name": v.legal_name, "category": _enum_val(v.category), "bank_account_masked": v.mask_bank_account()},
+    )
+    await db.commit()
     data = await repo.get_vendor_dict(v.id, company_id=cid)
     if data:
         return VendorResponse(**data)
@@ -637,6 +717,19 @@ async def update_vendor(
     v = await repo.update_vendor(vendor_id=vendor_id, data=payload, company_id=cid)
     if not v:
         raise HTTPException(status_code=404, detail="Vendor not found.")
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=v.company_id,
+        actor_user=current_user,
+        action="VENDOR_UPDATED",
+        category="FINANCIAL",
+        resource_type="VENDOR",
+        resource_id=str(v.id),
+        resource_name=v.display_name or v.legal_name,
+        new_value=payload.model_dump(exclude_unset=True),
+    )
+    await db.commit()
 
     data = await repo.get_vendor_dict(vendor_id, company_id=cid)
     if data:
@@ -697,6 +790,19 @@ async def verify_vendor_kyc(
     )
     if not v:
         raise HTTPException(status_code=404, detail="Vendor not found.")
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=v.company_id,
+        actor_user=current_user,
+        action="VENDOR_KYC_VERIFIED",
+        category="FINANCIAL",
+        resource_type="VENDOR",
+        resource_id=str(v.id),
+        resource_name=v.display_name or v.legal_name,
+        new_value={"kyc_status": _enum_val(v.kyc_status), "rejection_reason": payload.rejection_reason},
+    )
+    await db.commit()
 
     data = await repo.get_vendor_dict(vendor_id, company_id=cid)
     if data:
@@ -750,6 +856,19 @@ async def suspend_vendor(
     v = await repo.suspend_vendor(vendor_id=vendor_id, company_id=cid, reason=reason, suspended_by=reviewer_label)
     if not v:
         raise HTTPException(status_code=404, detail="Vendor not found.")
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=v.company_id,
+        actor_user=current_user,
+        action="VENDOR_SUSPENDED",
+        category="FINANCIAL",
+        resource_type="VENDOR",
+        resource_id=str(v.id),
+        resource_name=v.display_name or v.legal_name,
+        new_value={"is_active": False, "reason": reason},
+    )
+    await db.commit()
 
     data = await repo.get_vendor_dict(vendor_id, company_id=cid)
     if data:

@@ -141,6 +141,12 @@ async def trigger_sos(
         sender_name=driver.name,
     )
     db.add(initial_msg)
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=driver, action="SOS_TRIGGERED", category="AUTH_SECURITY",
+        resource_type="EMERGENCY_SOS", resource_id=str(sos.id), resource_name=ticket_code,
+        new_value={"vehicle_id": payload.vehicle_id, "trip_id": payload.trip_id},
+    )
 
     await db.commit()
     await db.refresh(sos)
@@ -214,6 +220,12 @@ async def request_assistance(
         sender_name=driver.name,
     )
     db.add(initial_msg)
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=driver, action="SOS_TRIGGERED", category="AUTH_SECURITY",
+        resource_type="EMERGENCY_SOS", resource_id=str(sos.id), resource_name=ticket_code,
+        new_value={"vehicle_id": payload.vehicle_id, "trip_id": payload.trip_id},
+    )
 
     await db.commit()
     await db.refresh(ticket)
@@ -455,6 +467,12 @@ async def resolve_driver_sos(
     sos.status = EmergencyStatus.RESOLVED
     sos.resolved_at = datetime.now(timezone.utc)
     db.add(sos)
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=driver, action="SOS_RESOLVED", category="FLEET_OPERATIONS",
+        resource_type="EMERGENCY_SOS", resource_id=str(sos.id),
+        new_value={"status": "RESOLVED"},
+    )
     await db.commit()
     return {"status": "RESOLVED", "sos_id": sos.id}
 

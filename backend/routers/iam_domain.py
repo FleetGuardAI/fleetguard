@@ -1697,35 +1697,19 @@ async def delete_department(
 async def list_iam_audit_logs(
     action: Optional[str] = Query(None),
     resource_type: Optional[str] = Query(None),
+    category: Optional[str] = Query(None),
     limit: int = Query(100, ge=1, le=500),
     current_user: User = Depends(require_any_permission("audit_logs.view", "audit_logs.export")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    cid = current_user.company_id
-    q = select(IamAuditLog).where(IamAuditLog.company_id == cid).order_by(IamAuditLog.created_at.desc(), IamAuditLog.id.desc()).limit(limit)
-    if action:
-        q = q.where(IamAuditLog.action.ilike(f"%{action.strip()}%"))
-    if resource_type:
-        q = q.where(IamAuditLog.resource_type == resource_type.strip().upper())
+    from services.audit_service import query_audit_logs
 
-    logs = (await db.execute(q)).scalars().all()
-    return {
-        "logs": [
-            {
-                "id": l.id,
-                "actor_user_id": l.actor_user_id,
-                "actor_email": l.actor_email,
-                "target_user_id": l.target_user_id,
-                "action": l.action,
-                "resource_type": l.resource_type,
-                "resource_id": l.resource_id,
-                "previous_value": l.previous_value,
-                "new_value": l.new_value,
-                "ip_address": l.ip_address,
-                "user_agent": l.user_agent,
-                "result": l.result,
-                "created_at": l.created_at.isoformat() if l.created_at else None,
-            }
-            for l in logs
-        ]
-    }
+    return await query_audit_logs(
+        db,
+        current_user.company_id,
+        action=action,
+        resource_type=resource_type,
+        category=category,
+        page=1,
+        page_size=limit,
+    )

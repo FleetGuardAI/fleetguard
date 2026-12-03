@@ -940,6 +940,18 @@ async def create_spare_part(
             )
         )
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="SPARE_PART_CREATED",
+        category="MAINTENANCE_HARDWARE",
+        resource_type="SPARE_PART",
+        resource_id=str(part.id),
+        resource_name=part.name,
+        new_value={"sku": part.sku, "stock": part.current_stock},
+    )
     await db.commit()
     await db.refresh(part)
     return _serialize_spare_part(part)
@@ -1044,6 +1056,19 @@ async def adjust_spare_part_stock(
             )
         )
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="SPARE_PART_ADJUSTED",
+        category="MAINTENANCE_HARDWARE",
+        resource_type="SPARE_PART",
+        resource_id=str(part.id),
+        resource_name=part.name,
+        previous_value={"stock": prev_stock},
+        new_value={"stock": part.current_stock},
+    )
     await db.commit()
     await db.refresh(part)
     return _serialize_spare_part(part)
@@ -1520,6 +1545,18 @@ async def create_maintenance(
             action_url="/dashboard/maintenance",
         )
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=company_id,
+        actor_user=current_user,
+        action="MAINTENANCE_CREATED",
+        category="MAINTENANCE_HARDWARE",
+        resource_type="MAINTENANCE",
+        resource_id=str(record.id),
+        resource_name=record.business_id,
+        new_value={"vehicle_id": record.vehicle_id, "status": record.status.value, "cost": float(record.cost or 0.0)},
+    )
     await db.commit()
     await db.refresh(record)
     return await _serialize_maintenance_record(db, record)
@@ -1664,6 +1701,19 @@ async def complete_maintenance_record(
         action_url="/dashboard/maintenance",
     )
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=company_id,
+        actor_user=current_user,
+        action="MAINTENANCE_COMPLETED",
+        category="MAINTENANCE_HARDWARE",
+        resource_type="MAINTENANCE",
+        resource_id=str(record.id),
+        resource_name=record.business_id,
+        previous_value={"status": prev_status.value},
+        new_value={"status": MaintenanceStatus.COMPLETED.value, "cost": float(record.cost or 0.0)},
+    )
     await db.commit()
     await db.refresh(record)
     return await _serialize_maintenance_record(db, record)

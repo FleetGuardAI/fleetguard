@@ -167,7 +167,21 @@ async def register_hardware_device(
     Registers a new hardware device through the multi-step registration workflow.
     Validates IMEI, checks conflicts, encrypts credentials, and establishes tenant ownership.
     """
-    return await HardwareService.register_device(current_user.company_id, payload, db)
+    res = await HardwareService.register_device(current_user.company_id, payload, db)
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="HARDWARE_ASSET_REGISTERED",
+        category="MAINTENANCE_HARDWARE",
+        resource_type="ASSET",
+        resource_id=str(res.id),
+        resource_name=getattr(res, "device_id", None) or getattr(res, "imei", None),
+        new_value={"imei": getattr(res, "imei", None), "vehicle_id": getattr(res, "vehicle_id", None)},
+    )
+    await db.commit()
+    return res
 
 
 @router.put("/assets/hardware/devices/{asset_id}", response_model=HardwareDeviceResponse)
@@ -178,7 +192,19 @@ async def update_hardware_device(
     current_user: User = Depends(require_permission("hardware_assets.update")),
 ) -> HardwareDeviceResponse:
     """Updates device metadata, protocol, or connection settings."""
-    return await HardwareService.update_device(current_user.company_id, asset_id, payload, db)
+    res = await HardwareService.update_device(current_user.company_id, asset_id, payload, db)
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="HARDWARE_ASSET_UPDATED",
+        category="MAINTENANCE_HARDWARE",
+        resource_type="ASSET",
+        resource_id=str(asset_id),
+    )
+    await db.commit()
+    return res
 
 
 @router.post("/assets/hardware/devices/{asset_id}/reassign", response_model=HardwareDeviceResponse)
@@ -192,7 +218,20 @@ async def reassign_vehicle(
     Reassigns device to a vehicle or moves it to storage.
     Preserves historical GPS records without corrupting tracking data.
     """
-    return await HardwareService.reassign_vehicle(current_user.company_id, asset_id, payload, db)
+    res = await HardwareService.reassign_vehicle(current_user.company_id, asset_id, payload, db)
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="HARDWARE_ASSET_REASSIGNED",
+        category="MAINTENANCE_HARDWARE",
+        resource_type="ASSET",
+        resource_id=str(asset_id),
+        new_value={"vehicle_id": getattr(payload, "vehicle_id", None)},
+    )
+    await db.commit()
+    return res
 
 
 @router.post("/assets/hardware/devices/{asset_id}/disconnect", response_model=HardwareDeviceResponse)
@@ -202,7 +241,19 @@ async def disconnect_hardware_device(
     current_user: User = Depends(require_permission("hardware_assets.disconnect")),
 ) -> HardwareDeviceResponse:
     """Disconnects device and moves it to unassigned storage."""
-    return await HardwareService.disconnect_device(current_user.company_id, asset_id, db)
+    res = await HardwareService.disconnect_device(current_user.company_id, asset_id, db)
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="HARDWARE_ASSET_DISCONNECTED",
+        category="MAINTENANCE_HARDWARE",
+        resource_type="ASSET",
+        resource_id=str(asset_id),
+    )
+    await db.commit()
+    return res
 
 
 @router.delete("/assets/hardware/devices/{asset_id}")

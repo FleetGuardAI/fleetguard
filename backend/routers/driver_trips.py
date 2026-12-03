@@ -280,6 +280,12 @@ async def accept_trip(
         reference_type="trip",
         reference_id=trip.id,
     )
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=driver, action="TRIP_ACCEPTED", category="TRIP_MANAGEMENT",
+        resource_type="TRIP", resource_id=str(trip.id), resource_name=trip.trip_id,
+        new_value={"status": "ACCEPTED"},
+    )
     await db.commit()
     await db.refresh(trip)
     return _build_trip_response(trip, driver=driver)
@@ -469,6 +475,12 @@ async def start_trip(
         created_by=f"driver:{driver.id}"
     )
     db.add(event)
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=driver, action="TRIP_STARTED", category="TRIP_MANAGEMENT",
+        resource_type="TRIP", resource_id=str(trip.id), resource_name=trip.trip_id,
+        new_value={"status": "IN_PROGRESS"},
+    )
 
     await db.commit()
     await db.refresh(trip)
@@ -614,6 +626,12 @@ async def complete_trip(
         payload={"trip_id": trip.id, "driver_id": driver.id, "status": "COMPLETED"},
         reference_type="trip",
         reference_id=trip.id,
+    )
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=driver, action="TRIP_COMPLETED", category="TRIP_MANAGEMENT",
+        resource_type="TRIP", resource_id=str(trip.id), resource_name=trip.trip_id,
+        new_value={"status": "COMPLETED", "actual_distance": trip.actual_distance},
     )
 
     await db.commit()

@@ -17,7 +17,7 @@ import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 from fastapi import Depends, HTTPException, status
@@ -278,7 +278,9 @@ async def register_company(
             await db.flush()
 
         # 6. Issue token while still in the transaction
-        token = await create_token_for_user(admin_user, db=db, remember_me=True, platform="OWNER_WEB")
+        token = await create_token_for_user(
+            admin_user, db=db, remember_me=True, platform="OWNER_WEB", login_action="COMPANY_REGISTERED"
+        )
 
         # 7. Commit is handled by get_db on successful exit — nothing to do here.
 
@@ -307,6 +309,62 @@ async def register_company(
         user=_user_to_out(admin_user),
         token=token,
     )
+
+
+async def _audit_auth_denial_and_raise(
+    db: AsyncSession,
+    *,
+    company_id: Optional[int],
+    actor_user: Optional[User],
+    action: str,
+    detail: str,
+    status_code: int = status.HTTP_403_FORBIDDEN,
+    resource_type: str = "USER_AUTH",
+    resource_id: Optional[str] = None,
+    metadata: Optional[dict[str, Any]] = None,
+) -> None:
+    if company_id and not getattr(type(db), "__module__", "").startswith("unittest.mock"):
+        try:
+            from services.audit_service import record_audit_event
+            await record_audit_event(
+                db,
+                company_id=company_id,
+                actor_user=actor_user,
+                action=action,
+                category="AUTH_SECURITY",
+                resource_type=resource_type,
+                resource_id=resource_id,
+                result="DENIED",
+                failure_reason=detail,
+                metadata=metadata,
+            )
+            await db.commit()
+        except Exception:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+    raise HTTPException(status_code=status_code, detail=detail)
+
+
+async def _assert_dashboard_access_allowed_with_audit(
+    user: User, db: AsyncSession, platform: Optional[str] = None
+) -> None:
+    try:
+        _assert_dashboard_access_allowed(user, platform=platform)
+    except HTTPException as exc:
+        is_driver = user.role == UserRole.DRIVER or getattr(user, "user_type", None) == "DRIVER"
+        action = "PRIVILEGE_ESCALATION_ATTEMPT" if is_driver else "ACCESS_DENIED"
+        await _audit_auth_denial_and_raise(
+            db,
+            company_id=user.company_id,
+            actor_user=user,
+            action=action,
+            detail=str(exc.detail),
+            status_code=exc.status_code,
+            resource_id=str(user.id),
+            metadata={"platform": platform} if platform else None,
+        )
 
 
 def _assert_dashboard_access_allowed(user: User, platform: Optional[str] = None) -> None:
@@ -379,6 +437,22 @@ async def authenticate_user(
         if locked_until.tzinfo is None:
             locked_until = locked_until.replace(tzinfo=timezone.utc)
         if locked_until > now:
+            from services.audit_service import record_audit_event
+            await record_audit_event(
+                db,
+                company_id=user.company_id,
+                actor_user=user,
+                action="LOGIN_FAILED",
+                category="AUTH_SECURITY",
+                resource_type="USER_AUTH",
+                resource_id=str(user.id),
+                target_user_id=user.id,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                result="FAILURE",
+                failure_reason="Account temporarily locked",
+            )
+            await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Account temporarily locked due to repeated failed login attempts. Try again later.",
@@ -404,11 +478,12 @@ async def authenticate_user(
             ip_address=ip_address,
             user_agent=user_agent,
             result="FAILURE",
+            failure_reason="Invalid password" if action == "LOGIN_FAILED" else "Account locked after 5 failed logins",
         )
         await db.commit()
         raise _INVALID_CREDENTIALS
 
-    _assert_dashboard_access_allowed(user, platform=platform)
+    await _assert_dashboard_access_allowed_with_audit(user, db, platform=platform)
 
     user.failed_login_attempts = 0
     user.locked_until = None
@@ -470,6 +545,19 @@ async def create_forgot_password_request(
         status="PENDING",
     )
     db.add(admin_req)
+    await db.flush()
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=user.company_id,
+        actor_user=user,
+        action="PASSWORD_RESET_REQUESTED",
+        category="AUTH_SECURITY",
+        resource_type="PASSWORD_RESET",
+        resource_id=str(admin_req.id),
+        target_user_id=user.id,
+        new_value={"status": "PENDING", "requester_type": requester_type.value},
+    )
     await db.commit()
     await db.refresh(admin_req)
 
@@ -632,6 +720,19 @@ async def reset_password_with_token(
         update(AuthSession)
         .where(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None))
         .values(revoked_at=now)
+    )
+
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=user.company_id,
+        actor_user=user,
+        action="PASSWORD_RESET_COMPLETED",
+        category="AUTH_SECURITY",
+        resource_type="PASSWORD_RESET",
+        resource_id=str(admin_req.id),
+        target_user_id=user.id,
+        new_value={"status": "COMPLETED", "sessions_revoked": True},
     )
 
     await db.commit()
@@ -805,9 +906,15 @@ def require_permission(*required_perms: str):
         db: AsyncSession = Depends(get_db),
     ) -> User:
         if user.role == UserRole.DRIVER or getattr(user, "user_type", None) == "DRIVER":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
+            await _audit_auth_denial_and_raise(
+                db,
+                company_id=user.company_id,
+                actor_user=user,
+                action="PRIVILEGE_ESCALATION_ATTEMPT",
                 detail="Drivers are restricted to the Driver App and cannot access dashboard resources.",
+                resource_type="RBAC_GUARD",
+                resource_id=str(user.id),
+                metadata={"required_permissions": list(required_perms)},
             )
         if user.role == UserRole.SUPER_ADMIN:
             return user
@@ -816,18 +923,24 @@ def require_permission(*required_perms: str):
         details = await get_user_permission_details(user, db)
         effective = set(details["effective"])
         needed = {normalize_permission_code(p) for p in required_perms}
+        if not needed.issubset(effective):
+            missing = sorted(needed - effective)
+            await _audit_auth_denial_and_raise(
+                db,
+                company_id=user.company_id,
+                actor_user=user,
+                action="PERMISSION_DENIED",
+                detail=f"Permission denied. Missing required permission(s): {', '.join(missing)}",
+                resource_type="RBAC_GUARD",
+                resource_id=str(user.id),
+                metadata={"required_permissions": sorted(needed), "missing_permissions": missing},
+            )
         # Release any read/seed transaction locks before downstream handlers (e.g., separate UoW sessions)
         if not getattr(type(db), "__module__", "").startswith("unittest.mock"):
             try:
                 await db.commit()
             except Exception:
                 await db.rollback()
-        if not needed.issubset(effective):
-            missing = sorted(needed - effective)
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Permission denied. Missing required permission(s): {', '.join(missing)}",
-            )
         return user
 
     return permission_checker
@@ -840,9 +953,15 @@ def require_any_permission(*allowed_perms: str):
         db: AsyncSession = Depends(get_db),
     ) -> User:
         if user.role == UserRole.DRIVER or getattr(user, "user_type", None) == "DRIVER":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
+            await _audit_auth_denial_and_raise(
+                db,
+                company_id=user.company_id,
+                actor_user=user,
+                action="PRIVILEGE_ESCALATION_ATTEMPT",
                 detail="Drivers are restricted to the Driver App and cannot access dashboard resources.",
+                resource_type="RBAC_GUARD",
+                resource_id=str(user.id),
+                metadata={"allowed_permissions": list(allowed_perms)},
             )
         if user.role == UserRole.SUPER_ADMIN:
             return user
@@ -851,17 +970,23 @@ def require_any_permission(*allowed_perms: str):
         details = await get_user_permission_details(user, db)
         effective = set(details["effective"])
         candidates = {normalize_permission_code(p) for p in allowed_perms}
+        if not (effective & candidates):
+            await _audit_auth_denial_and_raise(
+                db,
+                company_id=user.company_id,
+                actor_user=user,
+                action="PERMISSION_DENIED",
+                detail="You do not have sufficient permissions for this resource.",
+                resource_type="RBAC_GUARD",
+                resource_id=str(user.id),
+                metadata={"allowed_permissions": sorted(candidates)},
+            )
         # Release any read/seed transaction locks before downstream handlers (e.g., separate UoW sessions)
         if not getattr(type(db), "__module__", "").startswith("unittest.mock"):
             try:
                 await db.commit()
             except Exception:
                 await db.rollback()
-        if not (effective & candidates):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You do not have sufficient permissions for this resource.",
-            )
         return user
 
     return permission_checker
@@ -875,6 +1000,7 @@ async def create_token_for_user(
     platform: Optional[str] = None,
     ip_address: Optional[str] = None,
     user_agent: Optional[str] = None,
+    login_action: str = "LOGIN_SUCCESS",
 ) -> TokenResponse:
     jti = secrets.token_urlsafe(24)
     session = AuthSession(
@@ -889,6 +1015,22 @@ async def create_token_for_user(
     )
     db.add(session)
 
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=user.company_id,
+        actor_user=user,
+        action=login_action,
+        category="AUTH_SECURITY" if login_action != "COMPANY_REGISTERED" else "COMPANY_SETTINGS",
+        resource_type="USER_AUTH",
+        resource_id=str(user.id),
+        target_user_id=user.id,
+        ip_address=ip_address,
+        user_agent=user_agent,
+        source_app=platform,
+        new_value={"platform": platform or "OWNER_WEB", "remember_me": remember_me},
+    )
+
     return TokenResponse(
         access_token=_create_access_token(user, jti=jti, remember_me=remember_me),
         refresh_token=_create_refresh_token(user, jti=jti, remember_me=remember_me),
@@ -897,17 +1039,31 @@ async def create_token_for_user(
 
 
 async def logout_user(token: str, db: AsyncSession) -> None:
-    """Revoke the current session by JTI."""
+    """Revoke the current session by JTI and record logout audit event."""
     try:
         payload = decode_access_token(token)
         token_jti = payload.get("jti")
+        user_id_str = payload.get("sub")
+        company_id = payload.get("company_id")
         if token_jti:
             await db.execute(
                 update(AuthSession)
                 .where(AuthSession.session_jti == token_jti)
                 .values(revoked_at=_utcnow())
             )
-    except jwt.PyJWTError:
+            if company_id and user_id_str:
+                actor = await db.get(User, int(user_id_str))
+                from services.audit_service import record_audit_event
+                await record_audit_event(
+                    db,
+                    company_id=int(company_id),
+                    actor_user=actor,
+                    action="LOGOUT",
+                    category="AUTH_SECURITY",
+                    resource_type="SESSION",
+                    resource_id=token_jti[:24],
+                )
+    except (jwt.PyJWTError, ValueError):
         pass  # Just ignore if token is invalid
 
 async def refresh_access_token(refresh_token: str, db: AsyncSession) -> TokenResponse:
@@ -994,6 +1150,17 @@ async def generate_owner_qr_token(user: User, db: AsyncSession):
         pairing_token=raw_token,
     )
     db.add(token_entry)
+    await db.flush()
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=user.company_id,
+        actor_user=user,
+        action="OWNER_QR_GENERATED",
+        category="AUTH_SECURITY",
+        resource_type="OWNER_QR",
+        resource_id=str(token_entry.id),
+    )
     await db.commit()
     await db.refresh(token_entry)
 
@@ -1050,10 +1217,12 @@ async def verify_owner_qr_token(token: str, db: AsyncSession) -> TokenResponse:
             detail="Account is disabled or deleted."
         )
 
-    _assert_dashboard_access_allowed(user, platform="OWNER_APP")
+    await _assert_dashboard_access_allowed_with_audit(user, db, platform="OWNER_APP")
     user.last_login = _utcnow()
     logger.info(f"[QR Verify] Success for user {user.id} (Company: {user.company_id})")
-    return await create_token_for_user(user, db=db, remember_me=True, platform="OWNER_APP")
+    return await create_token_for_user(
+        user, db=db, remember_me=True, platform="OWNER_APP", login_action="OWNER_QR_LOGIN"
+    )
 async def request_otp(identifier: str, db: AsyncSession):
     from schemas.auth import OTPRequestResponse
     from services.otp_service import otp_provider
@@ -1089,6 +1258,18 @@ async def request_otp(identifier: str, db: AsyncSession):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to send OTP: {result.message}"
         )
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=user.company_id,
+        actor_user=user,
+        action="OTP_REQUESTED",
+        category="AUTH_SECURITY",
+        resource_type="USER_AUTH",
+        resource_id=str(user.id),
+        target_user_id=user.id,
+        source_app="OWNER_APP",
+    )
     return OTPRequestResponse(message=generic_message, req_id=result.provider_reference)
 
 async def resend_otp(req_id: str, channel: str, db: AsyncSession):
@@ -1169,6 +1350,21 @@ async def verify_otp(identifier: str, req_id: Optional[str], code: Optional[str]
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail=f"Failed to verify OTP: {otp_result.message}"
                 )
+            from services.audit_service import record_audit_event
+            await record_audit_event(
+                db,
+                company_id=user.company_id,
+                actor_user=user,
+                action="OTP_VERIFICATION_FAILED",
+                category="AUTH_SECURITY",
+                resource_type="USER_AUTH",
+                resource_id=str(user.id),
+                target_user_id=user.id,
+                source_app="OWNER_APP",
+                result="FAILURE",
+                failure_reason="Invalid or expired OTP code",
+            )
+            await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired OTP.",
@@ -1195,7 +1391,9 @@ async def verify_otp(identifier: str, req_id: Optional[str], code: Optional[str]
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    _assert_dashboard_access_allowed(user)
+    await _assert_dashboard_access_allowed_with_audit(user, db)
     user.last_login = _utcnow()
     logger.info("Successful OTP login: user_id=%d, role=%s", user.id, user.role.value)
-    return await create_token_for_user(user, db=db, remember_me=True, platform="OWNER_APP")
+    return await create_token_for_user(
+        user, db=db, remember_me=True, platform="OWNER_APP", login_action="OTP_VERIFIED"
+    )

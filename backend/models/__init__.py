@@ -20,6 +20,8 @@ from models.iam_domain import (
     UserPermissionOverride,
     UserInvitation,
     IamAuditLog,
+    SecurityAlert,
+    AuditRetentionPolicy,
 )
 from models.auth_session import AuthSession
 from models.password_reset_token import PasswordResetToken
@@ -103,6 +105,9 @@ __all__ = [
     "Company",
     "CompanyIntelligenceConfig",
     "User",
+    "IamAuditLog",
+    "SecurityAlert",
+    "AuditRetentionPolicy",
     "AuthSession",
     "PasswordResetToken",
     "OwnerPairingToken",

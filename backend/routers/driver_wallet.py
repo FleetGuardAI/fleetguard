@@ -172,6 +172,12 @@ async def request_advance(
         )
         db.add(payout_req)
 
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=driver, action="DRIVER_ADVANCE_REQUESTED", category="FINANCIAL",
+        resource_type="DRIVER_ADVANCE", resource_id=str(tx.id),
+        new_value={"amount": float(payload.amount), "reason": payload.reason},
+    )
     await db.commit()
     await db.refresh(tx)
 

@@ -752,6 +752,19 @@ async def verify_otp(
     )
     db.add(session)
 
+    if active_company_id:
+        from services.audit_service import record_driver_audit_event
+        await record_driver_audit_event(
+            db,
+            driver=driver,
+            company_id_override=active_company_id,
+            action="OTP_VERIFIED",
+            category="AUTH_SECURITY",
+            resource_type="USER_AUTH",
+            resource_id=str(driver.id),
+            new_value={"is_new_driver": is_new, "is_fleet_mismatch": is_mismatch},
+        )
+
     token_claims = {
         "sub": str(driver.user_id),
         "company_id": active_company_id,
@@ -940,6 +953,18 @@ async def create_fleet_transfer(
     )
     db.add(notification)
 
+    await db.flush()
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db,
+        driver=driver,
+        company_id_override=payload.target_company_id,
+        action="FLEET_TRANSFER_REQUESTED",
+        category="FLEET_OPERATIONS",
+        resource_type="FLEET_TRANSFER",
+        resource_id=str(transfer.id),
+        new_value={"from_company_id": transfer.from_company_id, "to_company_id": payload.target_company_id},
+    )
     await db.commit()
     await db.refresh(transfer)
 
@@ -1024,6 +1049,16 @@ async def register_driver_profile(
     if driver.verification_status in (None, VerificationStatus.REJECTED):
         driver.verification_status = VerificationStatus.PENDING_DOCUMENTS
 
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db,
+        driver=driver,
+        action="DRIVER_SELF_REGISTERED",
+        category="FLEET_OPERATIONS",
+        resource_type="DRIVER",
+        resource_id=str(driver.id),
+        new_value={"name": driver.name, "verification_status": driver.verification_status.value if driver.verification_status else None},
+    )
     try:
         await db.commit()
     except IntegrityError:
@@ -1367,6 +1402,11 @@ async def start_duty(
 ):
     """Start driver's duty shift."""
     driver.duty_status = DutyStatus.ON_DUTY
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=driver, action="DRIVER_DUTY_CHANGED", category="FLEET_OPERATIONS",
+        resource_type="DRIVER", resource_id=str(driver.id), new_value={"duty_status": "ON_DUTY"},
+    )
     await db.commit()
 
     logger.info(f"Driver {driver.id} started duty")
@@ -1380,6 +1420,11 @@ async def end_duty(
 ):
     """End driver's duty shift."""
     driver.duty_status = DutyStatus.OFF_DUTY
+    from services.audit_service import record_driver_audit_event
+    await record_driver_audit_event(
+        db, driver=driver, action="DRIVER_DUTY_CHANGED", category="FLEET_OPERATIONS",
+        resource_type="DRIVER", resource_id=str(driver.id), new_value={"duty_status": "OFF_DUTY"},
+    )
     await db.commit()
 
     logger.info(f"Driver {driver.id} ended duty")
