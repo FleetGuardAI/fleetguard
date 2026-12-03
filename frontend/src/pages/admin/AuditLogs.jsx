@@ -135,6 +135,65 @@ function formatJsonValue(v) {
   return String(v);
 }
 
+function classifyApiError(e, fallbackMessage) {
+  const status = e?.status ?? (e?.isNetworkError ? 0 : 500);
+  if (status === 404) {
+    return {
+      status: 404,
+      kind: 'NOT_FOUND',
+      title: 'Audit Service Endpoint Unavailable (404)',
+      message: e?.message || 'The requested audit endpoint was not found on the backend.',
+    };
+  }
+  if (status === 401) {
+    return {
+      status: 401,
+      kind: 'UNAUTHORIZED',
+      title: 'Session Expired (401)',
+      message: e?.message || 'Please log in again to inspect company audit logs.',
+    };
+  }
+  if (status === 403) {
+    return {
+      status: 403,
+      kind: 'FORBIDDEN',
+      title: 'Access Restricted (403)',
+      message: e?.message || 'You do not hold audit_logs.view permission for this organization.',
+    };
+  }
+  return {
+    status: status || 0,
+    kind: 'UNAVAILABLE',
+    title: status >= 500 ? `Backend Server Error (${status})` : 'Backend Service Unavailable',
+    message: e?.message || fallbackMessage || 'Unable to connect to the audit backend service.',
+  };
+}
+
+function AuditApiErrorCard({ err, onRetry }) {
+  if (!err) return null;
+  const isAuth = err.kind === 'FORBIDDEN' || err.kind === 'UNAUTHORIZED';
+  return (
+    <div className={cn(
+      'py-12 px-6 text-center rounded-2xl border',
+      isAuth ? 'bg-rose-50/40 border-rose-200' : 'bg-amber-50/40 border-amber-200'
+    )}>
+      {isAuth ? (
+        <ShieldAlert className="w-10 h-10 text-rose-600 mx-auto mb-2" />
+      ) : (
+        <AlertTriangle className="w-10 h-10 text-amber-600 mx-auto mb-2" />
+      )}
+      <p className="text-sm font-bold text-slate-900">{err.title}</p>
+      <p className="text-xs text-slate-600 mt-1 max-w-md mx-auto">{err.message}</p>
+      {onRetry && err.kind !== 'FORBIDDEN' && (
+        <Button variant="outline" size="sm" onClick={onRetry} className="mt-3 gap-1.5">
+          <RefreshCw className="w-3.5 h-3.5" />
+          Retry Request
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export default function AuditLogs() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { can, canAny } = useAuth();
@@ -169,20 +228,30 @@ export default function AuditLogs() {
   const [totalPages, setTotalPages] = useState(1);
 
   const [loadingLogs, setLoadingLogs] = useState(true);
-  const [loadError, setLoadError] = useState(null); // { status, message }
+  const [loadError, setLoadError] = useState(null);
+  const [summaryError, setSummaryError] = useState(null);
   const [exportingFormat, setExportingFormat] = useState(null);
 
   // Live Timeline state
   const [liveStreaming, setLiveStreaming] = useState(true);
   const [timelineEvents, setTimelineEvents] = useState([]);
   const [loadingTimeline, setLoadingTimeline] = useState(false);
+  const [timelineError, setTimelineError] = useState(null);
 
   // Security Alerts state
   const [alerts, setAlerts] = useState([]);
   const [alertFilterStatus, setAlertFilterStatus] = useState('');
   const [alertFilterSeverity, setAlertFilterSeverity] = useState('');
   const [loadingAlerts, setLoadingAlerts] = useState(false);
+  const [alertsError, setAlertsError] = useState(null);
   const [triageTarget, setTriageTarget] = useState(null);
+
+  // In-flight request cancellation refs
+  const summaryAbortRef = useRef(null);
+  const directoryAbortRef = useRef(null);
+  const timelineAbortRef = useRef(null);
+  const alertsAbortRef = useRef(null);
+  const inspectAbortRef = useRef(null);
   const [triageStatus, setTriageStatus] = useState('RESOLVED');
   const [triageNotes, setTriageNotes] = useState('');
   const [savingTriage, setSavingTriage] = useState(false);
@@ -239,68 +308,118 @@ export default function AuditLogs() {
   );
 
   const loadHeaderSummary = useCallback(async () => {
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+    setSummaryError(null);
     try {
       const [kpiRes, facetRes] = await Promise.all([
-        auditApi.getKpis(),
-        auditApi.getFacets(),
+        auditApi.getKpis({ signal: controller.signal }),
+        auditApi.getFacets({ signal: controller.signal }),
       ]);
+      if (controller.signal.aborted) return;
       setKpis(kpiRes);
       if (facetRes) setFacets(facetRes);
-    } catch {
-      // handled in primary directory loader if 403/500
+    } catch (e) {
+      if (e?.name === 'AbortError') return;
+      setSummaryError(classifyApiError(e, 'Failed to load audit statistics and filters.'));
     }
   }, []);
 
   const loadDirectory = useCallback(async () => {
+    directoryAbortRef.current?.abort();
+    const controller = new AbortController();
+    directoryAbortRef.current = controller;
     setLoadingLogs(true);
     setLoadError(null);
     try {
-      const res = await auditApi.listLogs({
-        ...filters,
-        page,
-        page_size: pageSize,
-      });
+      const res = await auditApi.listLogs(
+        {
+          ...filters,
+          page,
+          page_size: pageSize,
+        },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
       setLogs(res?.logs || res?.items || []);
       setTotalLogs(res?.total ?? (res?.logs?.length || 0));
       setTotalPages(res?.total_pages ?? 1);
     } catch (e) {
-      setLoadError({ status: e?.status || 500, message: e?.message || 'Failed to load audit events.' });
+      if (e?.name === 'AbortError') return;
+      setLoadError(classifyApiError(e, 'Failed to load audit events.'));
     } finally {
-      setLoadingLogs(false);
+      if (!controller.signal.aborted) {
+        setLoadingLogs(false);
+      }
     }
   }, [filters, page, pageSize]);
 
   const loadTimeline = useCallback(async () => {
+    timelineAbortRef.current?.abort();
+    const controller = new AbortController();
+    timelineAbortRef.current = controller;
     setLoadingTimeline(true);
+    setTimelineError(null);
     try {
-      const res = await auditApi.getTimeline({
-        category: filters.category,
-        source_app: filters.source_app,
-        result: filters.result,
-        limit: 80,
-      });
+      const res = await auditApi.getTimeline(
+        {
+          category: filters.category,
+          source_app: filters.source_app,
+          result: filters.result,
+          limit: 80,
+        },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
       setTimelineEvents(res?.events || []);
     } catch (e) {
-      toastRef.current.error('Timeline Error', e?.message || 'Could not load activity timeline.');
+      if (e?.name === 'AbortError') return;
+      const errInfo = classifyApiError(e, 'Could not load activity timeline.');
+      setTimelineError(errInfo);
+      toastRef.current.error('Timeline Error', errInfo.message);
     } finally {
-      setLoadingTimeline(false);
+      if (!controller.signal.aborted) {
+        setLoadingTimeline(false);
+      }
     }
   }, [filters.category, filters.source_app, filters.result]);
 
   const loadAlerts = useCallback(async () => {
+    alertsAbortRef.current?.abort();
+    const controller = new AbortController();
+    alertsAbortRef.current = controller;
     setLoadingAlerts(true);
+    setAlertsError(null);
     try {
-      const res = await auditApi.listSecurityAlerts({
-        status: alertFilterStatus,
-        severity: alertFilterSeverity,
-      });
+      const res = await auditApi.listSecurityAlerts(
+        {
+          status: alertFilterStatus,
+          severity: alertFilterSeverity,
+        },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
       setAlerts(res?.alerts || []);
     } catch (e) {
-      toastRef.current.error('Alerts Error', e?.message || 'Could not load security monitoring alerts.');
+      if (e?.name === 'AbortError') return;
+      const errInfo = classifyApiError(e, 'Could not load security monitoring alerts.');
+      setAlertsError(errInfo);
+      toastRef.current.error('Alerts Error', errInfo.message);
     } finally {
-      setLoadingAlerts(false);
+      if (!controller.signal.aborted) {
+        setLoadingAlerts(false);
+      }
     }
   }, [alertFilterStatus, alertFilterSeverity]);
+
+  useEffect(() => () => {
+    summaryAbortRef.current?.abort();
+    directoryAbortRef.current?.abort();
+    timelineAbortRef.current?.abort();
+    alertsAbortRef.current?.abort();
+    inspectAbortRef.current?.abort();
+  }, []);
 
   const loadGovernance = useCallback(async () => {
     try {
@@ -358,20 +477,31 @@ export default function AuditLogs() {
     } : prev);
   }, [liveStreaming, page, hasActiveFilters, pageSize]);
 
-  useOwnerWebSocket(handleWsEvent, liveStreaming);
+  useOwnerWebSocket(
+    handleWsEvent,
+    liveStreaming && loadError?.status !== 401 && loadError?.status !== 403
+  );
 
   const openInspector = async (eventId) => {
+    inspectAbortRef.current?.abort();
+    const controller = new AbortController();
+    inspectAbortRef.current = controller;
     setInspectOpen(true);
     setInspectTab('overview');
     setInspectLoading(true);
     try {
-      const res = await auditApi.getLogDetail(eventId);
-      setInspectData(res);
+      const res = await auditApi.getLogDetail(eventId, { signal: controller.signal });
+      if (!controller.signal.aborted) {
+        setInspectData(res);
+      }
     } catch (e) {
+      if (e?.name === 'AbortError') return;
       error('Inspection Failed', e?.message || 'Unable to load full event details.');
       setInspectOpen(false);
     } finally {
-      setInspectLoading(false);
+      if (!controller.signal.aborted) {
+        setInspectLoading(false);
+      }
     }
   };
 
@@ -657,6 +787,10 @@ export default function AuditLogs() {
         </div>
       </div>
 
+      {summaryError && !loadError && (
+        <AuditApiErrorCard err={summaryError} onRetry={loadHeaderSummary} />
+      )}
+
       {/* 8 Real-Time KPI Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3">
         {kpiCards.map((card) => {
@@ -886,13 +1020,7 @@ export default function AuditLogs() {
           {/* Audit Events Table */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             {loadError ? (
-              <div className="py-12 px-6 text-center">
-                <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto mb-2" />
-                <p className="text-sm font-semibold text-slate-800">{loadError.message}</p>
-                <Button variant="outline" size="sm" onClick={loadDirectory} className="mt-3">
-                  Retry Loading
-                </Button>
-              </div>
+              <AuditApiErrorCard err={loadError} onRetry={loadDirectory} />
             ) : loadingLogs ? (
               <div className="py-16 flex flex-col items-center gap-2">
                 <Loader size="lg" />
@@ -1073,7 +1201,9 @@ export default function AuditLogs() {
             </Button>
           </div>
 
-          {loadingTimeline && timelineEvents.length === 0 ? (
+          {timelineError ? (
+            <AuditApiErrorCard err={timelineError} onRetry={loadTimeline} />
+          ) : loadingTimeline && timelineEvents.length === 0 ? (
             <div className="py-12 flex justify-center"><Loader size="lg" /></div>
           ) : timelineEvents.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">No timeline events recorded yet.</div>
@@ -1158,7 +1288,9 @@ export default function AuditLogs() {
           </div>
 
           <div className="space-y-3">
-            {loadingAlerts ? (
+            {alertsError ? (
+              <AuditApiErrorCard err={alertsError} onRetry={loadAlerts} />
+            ) : loadingAlerts ? (
               <div className="py-12 flex justify-center bg-white rounded-2xl border border-slate-200"><Loader size="lg" /></div>
             ) : alerts.length === 0 ? (
               <div className="py-12 text-center bg-white rounded-2xl border border-slate-200">

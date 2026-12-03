@@ -12,46 +12,50 @@ function cleanParams(params = {}) {
   );
 }
 
-function getAuthToken() {
+function getAuthHeader() {
   try {
-    return (
-      localStorage.getItem('fleetguard_token') ||
-      sessionStorage.getItem('fleetguard_token') ||
-      ''
-    );
+    const localToken = localStorage.getItem('fleetguard_token');
+    const sessionToken = sessionStorage.getItem('fleetguard_token');
+    const token = localToken || sessionToken;
+    if (!token) return {};
+    const tokenType = localToken
+      ? localStorage.getItem('fleetguard_token_type') || 'Bearer'
+      : sessionStorage.getItem('fleetguard_token_type') || 'Bearer';
+    return { Authorization: `${tokenType} ${token}` };
   } catch {
-    return '';
+    return {};
   }
 }
 
 export const auditApi = {
-  listLogs: (params = {}) => {
+  listLogs: (params = {}, options = {}) => {
     const qs = new URLSearchParams(cleanParams(params)).toString();
-    return api.get(`/v1/audit/logs${qs ? `?${qs}` : ''}`);
+    return api.get(`/v1/audit/logs${qs ? `?${qs}` : ''}`, options);
   },
 
-  getKpis: () => api.get('/v1/audit/kpis'),
+  getKpis: (options = {}) => api.get('/v1/audit/kpis', options),
 
-  getFacets: () => api.get('/v1/audit/facets'),
+  getFacets: (options = {}) => api.get('/v1/audit/facets', options),
 
-  getTimeline: (params = {}) => {
+  getTimeline: (params = {}, options = {}) => {
     const qs = new URLSearchParams(cleanParams(params)).toString();
-    return api.get(`/v1/audit/timeline${qs ? `?${qs}` : ''}`);
+    return api.get(`/v1/audit/timeline${qs ? `?${qs}` : ''}`, options);
   },
 
-  getLogDetail: (eventId) => api.get(`/v1/audit/logs/${eventId}`),
+  getLogDetail: (eventId, options = {}) => api.get(`/v1/audit/logs/${eventId}`, options),
 
-  listSecurityAlerts: (params = {}) => {
+  listSecurityAlerts: (params = {}, options = {}) => {
     const qs = new URLSearchParams(cleanParams(params)).toString();
-    return api.get(`/v1/audit/security/alerts${qs ? `?${qs}` : ''}`);
+    return api.get(`/v1/audit/security/alerts${qs ? `?${qs}` : ''}`, options);
   },
 
   updateSecurityAlertStatus: (alertId, payload) =>
     api.patch(`/v1/audit/security/alerts/${alertId}`, payload),
 
-  verifyIntegrity: (limit = 1000) => api.get(`/v1/audit/integrity?limit=${limit}`),
+  verifyIntegrity: (limit = 1000, options = {}) =>
+    api.get(`/v1/audit/integrity?limit=${limit}`, options),
 
-  getPolicy: () => api.get('/v1/audit/policy'),
+  getPolicy: (options = {}) => api.get('/v1/audit/policy', options),
 
   updatePolicy: (payload) => api.put('/v1/audit/policy', payload),
 
@@ -60,10 +64,9 @@ export const auditApi = {
     const qs = new URLSearchParams(
       cleanParams({ ...params, tz_offset_minutes: tzOffsetMinutes })
     ).toString();
-    const token = getAuthToken();
     const res = await fetch(`${API_BASE}/v1/audit/export/${format}${qs ? `?${qs}` : ''}`, {
       method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: getAuthHeader(),
     });
     if (!res.ok) {
       let msg = `Export failed (${res.status})`;

@@ -193,7 +193,10 @@ describe('Enterprise Audit Logs & Security Center UI', () => {
     // Open inspector modal on row click
     fireEvent.click(screen.getByText('Approved expense claim'));
     await waitFor(() => {
-      expect(auditApi.getLogDetail).toHaveBeenCalledWith(101);
+      expect(auditApi.getLogDetail).toHaveBeenCalledWith(
+        101,
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
       expect(screen.getByText('Change History (Before / After Diff)')).toBeInTheDocument();
       expect(screen.getByText('4200')).toBeInTheDocument();
     });
@@ -263,6 +266,33 @@ describe('Enterprise Audit Logs & Security Center UI', () => {
     await waitFor(() => {
       expect(auditApi.verifyIntegrity).toHaveBeenCalled();
       expect(screen.getByText('VERIFIED')).toBeInTheDocument();
+    });
+  });
+
+  it('distinguishes HTTP 404 backend failure from an empty audit history and retries cleanly', async () => {
+    setupDefaultMocks();
+    const err404 = Object.assign(new Error('Not Found'), { status: 404 });
+    auditApi.listLogs.mockRejectedValueOnce(err404);
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <AuditLogs />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Audit Service Endpoint Unavailable (404)')).toBeInTheDocument();
+    });
+    // Must NEVER misrepresent a 404 error as an empty audit history
+    expect(screen.queryByText('No audit events recorded yet.')).not.toBeInTheDocument();
+
+    // Retry recovers when backend responds 200
+    auditApi.listLogs.mockResolvedValueOnce({ logs: [SAMPLE_LOG], items: [SAMPLE_LOG], total: 1, page: 1, page_size: 25, total_pages: 1 });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry Request' }));
+    await waitFor(() => {
+      expect(screen.getByText('Approved expense claim')).toBeInTheDocument();
     });
   });
 });
