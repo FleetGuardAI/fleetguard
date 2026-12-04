@@ -96,6 +96,12 @@ from models.admin_domain import AdminRole, Permission, AdminRolePermission, Admi
 from models.support_domain import SupportTicket, SupportTicketMessage, SupportTicketAttachment, PasswordResetRequestAdmin
 # --- Copilot History & Memory ---
 from models.conversation import Conversation, ConversationMessage
+from models.analytics_reports import (
+    SavedReportConfig,
+    ScheduledReport,
+    GeneratedReport,
+    ReportDeliveryLog,
+)
 
 __all__ = [
     # Copilot
@@ -189,4 +195,9 @@ __all__ = [
     "SupportTicketMessage",
     "SupportTicketAttachment",
     "PasswordResetRequestAdmin",
+    # Reports & Analytics
+    "SavedReportConfig",
+    "ScheduledReport",
+    "GeneratedReport",
+    "ReportDeliveryLog",
 ]

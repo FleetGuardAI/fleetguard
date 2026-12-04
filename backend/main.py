@@ -276,6 +276,7 @@ from routers.route_intelligence import router as route_intelligence_router
 from routers.telematics import router as telematics_router
 from routers.iam_domain import router as iam_domain_router
 from routers.audit_center import router as audit_center_router
+from routers.analytics import router as analytics_router
 from services.audit_context import audit_req_ctx, build_request_audit_context
 
 # Import Driver Mobile App routers
@@ -379,9 +380,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 try:
                     from services.document_expiry_service import DocumentExpiryService
                     from services.maintenance_due_service import MaintenanceDueService
+                    from services.report_generation_service import process_due_scheduled_reports
                     async with async_session_factory() as s_db:
                         await DocumentExpiryService(s_db).sweep_expiry_alerts()
                         await MaintenanceDueService(s_db).sweep_maintenance_status()
+                        await process_due_scheduled_reports(s_db)
                 except asyncio.CancelledError:
                     break
                 except Exception as sweep_err:
@@ -567,6 +570,7 @@ app.include_router(fuel_domain_ops_router, prefix=API_PREFIX)
 app.include_router(auth_router)                   # carries its own /api/v1/auth prefix
 app.include_router(iam_domain_router)             # carries its own /api/v1/iam prefix
 app.include_router(audit_center_router)           # carries its own /api/v1/audit prefix
+app.include_router(analytics_router)              # carries its own /api/v1/analytics prefix
 app.include_router(operational_events_router)     # carries its own /api/v1/events prefix
 app.include_router(documents_router)              # carries its own /api/v1/documents prefix
 app.include_router(evidence_router)               # carries its own /api/v1/events/{event_id}/evidence prefix

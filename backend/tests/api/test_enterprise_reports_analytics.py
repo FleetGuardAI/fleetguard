@@ -1,0 +1,390 @@
+"""
+Enterprise Reports & Fleet Intelligence Analytics — Comprehensive E2E & Reconciliation Suite
+"""
+
+import io
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from openpyxl import load_workbook
+
+from models.auth_session import AuthSession
+from models.document import Document, DocumentStorageStatus, DocumentVerificationStatus
+from models.driver_domain import Driver, DriverStatus, VerificationStatus
+from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus, PaymentStatus
+from models.fuel_domain import FuelTransaction, FuelTransactionType
+from models.maintenance_domain import MaintenanceCategory, MaintenanceRecord, MaintenanceStatus
+from models.payment_domain import (
+    PaymentLifecycleStatus,
+    PaymentMethod,
+    PaymentTransaction,
+    PaymentTransactionType,
+    RecipientType,
+    ReconciliationStatus,
+)
+from models.trip_domain import Trip, TripStatus
+from models.user import User, UserRole
+from models.vehicle_domain import Vehicle, VehicleStatus
+from services.auth_service import create_access_token, hash_password
+from services.report_generation_service import process_due_scheduled_reports
+
+
+def _register_company(client, suffix: str):
+    res = client.post(
+        "/api/v1/auth/register",
+        json={
+            "company_name": f"Analytics Fleet {suffix}",
+            "owner_name": f"Owner {suffix}",
+            "mobile_number": f"+9196{abs(hash(suffix)) % 100000000:08d}",
+            "email": f"analytics_owner_{suffix}@vahanfleet.test",
+            "password": "OwnerPassword!123",
+            "confirm_password": "OwnerPassword!123",
+        },
+    )
+    assert res.status_code == 201, res.text
+    d = res.json()
+    return {
+        "company": d["company"],
+        "user": d["user"],
+        "token": d["token"]["access_token"],
+        "headers": {"Authorization": f"Bearer {d['token']['access_token']}"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_executive_kpis_financial_reconciliation_dedup_and_cross_module_sync(client, db_session):
+    suf = uuid.uuid4().hex[:6]
+    owner = _register_company(client, suf)
+    headers = owner["headers"]
+    cid = owner["company"]["id"]
+    now = datetime.now(timezone.utc)
+
+    # Seed real vehicles, driver, trips, expenses, fuel, maintenance, payments, documents
+    v1 = Vehicle(
+        company_id=cid, registration_number=f"MH12RP{abs(hash(suf)) % 9000 + 1000}",
+        make="Tata", model="Prima", year=2024, status=VehicleStatus.ACTIVE,
+        insurance_expiry=(now + timedelta(days=20)).date(),
+        puc_expiry=(now - timedelta(days=5)).date(),  # expired!
+    )
+    v2 = Vehicle(
+        company_id=cid, registration_number=f"MH14RP{abs(hash(suf + '2')) % 9000 + 1000}",
+        make="Ashok", model="4825", year=2023, status=VehicleStatus.MAINTENANCE,
+    )
+    db_session.add_all([v1, v2])
+    await db_session.flush()
+
+    drv = Driver(
+        company_id=cid, name="RajuPilot", phone_number=f"+9191{abs(hash(suf + 'd')) % 100000000:08d}",
+        status=DriverStatus.ACTIVE, verification_status=VerificationStatus.APPROVED,
+        license_valid_until=(now + timedelta(days=100)).date(),
+    )
+    db_session.add(drv)
+    await db_session.flush()
+
+    # Completed trip (revenue=50,000, distance=500km, on-time)
+    t1 = Trip(
+        trip_id=f"TRP-{suf}-1", company_id=cid, vehicle_id=v1.id, driver_id=drv.id,
+        origin_location="Pune", destination_location="Mumbai", customer_name="Reliance Retail",
+        status=TripStatus.COMPLETED, revenue=50000.0, actual_distance=500.0,
+        planned_start_time=now - timedelta(hours=12), actual_start_time=now - timedelta(hours=12),
+        planned_end_time=now - timedelta(hours=1), actual_end_time=now - timedelta(hours=2),
+    )
+    # Cancelled trip (must NOT contribute to revenue or distance!)
+    t2 = Trip(
+        trip_id=f"TRP-{suf}-2", company_id=cid, vehicle_id=v1.id, driver_id=drv.id,
+        origin_location="Pune", destination_location="Nashik",
+        status=TripStatus.CANCELLED, revenue=25000.0, planned_distance=200.0,
+        planned_start_time=now - timedelta(hours=10),
+    )
+    db_session.add_all([t1, t2])
+    await db_session.flush()
+
+    # Approved Expense (₹8,000) + Pending Expense (₹3,000 -> MUST NOT count yet!) + Rejected Expense (₹2,000 -> MUST NOT count)
+    exp_app = Expense(
+        business_id=f"EXP-{suf}-1", company_id=cid, vehicle_id=v1.id, driver_id=drv.id, trip_id=t1.id,
+        category=ExpenseCategory.FUEL, amount=8500.0, approved_amount=8000.0,
+        fuel_liters=100.0, title="Highway Diesel", status=ExpenseStatus.APPROVED, payment_status=PaymentStatus.PAID,
+        expense_date=now - timedelta(hours=5), origin_id=f"drv_{drv.id}",
+    )
+    exp_pend = Expense(
+        business_id=f"EXP-{suf}-2", company_id=cid, vehicle_id=v1.id, driver_id=drv.id, trip_id=t1.id,
+        category=ExpenseCategory.TOLL, amount=3000.0, title="Toll Waiting Review",
+        status=ExpenseStatus.PENDING, payment_status=PaymentStatus.UNPAID,
+        expense_date=now - timedelta(hours=4), origin_id=f"drv_{drv.id}",
+    )
+    exp_rej = Expense(
+        business_id=f"EXP-{suf}-3", company_id=cid, vehicle_id=v1.id, driver_id=drv.id, trip_id=t1.id,
+        category=ExpenseCategory.MISCELLANEOUS, amount=2000.0, title="Rejected Claim",
+        status=ExpenseStatus.REJECTED, payment_status=PaymentStatus.UNPAID,
+        expense_date=now - timedelta(hours=4), origin_id=f"drv_{drv.id}",
+    )
+    db_session.add_all([exp_app, exp_pend, exp_rej])
+    await db_session.flush()
+
+    # Linked FuelTransaction (linked to exp_app -> must NOT double-count cost or liters!)
+    ft_linked = FuelTransaction(
+        company_id=cid, vehicle_id=v1.id, driver_id=drv.id, trip_id=t1.id, expense_id=exp_app.id,
+        transaction_type=FuelTransactionType.FILL, amount_liters=100.0, price_per_liter=80.0, total_cost=8000.0,
+        timestamp=now - timedelta(hours=5),
+    )
+    # Linked MaintenanceRecord (linked to exp_app -> must NOT double-count) + Unlinked MaintenanceRecord (₹4,000 -> MUST count!)
+    m_linked = MaintenanceRecord(
+        business_id=f"MNT-{suf}-1", company_id=cid, vehicle_id=v2.id, expense_id=exp_app.id,
+        status=MaintenanceStatus.COMPLETED, category=MaintenanceCategory.PREVENTIVE,
+        cost=8000.0, completed_date=now - timedelta(hours=3),
+    )
+    m_unlinked = MaintenanceRecord(
+        business_id=f"MNT-{suf}-2", company_id=cid, vehicle_id=v2.id, expense_id=None,
+        status=MaintenanceStatus.COMPLETED, category=MaintenanceCategory.BREAKDOWN,
+        cost=4000.0, parts_cost=2500.0, labour_cost=1500.0, downtime_hours=6.0,
+        completed_date=now - timedelta(hours=2),
+    )
+    db_session.add_all([ft_linked, m_linked, m_unlinked])
+
+    # Payments: 1 completed customer receipt (₹30,000) + 1 completed vendor payout (₹8,000) + 1 pending payout (₹5,000)
+    db_session.add_all([
+        PaymentTransaction(
+            business_id=f"PAY-{suf}-1", company_id=cid, transaction_type=PaymentTransactionType.CUSTOMER_RECEIPT,
+            recipient_type=RecipientType.OTHER, recipient_name="Reliance Retail",
+            gross_amount=30000.0, net_amount=30000.0, payment_method=PaymentMethod.NEFT,
+            status=PaymentLifecycleStatus.COMPLETED, reconciliation_status=ReconciliationStatus.MATCHED,
+            transaction_date=now - timedelta(hours=1), initiated_by=f"user_{owner['user']['id']}",
+        ),
+        PaymentTransaction(
+            business_id=f"PAY-{suf}-2", company_id=cid, transaction_type=PaymentTransactionType.VENDOR_SETTLEMENT,
+            recipient_type=RecipientType.VENDOR, recipient_name="Fuel Pump",
+            gross_amount=8000.0, net_amount=8000.0, payment_method=PaymentMethod.UPI,
+            status=PaymentLifecycleStatus.COMPLETED, reconciliation_status=ReconciliationStatus.UNRECONCILED,
+            transaction_date=now - timedelta(hours=1), initiated_by=f"user_{owner['user']['id']}",
+        ),
+        PaymentTransaction(
+            business_id=f"PAY-{suf}-3", company_id=cid, transaction_type=PaymentTransactionType.VENDOR_SETTLEMENT,
+            recipient_type=RecipientType.VENDOR, recipient_name="Workshop Pending",
+            gross_amount=5000.0, net_amount=5000.0, payment_method=PaymentMethod.BANK_TRANSFER,
+            status=PaymentLifecycleStatus.PENDING_APPROVAL, reconciliation_status=ReconciliationStatus.UNRECONCILED,
+            transaction_date=now - timedelta(hours=1), initiated_by=f"user_{owner['user']['id']}",
+        ),
+    ])
+
+    # Documents: 1 expired, 1 expiring in 5 days
+    db_session.add_all([
+        Document(
+            company_id=cid, name="PUC Expired", original_filename="puc.pdf", mime_type="application/pdf",
+            storage_path="s3/puc.pdf", status=DocumentStorageStatus.AVAILABLE, category="PUC",
+            target_type="VEHICLE", target_id=str(v1.id),
+            expiry_date=(now - timedelta(days=5)).strftime("%Y-%m-%d"),
+            verification_status=DocumentVerificationStatus.APPROVED,
+        ),
+        Document(
+            company_id=cid, name="Permit Expiring Soon", original_filename="perm.pdf", mime_type="application/pdf",
+            storage_path="s3/perm.pdf", status=DocumentStorageStatus.AVAILABLE, category="PERMIT",
+            target_type="VEHICLE", target_id=str(v1.id),
+            expiry_date=(now + timedelta(days=5)).strftime("%Y-%m-%d"),
+            verification_status=DocumentVerificationStatus.PENDING,
+        ),
+    ])
+    await db_session.commit()
+
+    # 1. Verify Executive Overview KPIs (all 18 KPIs + accurate math)
+    ov_res = client.get("/api/v1/analytics/overview", headers=headers, params={"period": "30d"})
+    assert ov_res.status_code == 200, ov_res.text
+    kpis = {k["code"]: k for k in ov_res.json()["kpis"]}
+    assert len(kpis) == 18
+
+    assert kpis["total_fleet_size"]["value"] == 2
+    assert kpis["active_vehicles"]["value"] == 1
+    assert kpis["vehicles_under_maintenance"]["value"] == 1
+    assert kpis["total_trips"]["value"] == 2
+    assert kpis["completed_trips"]["value"] == 1
+    assert kpis["cancelled_trips"]["value"] == 1
+    # Revenue = 50,000 (cancelled t2 excluded!)
+    assert kpis["total_revenue"]["value"] == 50000.0
+    # Expenditure = 8,000 (exp_app approved_amount) + 4,000 (m_unlinked) = 12,000 (no double-count, no pending/rejected!)
+    assert kpis["total_expenditure"]["value"] == 12000.0
+    assert kpis["net_operating_profit"]["value"] == 38000.0
+    assert kpis["profit_margin"]["value"] == 76.0
+    assert kpis["avg_cost_per_km"]["value"] == 24.0  # 12000 / 500
+    assert kpis["avg_revenue_per_km"]["value"] == 100.0  # 50000 / 500
+    assert kpis["fuel_efficiency"]["value"] == 5.0  # 500km / 100L (no double-count!)
+    assert kpis["on_time_delivery_rate"]["value"] == 100.0
+    assert kpis["outstanding_payments"]["value"] == 5000.0
+    assert kpis["pending_expense_approvals"]["value"] == 1
+
+    # 2. Verify Financial, Cashflow, Fleet, Driver (unavailable telemetry!), Maintenance, Compliance
+    fin = client.get("/api/v1/analytics/financial", headers=headers).json()
+    assert fin["cashflow_analytics"]["money_received"] == 30000.0
+    assert fin["cashflow_analytics"]["payments_made"] == 8000.0
+
+    drv_analytics = client.get("/api/v1/analytics/drivers", headers=headers).json()
+    assert drv_analytics["telemetry_available"] is False
+    assert drv_analytics["drivers"][0]["overspeeding_events"] is None
+    assert drv_analytics["drivers"][0]["safety_incidents"] is None
+
+    comp_analytics = client.get("/api/v1/analytics/compliance", headers=headers).json()
+    assert comp_analytics["summary"]["expired_documents"] == 1
+    assert comp_analytics["summary"]["expiring_in_7_days"] == 1
+
+    # 3. Cross-module sync: approving exp_pend (₹3,000) immediately increases total_expenditure to ₹15,000!
+    app_res = client.post(
+        f"/api/v1/expenses/{exp_pend.id}/approve",
+        headers=headers,
+        json={"approved_amount": 3000.0},
+    )
+    assert app_res.status_code == 200, app_res.text
+    ov_after = client.get("/api/v1/analytics/overview", headers=headers, params={"period": "30d"}).json()
+    kpis_after = {k["code"]: k for k in ov_after["kpis"]}
+    assert kpis_after["total_expenditure"]["value"] == 15000.0
+    assert kpis_after["net_operating_profit"]["value"] == 35000.0
+    assert kpis_after["pending_expense_approvals"]["value"] == 0
+
+    # 4. Date filter exclusion: historical date window before trips returns 0 trips & revenue
+    old_res = client.get(
+        "/api/v1/analytics/overview",
+        headers=headers,
+        params={"start_date": "2020-01-01", "end_date": "2020-01-31"},
+    ).json()
+    old_kpis = {k["code"]: k for k in old_res["kpis"]}
+    assert old_kpis["total_trips"]["value"] == 0
+    assert old_kpis["total_revenue"]["value"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_reports_builder_archive_exports_schedules_rbac_and_isolation(client, db_session):
+    suf_a = uuid.uuid4().hex[:6]
+    suf_b = uuid.uuid4().hex[:6]
+    comp_a = _register_company(client, suf_a)
+    comp_b = _register_company(client, suf_b)
+    hdr_a = comp_a["headers"]
+    hdr_b = comp_b["headers"]
+    cid_a = comp_a["company"]["id"]
+
+    # Create a vehicle + malicious formula name to verify CSV/XLSX formula protection
+    veh = Vehicle(
+        company_id=cid_a,
+        registration_number=f"=CMD|{suf_a}",
+        make="Volvo",
+        model="FH",
+        year=2024,
+        status=VehicleStatus.ACTIVE,
+    )
+    db_session.add(veh)
+    await db_session.commit()
+
+    # 1. Templates catalog (12 templates) + Builder preview + Saved config CRUD
+    tpls = client.get("/api/v1/analytics/reports/templates", headers=hdr_a).json()["templates"]
+    assert len(tpls) == 12
+
+    prev = client.post(
+        "/api/v1/analytics/reports/preview",
+        headers=hdr_a,
+        json={"template_code": "MONTHLY_FLEET_PERFORMANCE", "filters": {"period": "30d"}},
+    )
+    assert prev.status_code == 200
+    assert prev.json()["row_count"] >= 1
+
+    cfg_res = client.post(
+        "/api/v1/analytics/reports/configs",
+        headers=hdr_a,
+        json={"name": "Monthly Profit View", "template_code": "VEHICLE_PROFITABILITY", "filters": {"period": "30d"}},
+    )
+    assert cfg_res.status_code == 201
+    cfg_id = cfg_res.json()["config"]["id"]
+    assert len(client.get("/api/v1/analytics/reports/configs", headers=hdr_a).json()["configs"]) == 1
+
+    # 2. Generate & Archive PDF, XLSX, CSV
+    gen_pdf = client.post(
+        "/api/v1/analytics/reports/generate",
+        headers=hdr_a,
+        json={"template_code": "MONTHLY_FLEET_PERFORMANCE", "file_format": "PDF", "report_name": "Fleet Q4 PDF"},
+    )
+    assert gen_pdf.status_code == 201, gen_pdf.text
+    pdf_id = gen_pdf.json()["report"]["id"]
+    dl_pdf = client.get(f"/api/v1/analytics/reports/{pdf_id}/download", headers=hdr_a)
+    assert dl_pdf.status_code == 200
+    assert dl_pdf.content[:4] == b"%PDF"
+
+    gen_xlsx = client.post(
+        "/api/v1/analytics/reports/generate",
+        headers=hdr_a,
+        json={"template_code": "MONTHLY_FLEET_PERFORMANCE", "file_format": "XLSX", "report_name": "Fleet Q4 Excel"},
+    )
+    assert gen_xlsx.status_code == 201
+    xlsx_id = gen_xlsx.json()["report"]["id"]
+    dl_xlsx = client.get(f"/api/v1/analytics/reports/{xlsx_id}/download", headers=hdr_a)
+    assert dl_xlsx.status_code == 200
+    wb = load_workbook(io.BytesIO(dl_xlsx.content))
+    assert "Executive Summary" in wb.sheetnames and "Report Data" in wb.sheetnames
+
+    dl_csv = client.get(
+        "/api/v1/analytics/export",
+        headers=hdr_a,
+        params={"template_code": "MONTHLY_FLEET_PERFORMANCE", "file_format": "CSV"},
+    )
+    assert dl_csv.status_code == 200
+    csv_txt = dl_csv.content.decode("utf-8-sig")
+    assert f"'=CMD|{suf_a}" in csv_txt  # formula neutralized!
+
+    # 3. Tenant Isolation: Company B cannot list, inspect, download, or delete Company A's reports or configs
+    assert client.get(f"/api/v1/analytics/reports/{pdf_id}", headers=hdr_b).status_code == 404
+    assert client.get(f"/api/v1/analytics/reports/{pdf_id}/download", headers=hdr_b).status_code == 404
+    assert client.delete(f"/api/v1/analytics/reports/configs/{cfg_id}", headers=hdr_b).status_code == 404
+
+    # 4. Scheduled Reports + manual run + duplicate window idempotency
+    sch_res = client.post(
+        "/api/v1/analytics/schedules",
+        headers=hdr_a,
+        json={
+            "name": "Weekly Exec Report",
+            "template_code": "EXECUTIVE_BUSINESS",
+            "frequency": "WEEKLY",
+            "day_of_week": 0,
+            "run_hour": 8,
+            "file_format": "PDF",
+            "recipients": ["cfo@vahanfleet.test"],
+        },
+    )
+    assert sch_res.status_code == 201, sch_res.text
+    sch_id = sch_res.json()["schedule"]["id"]
+    run_res = client.post(f"/api/v1/analytics/schedules/{sch_id}/run-now", headers=hdr_a)
+    assert run_res.status_code == 200
+    assert run_res.json()["delivery_status"] == "SUCCESS"
+
+    # Simulate due schedule twice -> second run within same window is skipped without duplicate report!
+    from models.analytics_reports import ScheduledReport
+    sch_db = await db_session.get(ScheduledReport, sch_id)
+    fixed_due = datetime.now(timezone.utc) - timedelta(minutes=5)
+    sch_db.next_run_at = fixed_due
+    await db_session.commit()
+    exec1 = await process_due_scheduled_reports(db_session)
+    assert exec1 == 1
+    exec2 = await process_due_scheduled_reports(db_session)
+    assert exec2 == 0
+
+    # 5. Server-side RBAC: Driver denied (403) & Read-Only Safety Manager denied financial/export/schedule (403)
+    drv_user = User(
+        company_id=cid_a, full_name="Blocked Driver", mobile_number=f"+9190{abs(hash(suf_a + 'drv')) % 100000000:08d}",
+        role=UserRole.DRIVER, user_type="DRIVER", password_hash=hash_password("Pass!123"),
+        is_active=True, account_status="ACTIVE", allowed_platforms=["DRIVER_APP"],
+    )
+    db_session.add(drv_user)
+    await db_session.flush()
+    jti = uuid.uuid4().hex
+    db_session.add(AuthSession(user_id=drv_user.id, company_id=cid_a, session_jti=jti, platform="DRIVER_APP", expires_at=datetime.now(timezone.utc) + timedelta(days=1)))
+    await db_session.commit()
+    drv_hdr = {"Authorization": f"Bearer {create_access_token(data={'sub': str(drv_user.id), 'company_id': cid_a, 'role': 'DRIVER', 'jti': jti})}"}
+    assert client.get("/api/v1/analytics/overview", headers=drv_hdr).status_code == 403
+
+    # Safety Manager has reports.view ONLY (no payments.view, reports.generate, reports.export, reports.schedule)
+    roles = {r["code"]: r for r in client.get("/api/v1/iam/roles", headers=hdr_a).json()["roles"]}
+    inv_saf = client.post(
+        "/api/v1/iam/invitations", headers=hdr_a,
+        json={"full_name": "Safety Auditor", "email": f"saf_{suf_a}@vahanfleet.test", "phone_number": f"+9189{abs(hash(suf_a)) % 100000000:08d}", "role_id": roles["SAFETY_COMPLIANCE_MANAGER"]["id"], "allowed_platforms": ["OWNER_WEB"]},
+    )
+    saf_acc = client.post("/api/v1/iam/invitations/accept", json={"token": inv_saf.json()["invite_token"], "password": "SafePassword!123"})
+    saf_hdr = {"Authorization": f"Bearer {saf_acc.json()['access_token']}"}
+    assert client.get("/api/v1/analytics/overview", headers=saf_hdr).status_code == 200
+    assert client.get("/api/v1/analytics/financial", headers=saf_hdr).status_code == 403
+    assert client.get("/api/v1/analytics/export", headers=saf_hdr).status_code == 403
+    assert client.post("/api/v1/analytics/reports/generate", headers=saf_hdr, json={"template_code": "EXECUTIVE_BUSINESS"}).status_code == 403
+    assert client.post("/api/v1/analytics/schedules", headers=saf_hdr, json={"name": "Blocked", "template_code": "EXECUTIVE_BUSINESS"}).status_code == 403

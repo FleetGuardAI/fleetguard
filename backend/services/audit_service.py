@@ -977,6 +977,19 @@ async def record_audit_event(
     except Exception as anomaly_err:
         logger.debug("Security anomaly evaluation skipped: %s", anomaly_err)
 
+    if cat_final in (
+        "FINANCIAL",
+        "TRIP_MANAGEMENT",
+        "FLEET_OPERATIONS",
+        "DOCUMENTS_COMPLIANCE",
+        "MAINTENANCE_HARDWARE",
+    ):
+        try:
+            from services.analytics_cache import invalidate_company_analytics
+            await invalidate_company_analytics(company_id)
+        except Exception:
+            pass
+
     if emit_ws:
         await _broadcast_audit_ws(company_id, serialize_audit_log(log))
 

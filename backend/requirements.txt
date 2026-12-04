@@ -25,6 +25,7 @@ orjson==3.10.13
 pypdf>=5.0.0
 Pillow>=10.4.0
 reportlab>=4.0.0
+openpyxl>=3.1.0
 # --- Authentication ---
 passlib[bcrypt]==1.7.4
 PyJWT[crypto]==2.15.1
