@@ -882,7 +882,7 @@ async def apply_schema_patches(session: AsyncSession):
             "CREATE INDEX IF NOT EXISTS ix_audit_security_alerts_company_status ON audit_security_alerts(company_id, status, last_seen_at)",
             "CREATE INDEX IF NOT EXISTS ix_generated_reports_company_created ON generated_reports(company_id, created_at)",
             "CREATE INDEX IF NOT EXISTS ix_scheduled_reports_company_active ON scheduled_reports(company_id, is_active, next_run_at)",
-            "CREATE INDEX IF NOT EXISTS ix_trips_company_status_created ON trips(company_id, status, created_at)",
+            "CREATE INDEX IF NOT EXISTS ix_trips_company_status_end ON trips(company_id, status, actual_end_time)",
             "CREATE INDEX IF NOT EXISTS ix_expenses_company_status_date ON expenses(company_id, status, expense_date)",
             "CREATE INDEX IF NOT EXISTS ix_payment_tx_company_status_date ON payment_transactions(company_id, status, transaction_date)",
             "CREATE INDEX IF NOT EXISTS ix_fuel_tx_company_ts ON fuel_transactions(company_id, timestamp)",

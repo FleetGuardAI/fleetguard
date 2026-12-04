@@ -126,7 +126,7 @@ def upgrade() -> None:
 
     # Performance composite indexes for analytics aggregation queries
     perf_indexes = [
-        ("trips", "ix_trips_company_status_created", ["company_id", "status", "created_at"]),
+        ("trips", "ix_trips_company_status_end", ["company_id", "status", "actual_end_time"]),
         ("expenses", "ix_expenses_company_status_date", ["company_id", "status", "expense_date"]),
         ("payment_transactions", "ix_payment_tx_company_status_date", ["company_id", "status", "transaction_date"]),
         ("fuel_transactions", "ix_fuel_tx_company_ts", ["company_id", "timestamp"]),
@@ -136,7 +136,8 @@ def upgrade() -> None:
     for tbl, idx_name, cols in perf_indexes:
         if tbl in existing_tables:
             existing_idxs = {idx["name"] for idx in inspector.get_indexes(tbl)}
-            if idx_name not in existing_idxs:
+            tbl_cols = {c["name"] for c in inspector.get_columns(tbl)}
+            if idx_name not in existing_idxs and all(col in tbl_cols for col in cols):
                 op.create_index(idx_name, tbl, cols)
 
 
