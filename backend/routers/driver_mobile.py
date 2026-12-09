@@ -498,6 +498,11 @@ async def verify_otp(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=result.message or "Invalid or expired OTP access token."
             )
+        if result.verified_identifier and _canonical_phone(result.verified_identifier) != canonical_phone:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="OTP access token identity mismatch."
+            )
     else:
         if not payload.req_id or not payload.otp_code:
             raise HTTPException(

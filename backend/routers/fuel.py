@@ -26,7 +26,14 @@ from models.fuel_log import FuelLog
 from models.vehicle_domain import Vehicle
 from models.fuel_domain import FuelTransaction, FuelTransactionType, FuelState, FuelSource, FuelStateReliability
 from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
+from models.operational_event import (
+    CaptureMethod,
+    EntityType,
+    EventType,
+    VerificationStatus as OESVerificationStatus,
+)
 from models.trip_domain import Trip
+from repositories.operational_event_repository import OperationalEventRepository
 from models.driver_domain import Driver
 from models.asset_domain import (
     Asset, AssetType, AssetInstallationStatus,
@@ -325,9 +332,34 @@ async def create_fuel_transaction(
 
     total_cost = round(payload.quantity_liters * payload.price_per_liter, 2)
     occurred_at = payload.occurred_at or datetime.now(timezone.utc)
+    business_id = f"EXP-{str(uuid.uuid4())[:8].upper()}"
+
+    # 0. Emit immutable OperationalEvent inside the same transaction
+    op_event = await OperationalEventRepository(db).record_in_transaction(
+        company_id=current_user.company_id,
+        event_type=EventType.FUEL_FILLED,
+        entity_type=EntityType.VEHICLE,
+        entity_id=str(vehicle.id),
+        occurred_at=occurred_at,
+        capture_method=CaptureMethod.MANUAL_ENTRY,
+        verification_status=OESVerificationStatus.VERIFIED,
+        created_by=f"user_{current_user.id}",
+        payload={
+            "vehicle_id": vehicle.id,
+            "driver_id": driver_id,
+            "trip_id": payload.trip_id,
+            "liters": payload.quantity_liters,
+            "price_per_liter": payload.price_per_liter,
+            "total_cost": total_cost,
+            "fuel_type": payload.fuel_type or "DIESEL",
+            "station": payload.station,
+            "odometer_km": payload.odometer,
+            "expense_business_id": business_id,
+        },
+        notes=payload.description,
+    )
 
     # 1. Single Financial Source of Truth: Create APPROVED Expense
-    business_id = f"EXP-{str(uuid.uuid4())[:8].upper()}"
     expense = Expense(
         business_id=business_id,
         company_id=current_user.company_id,
@@ -347,7 +379,8 @@ async def create_fuel_transaction(
         fuel_station=payload.station,
         odometer=payload.odometer,
         origin_type="manual_fuel_entry",
-        origin_id=str(current_user.id)
+        origin_id=str(current_user.id),
+        operational_event_id=op_event.id,
     )
     db.add(expense)
     await db.flush()
@@ -374,6 +407,7 @@ async def create_fuel_transaction(
         receipt_url=payload.receipt_url,
         origin_type="MANUAL_ENTRY",
         origin_id=str(current_user.id),
+        operational_event_id=op_event.id,
         timestamp=occurred_at,
         description=payload.description
     )
@@ -387,6 +421,7 @@ async def create_fuel_transaction(
 
     if fuel_state:
         fuel_state.current_level = min(tank_cap, (fuel_state.current_level or 0.0) + payload.quantity_liters)
+        fuel_state.last_operational_event_id = str(op_event.id)
         fuel_state.last_updated_at = datetime.now(timezone.utc)
         db.add(fuel_state)
     else:
@@ -395,6 +430,7 @@ async def create_fuel_transaction(
             current_level=min(tank_cap, payload.quantity_liters),
             source=FuelSource.MANUAL,
             reliability=FuelStateReliability.MEDIUM,
+            last_operational_event_id=str(op_event.id),
             last_updated_at=datetime.now(timezone.utc)
         )
         db.add(fuel_state)

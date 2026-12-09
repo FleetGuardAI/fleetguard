@@ -84,11 +84,13 @@ from models.admin_domain import AdminRole, Permission, AdminRolePermission, Admi
 from models.support_domain import SupportTicket, SupportTicketMessage, SupportTicketAttachment, PasswordResetRequestAdmin
 # --- Copilot History & Memory ---
 from models.conversation import Conversation, ConversationMessage
+from models.operational_memory import FindingResolution
 
 __all__ = [
     # Copilot
     "Conversation",
     "ConversationMessage",
+    "FindingResolution",
     # Auth
     "Company",
     "CompanyIntelligenceConfig",

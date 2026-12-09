@@ -55,12 +55,13 @@ async def setup_test_companies():
     """Create two test fleet companies (Fleet A and Fleet B) and admin users."""
     async with async_session_factory() as session:
         uid = uuid.uuid4().hex[:8]
+        digits = f"{uuid.uuid4().int % 100000:05d}"
 
         # Fleet A
         comp_a = Company(
             company_name=f"Fleet Alpha {uid}",
             owner_name="Owner A",
-            mobile_number=f"9190000{uid[:4]}",
+            mobile_number=f"+9190000{digits}",
             status=CompanyStatus.ACTIVE,
         )
         session.add(comp_a)
@@ -80,7 +81,7 @@ async def setup_test_companies():
         comp_b = Company(
             company_name=f"Fleet Beta {uid}",
             owner_name="Owner B",
-            mobile_number=f"9190001{uid[:4]}",
+            mobile_number=f"+9190001{digits}",
             status=CompanyStatus.ACTIVE,
         )
         session.add(comp_b)
@@ -125,6 +126,7 @@ async def setup_test_companies():
             "admin_a": admin_a,
             "admin_b": admin_b,
             "uid": uid,
+            "digits": digits,
         }
 
 
@@ -154,14 +156,14 @@ async def test_qr_resolve_same_fleet(setup_test_companies):
     data = setup_test_companies
     comp_a = data["comp_a"]
     invite_a = data["invite_a"]
-    uid = data["uid"]
+    digits = data["digits"]
 
     # Create driver in Fleet A
     async with async_session_factory() as session:
         user_driver = User(
             company_id=comp_a.id,
             full_name="Driver Alpha One",
-            mobile_number=f"9198700{uid[:4]}",
+            mobile_number=f"+9198700{digits}",
             password_hash=hash_password("pass"),
             role=UserRole.DRIVER,
             is_active=True,
@@ -204,13 +206,13 @@ async def test_qr_resolve_fleet_mismatch(setup_test_companies):
     comp_a = data["comp_a"]
     comp_b = data["comp_b"]
     invite_b = data["invite_b"]
-    uid = data["uid"]
+    digits = data["digits"]
 
     async with async_session_factory() as session:
         user_driver = User(
             company_id=comp_a.id,
             full_name="Driver Alpha Two",
-            mobile_number=f"9198701{uid[:4]}",
+            mobile_number=f"+9198701{digits}",
             password_hash=hash_password("pass"),
             role=UserRole.DRIVER,
             is_active=True,
@@ -253,8 +255,8 @@ async def test_verify_otp_direct_mobile_login(setup_test_companies):
     """Driver logs in directly with mobile number (no QR invite) -> logs in to their fleet."""
     data = setup_test_companies
     comp_a = data["comp_a"]
-    uid = data["uid"]
-    phone = f"9198702{uid[:4]}"
+    digits = data["digits"]
+    phone = f"+9198702{digits}"
 
     async with async_session_factory() as session:
         user_driver = User(
@@ -312,7 +314,8 @@ async def test_fleet_transfer_and_admin_approval_flow(setup_test_companies):
     invite_b = data["invite_b"]
     admin_b = data["admin_b"]
     uid = data["uid"]
-    phone = f"9198703{uid[:4]}"
+    digits = data["digits"]
+    phone = f"+9198703{digits}"
 
     # Setup driver in Fleet A assigned to Vehicle A
     async with async_session_factory() as session:

@@ -55,8 +55,12 @@ class FuelIntelligenceHandler(IntelligenceHandler):
                 trips_to_process.append(trip)
                 
         elif event_type == EventType.FUEL_FILLED:
-            vehicle_registration = entity_id
-            vehicle = await uow.repositories.vehicle.get_vehicle_by_registration(vehicle_registration)
+            raw_entity_id = (entity_id or "").strip()
+            vehicle = None
+            if raw_entity_id.isdigit():
+                vehicle = await uow.repositories.vehicle.get_vehicle_by_id(int(raw_entity_id))
+            if not vehicle and raw_entity_id:
+                vehicle = await uow.repositories.vehicle.get_vehicle_by_registration(raw_entity_id)
             if not vehicle:
                 return []
             

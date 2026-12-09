@@ -2,21 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 
 function getFleetAuthContext() {
   try {
-    const token =
-      localStorage.getItem('fleetguard_token') ||
-      sessionStorage.getItem('fleetguard_token');
     const rawUser =
       localStorage.getItem('fleetguard_user') ||
       sessionStorage.getItem('fleetguard_user');
     const parsed = rawUser ? JSON.parse(rawUser) : null;
     const companyId = parsed?.company?.id || parsed?.user?.company_id || parsed?.company_id || null;
-    return { token, companyId };
+    return { companyId };
   } catch {
-    return { token: null, companyId: null };
+    return { companyId: null };
   }
 }
 
-function buildFleetWsUrl(companyId, token) {
+function buildFleetWsUrl(companyId) {
   const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
   let wsOrigin;
   if (rawApiUrl && (rawApiUrl.startsWith('http://') || rawApiUrl.startsWith('https://'))) {
@@ -27,7 +24,7 @@ function buildFleetWsUrl(companyId, token) {
   } else {
     return null;
   }
-  return `${wsOrigin}/api/v1/ws/fleet/${companyId}?token=${encodeURIComponent(token)}`;
+  return `${wsOrigin}/api/v1/ws/fleet/${companyId}`;
 }
 
 /**
@@ -42,10 +39,10 @@ export function useFleetWebSocket(onEvent, { enabled = true } = {}) {
   useEffect(() => {
     if (!enabled || typeof WebSocket === 'undefined') return undefined;
 
-    const { token, companyId } = getFleetAuthContext();
-    if (!token || !companyId) return undefined;
+    const { companyId } = getFleetAuthContext();
+    if (!companyId) return undefined;
 
-    const url = buildFleetWsUrl(companyId, token);
+    const url = buildFleetWsUrl(companyId);
     if (!url) return undefined;
 
     let ws = null;

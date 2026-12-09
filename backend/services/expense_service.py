@@ -11,6 +11,7 @@ from infrastructure.uow import AbstractUnitOfWork
 from models.operational_event import OperationalEvent, EventType, EntityType
 from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
 from repositories.expense_repository import ExpenseRepository
+from repositories.operational_event_repository import parse_optional_uuid
 
 
 class ExpenseService:
@@ -63,13 +64,17 @@ class ExpenseService:
         expense = await self.uow.repositories.expense.get_expense_by_business_id(business_id)
         if expense and company_id is not None and expense.company_id != company_id:
             return
+        event_uuid = parse_optional_uuid(origin_id)
         if not expense:
             expense = Expense(
                 business_id=business_id,
                 origin_type="verified_event",
                 origin_id=origin_id,
+                operational_event_id=event_uuid,
                 company_id=company_id,
             )
+        elif expense.operational_event_id is None and event_uuid is not None:
+            expense.operational_event_id = event_uuid
             
         # Parse fields
         raw_cat = payload.get("category", ExpenseCategory.MISCELLANEOUS.value)
@@ -107,6 +112,7 @@ class ExpenseService:
         business_id = f"EXP-FUEL-{event.id}"
 
         expense = await self.uow.repositories.expense.get_expense_by_business_id(business_id)
+        event_uuid = parse_optional_uuid(event.id)
         if not expense:
             expense = Expense(
                 business_id=business_id,
@@ -123,9 +129,12 @@ class ExpenseService:
                 company_id=event.company_id,
                 origin_type="verified_event",
                 origin_id=str(event.id),
+                operational_event_id=event_uuid,
             )
         else:
             expense.amount = amount
+            if expense.operational_event_id is None and event_uuid is not None:
+                expense.operational_event_id = event_uuid
             if payload.get("receipt_url") or payload.get("receipt_reference"):
                 expense.receipt_reference = payload.get("receipt_url") or payload.get("receipt_reference")
 
@@ -139,6 +148,7 @@ class ExpenseService:
         business_id = f"EXP-MNT-{event.id}"
 
         expense = await self.uow.repositories.expense.get_expense_by_business_id(business_id)
+        event_uuid = parse_optional_uuid(event.id)
         if not expense:
             expense = Expense(
                 business_id=business_id,
@@ -154,9 +164,12 @@ class ExpenseService:
                 company_id=event.company_id,
                 origin_type="verified_event",
                 origin_id=str(event.id),
+                operational_event_id=event_uuid,
             )
         else:
             expense.amount = cost
+            if expense.operational_event_id is None and event_uuid is not None:
+                expense.operational_event_id = event_uuid
 
         await self.uow.repositories.expense.upsert_expense(expense)
 

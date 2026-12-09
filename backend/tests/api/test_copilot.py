@@ -23,7 +23,7 @@ def mock_openai(monkeypatch):
         def __init__(self, *args, **kwargs):
             pass
 
-        async def chat(self, messages, tools=None, temperature=0.0):
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
             if messages[-1].role == "tool":
                 return LLMResponse(
                     message=LLMMessage(
@@ -185,7 +185,7 @@ async def test_copilot_upstream_provider_error_sanitized(monkeypatch, mock_depen
     expose the raw exception or JSON to the client.
     """
     class FailingOpenAIProvider:
-        async def chat(self, messages, tools=None, temperature=0.0):
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
             # Simulate raw provider failure with JSON body
             raise RuntimeError("AI service error: Error code: 400 - {'error': {'message': 'Tool call validation failed: parameters for tool list_drivers did not match schema', 'failed_generation': '{\"name\": \"list_drivers\"}'}}")
 
@@ -214,7 +214,7 @@ async def test_copilot_provider_validation_error_returns_502(monkeypatch, mock_d
     from infrastructure.llm.provider import LLMValidationError
 
     class ValidationFailingProvider:
-        async def chat(self, messages, tools=None, temperature=0.0):
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
             raise LLMValidationError("The AI provider rejected the tool parameters for this request. Please try rephrasing your question.")
 
     monkeypatch.setattr("services.copilot_service.OpenAIProvider", ValidationFailingProvider)
@@ -239,7 +239,7 @@ async def test_copilot_provider_outage_returns_503(monkeypatch, mock_dependencie
     from infrastructure.llm.provider import LLMServiceUnavailableError
 
     class OutageProvider:
-        async def chat(self, messages, tools=None, temperature=0.0):
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
             raise LLMServiceUnavailableError("AI provider service temporarily unavailable due to connection timeout.")
 
     monkeypatch.setattr("services.copilot_service.OpenAIProvider", OutageProvider)
@@ -252,3 +252,289 @@ async def test_copilot_provider_outage_returns_503(monkeypatch, mock_dependencie
     assert response.status_code == 503
     data = response.json()
     assert "The AI service is temporarily unavailable" in data["detail"]
+
+
+@pytest.mark.asyncio
+async def test_citation_registry_preserves_valid_refs_and_guards_prose(monkeypatch, mock_dependencies, db_session):
+    """
+    Verify:
+    1. Valid [E1] refs harvested from tool outputs are compacted for the LLM, preserved in prose,
+       and recorded in response.metadata["citations"] with cited_in_prose=True.
+    2. Hallucinated [E99] refs are stripped from prose, and unverified raw UUIDs are replaced
+       with [unverified-id-removed].
+    """
+    import json
+    from datetime import datetime, timezone
+    from schemas.fleet_intelligence import (
+        CitationPointer,
+        EvidenceGroundedFinding,
+        FindingCategory,
+        FindingSeverity,
+        FleetAnomaliesResponse,
+    )
+
+    verified_uuid = str(uuid.uuid4())
+    unverified_uuid = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+
+    # Verify CitationPointer & EvidenceGroundedFinding sync supporting_timestamps automatically
+    finding = EvidenceGroundedFinding(
+        finding_id="FIND-TEST-1",
+        category=FindingCategory.FUEL_EFFICIENCY,
+        severity=FindingSeverity.HIGH,
+        title="Fuel Drop Detected",
+        summary="Sudden fuel drop recorded.",
+        observation_period="Last 24h",
+        recommended_action="Inspect fuel cap.",
+        citations=[
+            CitationPointer(
+                event_id=verified_uuid,
+                event_type="FUEL_DRAINED",
+                occurred_at=now,
+                verification_status="VERIFIED",
+                label="Fuel sensor drop",
+            )
+        ],
+    )
+    assert finding.supporting_timestamps == [now.isoformat()]
+
+    anomalies_payload = FleetAnomaliesResponse(
+        company_id=MOCK_COMPANY_ID,
+        total_anomalies=1,
+        critical_count=0,
+        high_count=1,
+        medium_count=0,
+        low_count=0,
+        anomalies=[finding],
+    ).model_dump_json()
+
+    async def fake_execute(self, tool_name, args):
+        return anomalies_payload
+
+    monkeypatch.setattr("services.copilot_tools.CopilotToolExecutor.execute", fake_execute)
+
+    seen_tool_messages = []
+
+    class CitationTestingLLM:
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
+            if messages[-1].role == "tool":
+                seen_tool_messages.append(messages[-1].content)
+                return LLMResponse(
+                    message=LLMMessage(
+                        role="assistant",
+                        content=(
+                            f"Confirmed fuel anomaly [E1]. False ref [E99] and fake id {unverified_uuid}."
+                        ),
+                    ),
+                    finish_reason="stop",
+                )
+            return LLMResponse(
+                message=LLMMessage(
+                    role="assistant",
+                    content="",
+                    tool_calls=[{
+                        "id": "call_anom",
+                        "type": "function",
+                        "function": {"name": "get_fleet_anomalies", "arguments": "{}"},
+                    }],
+                ),
+                finish_reason="tool_calls",
+            )
+
+    monkeypatch.setattr("services.copilot_service.OpenAIProvider", CitationTestingLLM)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        res = await ac.post("/api/v1/copilot/chat", json={"message": "Check anomalies"})
+
+    assert res.status_code == 200
+    data = res.json()
+
+    # Compact citation sent to LLM instead of raw UUID
+    assert seen_tool_messages
+    assert verified_uuid not in seen_tool_messages[0]
+    assert '"ref": "E1"' in seen_tool_messages[0]
+
+    # Prose guard kept [E1], stripped [E99], replaced unknown UUID
+    assert "[E1]" in data["message"]
+    assert "[E99]" not in data["message"]
+    assert unverified_uuid not in data["message"]
+    assert "[unverified-id-removed]" in data["message"]
+
+    # Verified citations metadata bound on response & persisted
+    citations = data["metadata"]["citations"]
+    assert len(citations) == 1
+    assert citations[0]["ref"] == "E1"
+    assert citations[0]["event_id"] == verified_uuid
+    assert citations[0]["event_type"] == "FUEL_DRAINED"
+    assert citations[0]["verification_status"] == "VERIFIED"
+    assert citations[0]["label"] == "Fuel sensor drop"
+    assert citations[0]["cited_in_prose"] is True
+
+
+@pytest.mark.asyncio
+async def test_citation_registry_deduplicates_across_tools_and_caps_at_15(monkeypatch, mock_dependencies, db_session):
+    """
+    Verify:
+    1. Duplicate event_ids across multiple tool calls deduplicate to the same [E1] ref.
+    2. Total citations in a turn are capped at MAX_TURN_CITATIONS (15).
+    3. _get_related_evidence emits event_type, occurred_at, verification_status for harvesting.
+    """
+    import json
+    from datetime import datetime, timezone
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    shared_uuid = str(uuid.uuid4())
+    extra_uuids = [str(uuid.uuid4()) for _ in range(17)]  # 1 shared + 17 unique = 18 -> capped at 15
+
+    call_count = {"n": 0}
+
+    async def fake_execute(self, tool_name, args):
+        call_count["n"] += 1
+        if tool_name == "get_related_evidence":
+            return json.dumps({
+                "related_evidence": [
+                    {
+                        "evidence_id": str(uuid.uuid4()),
+                        "event_id": shared_uuid,
+                        "event_type": "FUEL_FILLED",
+                        "occurred_at": now_iso,
+                        "verification_status": "VERIFIED",
+                        "type": "RECEIPT_DOCUMENT",
+                        "summary": "Receipt 1",
+                        "status": "COMPLETED",
+                    }
+                ]
+            })
+        # Second tool call includes shared_uuid again plus 17 more unique UUIDs across findings
+        findings = []
+        batch_ids = [shared_uuid] + extra_uuids
+        for i in range(0, len(batch_ids), 5):
+            chunk = batch_ids[i : i + 5]
+            findings.append({
+                "finding_id": f"F-{i}",
+                "category": "FLEET_HEALTH",
+                "severity": "MEDIUM",
+                "title": f"Finding {i}",
+                "summary": "Summary",
+                "observation_period": "Last 7d",
+                "recommended_action": "Review",
+                "citations": [
+                    {
+                        "event_id": eid,
+                        "event_type": "FUEL_FILLED",
+                        "occurred_at": now_iso,
+                        "verification_status": "VERIFIED",
+                    }
+                    for eid in chunk
+                ],
+            })
+        return json.dumps({"findings": findings})
+
+    monkeypatch.setattr("services.copilot_tools.CopilotToolExecutor.execute", fake_execute)
+
+    llm_turn = {"n": 0}
+
+    class MultiToolCitationLLM:
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
+            llm_turn["n"] += 1
+            if llm_turn["n"] == 1:
+                return LLMResponse(
+                    message=LLMMessage(
+                        role="assistant",
+                        content="",
+                        tool_calls=[
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "get_related_evidence",
+                                    "arguments": '{"entity_type": "VEHICLE", "entity_id": "1"}',
+                                },
+                            },
+                            {
+                                "id": "call_2",
+                                "type": "function",
+                                "function": {"name": "get_fleet_anomalies", "arguments": "{}"},
+                            },
+                        ],
+                    ),
+                    finish_reason="tool_calls",
+                )
+            # LLM prints raw shared_uuid (which should map to [E1]) and does not cite E2..E15
+            return LLMResponse(
+                message=LLMMessage(role="assistant", content=f"Root event is {shared_uuid}."),
+                finish_reason="stop",
+            )
+
+    monkeypatch.setattr("services.copilot_service.OpenAIProvider", MultiToolCitationLLM)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        res = await ac.post("/api/v1/copilot/chat", json={"message": "Inspect evidence and anomalies"})
+
+    assert res.status_code == 200
+    data = res.json()
+    assert data["message"] == "Root event is [E1]."
+
+    citations = data["metadata"]["citations"]
+    assert len(citations) == 15
+    assert citations[0]["ref"] == "E1"
+    assert citations[0]["event_id"] == shared_uuid
+    assert citations[0]["cited_in_prose"] is True
+    assert all(c["cited_in_prose"] is False for c in citations[1:])
+    assert len({c["event_id"] for c in citations}) == 15
+
+
+@pytest.mark.asyncio
+async def test_get_related_evidence_tool_includes_operational_event_fields(db_session):
+    """Verify _get_related_evidence() returns event_type, occurred_at, and verification_status."""
+    import json
+    from datetime import datetime, timezone
+    from infrastructure.uow import RepositoryRegistry
+    from models.evidence import Evidence, EvidenceStatus, EvidenceType
+    from models.operational_event import (
+        CaptureMethod,
+        EntityType,
+        EventType,
+        OperationalEvent,
+        VerificationStatus,
+    )
+    from services.copilot_tools import CopilotToolExecutor
+
+    now = datetime.now(timezone.utc)
+    ev = OperationalEvent(
+        company_id=MOCK_COMPANY_ID,
+        event_type=EventType.FUEL_FILLED,
+        entity_type=EntityType.VEHICLE,
+        entity_id="MH12EV001",
+        occurred_at=now,
+        capture_method=CaptureMethod.MANUAL_ENTRY,
+        verification_status=VerificationStatus.VERIFIED,
+    )
+    db_session.add(ev)
+    await db_session.flush()
+
+    evd = Evidence(
+        event_id=ev.id,
+        evidence_type=EvidenceType.RECEIPT_DOCUMENT,
+        source="MANUAL_ENTRY",
+        status=EvidenceStatus.COMPLETED,
+        summary="Fuel receipt",
+    )
+    db_session.add(evd)
+    await db_session.commit()
+
+    class _UoW:
+        def __init__(self, s):
+            self.session = s
+            self.repositories = RepositoryRegistry(s)
+
+    executor = CopilotToolExecutor(uow=_UoW(db_session), company_id=MOCK_COMPANY_ID, user_id="1")
+    out = json.loads(await executor.execute("get_related_evidence", {"entity_type": "VEHICLE", "entity_id": "MH12EV001"}))
+    assert len(out["related_evidence"]) == 1
+    item = out["related_evidence"][0]
+    assert item["event_id"] == str(ev.id)
+    assert item["event_type"] == "FUEL_FILLED"
+    assert item["occurred_at"] is not None
+    assert item["verification_status"] == "VERIFIED"

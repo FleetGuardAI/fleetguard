@@ -36,13 +36,15 @@ from __future__ import annotations
 
 import uuid
 import logging
-from typing import Any, Sequence
+from datetime import datetime
+from typing import Any, Optional, Sequence
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.operational_event import (
+    CaptureMethod,
     EventType,
     EntityType,
     OperationalEvent,
@@ -50,6 +52,18 @@ from models.operational_event import (
 )
 
 logger = logging.getLogger("fleetguard.repositories.operational_event")
+
+
+def parse_optional_uuid(value: Any) -> Optional[uuid.UUID]:
+    """Parse a UUID instance or string safely, returning None for non-UUID legacy IDs."""
+    if value is None:
+        return None
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +160,37 @@ class OperationalEventRepository:
             raise EventPersistenceError(
                 "Unexpected database error while creating event."
             ) from exc
+
+    async def record_in_transaction(
+        self,
+        *,
+        company_id: int,
+        event_type: EventType,
+        entity_type: EntityType,
+        entity_id: str,
+        occurred_at: datetime,
+        capture_method: CaptureMethod,
+        verification_status: VerificationStatus = VerificationStatus.PENDING,
+        created_by: Optional[str] = None,
+        payload: Optional[dict[str, Any]] = None,
+        event_metadata: Optional[dict[str, Any]] = None,
+        notes: Optional[str] = None,
+    ) -> OperationalEvent:
+        """Create and flush an OperationalEvent inside the caller's active transaction."""
+        event = OperationalEvent(
+            company_id=company_id,
+            event_type=event_type,
+            entity_type=entity_type,
+            entity_id=str(entity_id),
+            occurred_at=occurred_at,
+            capture_method=capture_method,
+            verification_status=verification_status,
+            created_by=created_by,
+            payload=payload,
+            event_metadata=event_metadata,
+            notes=notes,
+        )
+        return await self.create_event(event)
 
     async def update_event_notes(
         self,

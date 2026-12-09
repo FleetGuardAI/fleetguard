@@ -1,4 +1,4 @@
-import api from './client';
+import api, { uploadAuthenticatedFormData } from './client';
 
 /**
  * Normalizes backend Expense Domain model to standard frontend structure.
@@ -311,35 +311,5 @@ export async function uploadExpenseReceipt(file) {
 export async function uploadExpenseReceiptOCR(file) {
   const formData = new FormData();
   formData.append('file', file);
-
-  const localToken = localStorage.getItem('fleetguard_token');
-  const sessionToken = sessionStorage.getItem('fleetguard_token');
-  const token = localToken || sessionToken;
-  const tokenType = localToken
-    ? localStorage.getItem('fleetguard_token_type') || 'bearer'
-    : sessionStorage.getItem('fleetguard_token_type') || 'bearer';
-
-  const rawApiUrl = (import.meta.env.VITE_API_URL || '/api').trim();
-  const trimmedBase = rawApiUrl.replace(/\/+$/, '');
-  const API_BASE = (trimmedBase && !trimmedBase.endsWith('/api'))
-    ? `${trimmedBase}/api`
-    : (trimmedBase || '/api');
-
-  const headers = {};
-  if (token) {
-    headers['Authorization'] = `${tokenType} ${token}`;
-  }
-
-  const response = await fetch(`${API_BASE}/v1/driver-app/expenses/ocr`, {
-    method: 'POST',
-    body: formData,
-    headers,
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Failed to process receipt: ${response.status} ${errorText}`);
-  }
-
-  return response.json();
+  return await uploadAuthenticatedFormData('/v1/driver-app/expenses/ocr', formData, 'Failed to process receipt');
 }

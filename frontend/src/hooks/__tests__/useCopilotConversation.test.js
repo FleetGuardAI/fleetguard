@@ -74,6 +74,65 @@ describe('useCopilotConversation Hook', () => {
     expect(result.current.messages[1].content.text).toBe('Truck 02 is in Pune.');
   });
 
+  it('preserves intelligence_findings and locations from message_metadata when reloading history', async () => {
+    const sampleFindings = [
+      {
+        finding_id: 'FIND-MAINT-OVERDUE-1',
+        category: 'MAINTENANCE',
+        severity: 'CRITICAL',
+        title: 'Overdue Maintenance: MH12AA1001',
+        summary: 'Scheduled service overdue.',
+      },
+    ];
+    const sampleLocations = [
+      {
+        vehicle_id: 1,
+        registration_number: 'MH12AA1001',
+        has_location: true,
+        latitude: 19.076,
+        longitude: 72.8777,
+        freshness: 'FRESH',
+      },
+    ];
+
+    api.copilot.getConversation.mockResolvedValue({
+      id: 'conv-hist-meta',
+      title: 'Fleet Health Check',
+      messages: [
+        {
+          id: 10,
+          sequence_number: 1,
+          role: 'user',
+          content: 'Check fleet health and truck locations',
+          message_metadata: { raw_message: 'Check fleet health and truck locations' },
+          created_at: new Date().toISOString(),
+        },
+        {
+          id: 11,
+          sequence_number: 2,
+          role: 'assistant',
+          content: 'Here is your fleet summary.',
+          message_metadata: {
+            tools_used: ['get_fleet_health', 'get_vehicle_location'],
+            intelligence_findings: sampleFindings,
+            locations: sampleLocations,
+          },
+          created_at: new Date().toISOString(),
+        },
+      ],
+    });
+
+    const { result } = renderHook(() => useCopilotConversation());
+
+    await act(async () => {
+      await result.current.selectConversation('conv-hist-meta');
+    });
+
+    expect(result.current.messages).toHaveLength(2);
+    expect(result.current.messages[1].metadata.intelligence_findings).toEqual(sampleFindings);
+    expect(result.current.messages[1].metadata.locations).toEqual(sampleLocations);
+  });
+
   it('starts a new chat by clearing active conversation and pointer', async () => {
     const { result } = renderHook(() => useCopilotConversation());
 

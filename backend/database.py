@@ -3,12 +3,14 @@ FleetGuard — Database Engine & Session Management
 Async SQLAlchemy setup with session dependency injection for FastAPI.
 """
 
+from fastapi import Request
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.orm import DeclarativeBase, Session
 from typing import AsyncGenerator, Any, Optional
 
 from config import settings
@@ -128,6 +130,78 @@ class Base(DeclarativeBase):
     pass
 
 
+@event.listens_for(Session, "after_begin")
+def _apply_tenant_context_after_begin(
+    session: Session,
+    transaction: Any,
+    connection: Any,
+) -> None:
+    """
+    Bind app.current_company_id via transaction-scoped set_config(..., true)
+    at the start of every PostgreSQL transaction when session.info['company_id'] is set.
+    Ensures mid-request commits automatically re-apply SET LOCAL on subsequent transactions.
+    """
+    if connection.dialect.name != "postgresql":
+        return
+    company_id = session.info.get("company_id")
+    if company_id is None:
+        return
+    connection.execute(
+        text("SELECT set_config('app.current_company_id', :cid, true)"),
+        {"cid": str(int(company_id))},
+    )
+
+
+async def bind_session_tenant(
+    session: AsyncSession,
+    company_id: Optional[int],
+) -> None:
+    """
+    Attach company_id to session.info for future transactions and immediately apply
+    SET LOCAL on PostgreSQL if a transaction is already active on this session.
+    """
+    if company_id is None:
+        return
+    cid_int = int(company_id)
+    session.info["company_id"] = cid_int
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql" and session.in_transaction():
+        await session.execute(
+            text("SELECT set_config('app.current_company_id', :cid, true)"),
+            {"cid": str(cid_int)},
+        )
+
+
+def _register_request_session(request: Optional[Request], session: AsyncSession) -> None:
+    if request is None:
+        return
+    sessions = getattr(request.state, "_tenant_sessions", None)
+    if sessions is None:
+        sessions = []
+        request.state._tenant_sessions = sessions
+    if session not in sessions:
+        sessions.append(session)
+
+
+async def bind_request_tenant_sessions(
+    request: Optional[Request],
+    primary_session: AsyncSession,
+    company_id: Optional[int],
+) -> None:
+    """Bind authenticated tenant company_id across all sessions opened during the request."""
+    if company_id is None:
+        return
+    if request is not None:
+        request.state.company_id = int(company_id)
+        sessions = list(getattr(request.state, "_tenant_sessions", []) or [])
+    else:
+        sessions = []
+    if primary_session not in sessions:
+        sessions.append(primary_session)
+    for sess in sessions:
+        await bind_session_tenant(sess, company_id)
+
+
 async def set_tenant_context(
     session: AsyncSession,
     company_id: Optional[int] = None,
@@ -135,31 +209,44 @@ async def set_tenant_context(
 ) -> None:
     """
     Sets PostgreSQL session configuration variables for Row-Level Security (RLS).
-    Uses SET LOCAL so the setting is strictly scoped to the active transaction and does not
-    pollute pooled connections. Gracefully ignored on non-PostgreSQL dialects (e.g. SQLite).
+    Uses transaction-scoped set_config(..., true) so pooled connections never bleed context.
+    Gracefully ignored on non-PostgreSQL dialects (e.g. SQLite).
     """
-    from sqlalchemy import text
     try:
-        if is_super_admin:
-            await session.execute(text("SET LOCAL app.is_super_admin = 'true';"))
-            await session.execute(text("SET LOCAL app.current_company_id = '0';"))
-        elif company_id is not None:
-            await session.execute(text("SET LOCAL app.is_super_admin = 'false';"))
-            await session.execute(text("SET LOCAL app.current_company_id = :cid;"), {"cid": str(company_id)})
+        if company_id is not None:
+            session.info["company_id"] = int(company_id)
         else:
-            await session.execute(text("SET LOCAL app.is_super_admin = 'false';"))
-            await session.execute(text("SET LOCAL app.current_company_id = '';"))
+            session.info.pop("company_id", None)
+
+        bind = session.get_bind()
+        if bind is None or bind.dialect.name != "postgresql":
+            return
+
+        if is_super_admin:
+            await session.execute(text("SELECT set_config('app.is_super_admin', 'true', true);"))
+            await session.execute(text("SELECT set_config('app.current_company_id', '0', true);"))
+        elif company_id is not None:
+            await session.execute(text("SELECT set_config('app.is_super_admin', 'false', true);"))
+            await session.execute(
+                text("SELECT set_config('app.current_company_id', :cid, true);"),
+                {"cid": str(int(company_id))},
+            )
+        else:
+            await session.execute(text("SELECT set_config('app.is_super_admin', 'false', true);"))
+            await session.execute(text("SELECT set_config('app.current_company_id', '', true);"))
     except Exception:
         pass
 
 
 # --- Dependency ---
-async def get_db() -> AsyncGenerator[AsyncSession, None]:
+async def get_db(request: Request) -> AsyncGenerator[AsyncSession, None]:
     """
     FastAPI dependency that yields an async database session.
     Automatically commits on success, rolls back on exception, and closes.
     """
     async with async_session_factory() as session:
+        _register_request_session(request, session)
+        await bind_session_tenant(session, getattr(request.state, "company_id", None))
         try:
             yield session
             await session.commit()
@@ -169,18 +256,20 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         finally:
             await session.close()
 
-async def get_uow() -> AsyncGenerator[Any, None]:
+async def get_uow(request: Request) -> AsyncGenerator[Any, None]:
     """
     FastAPI dependency that yields a UnitOfWork.
     """
     from infrastructure.uow import SqlAlchemyUnitOfWork
     async with SqlAlchemyUnitOfWork(async_session_factory) as uow:
+        _register_request_session(request, uow.session)
+        await bind_session_tenant(uow.session, getattr(request.state, "company_id", None))
         yield uow
         # We DO NOT auto-commit UoW here to force explicit commits by services/routers
         # Note: Depending on strategy, some teams auto-commit. For now, we yield UoW.
 
 
-async def get_read_uow() -> AsyncGenerator[Any, None]:
+async def get_read_uow(request: Request) -> AsyncGenerator[Any, None]:
     """
     FastAPI dependency that yields a UnitOfWork for read-only routes.
     Creates a session, wraps it in a RepositoryRegistry-compatible UoW,
@@ -202,6 +291,8 @@ async def get_read_uow() -> AsyncGenerator[Any, None]:
             await self._session.rollback()
 
     async with async_session_factory() as session:
+        _register_request_session(request, session)
+        await bind_session_tenant(session, getattr(request.state, "company_id", None))
         uow = _SessionUoW(session)
         try:
             yield uow

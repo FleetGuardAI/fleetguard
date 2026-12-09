@@ -66,8 +66,17 @@ from services.operational_event_service import (
     EventWriteError,
     OperationalEventService,
 )
-from services.auth_service import get_current_user
-from models.user import User
+from services.auth_service import get_current_user, requires_role
+from models.user import User, UserRole
+
+_EVENT_READ_ROLES = (
+    UserRole.COMPANY_ADMIN,
+    UserRole.FLEET_MANAGER,
+    UserRole.DISPATCHER,
+    UserRole.ACCOUNTANT,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
+)
 
 router = APIRouter(
     prefix="/api/v1/events",
@@ -332,9 +341,9 @@ async def list_events_by_status(
 async def get_event(
     event_id: uuid.UUID,
     service: OperationalEventService = Depends(get_event_service),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_EVENT_READ_ROLES)),
 ) -> OperationalEventResponse:
-    """Retrieve a single Operational Event by UUID. Requires authentication."""
+    """Retrieve a single Operational Event by UUID. Restricted to operational/management roles."""
     try:
         return await service.get_event(event_id, current_user.company_id)
     except EventNotFound as exc:

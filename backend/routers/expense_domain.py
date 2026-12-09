@@ -24,12 +24,19 @@ from models.expense_domain import (
     Expense, ExpenseCategory, ExpenseStatus, PaymentStatus, VerificationStatus
 )
 from models.fuel_domain import FuelTransaction, FuelTransactionType, FuelState, FuelSource, FuelStateReliability
+from models.operational_event import (
+    CaptureMethod,
+    EntityType,
+    EventType,
+    VerificationStatus as OESVerificationStatus,
+)
 from models.vehicle_domain import Vehicle
 from models.driver_domain import Driver
 from models.trip_domain import Trip
 from models.user import User, UserRole
 from models.notification import NotificationCategory
 from services.realtime_sync import emit_realtime_notification
+from repositories.operational_event_repository import OperationalEventRepository
 from schemas.expense_domain import (
     ExpenseResponse,
     ExpenseCreateRequest,
@@ -431,8 +438,37 @@ async def create_expense_claim(
         ver_status = VerificationStatus.OCR_SUCCESS if payload.ocr_data else VerificationStatus.UNVERIFIED
 
     business_id = f"EXP-{uuid.uuid4().hex[:10].upper()}"
+    occurred_at = payload.expense_date or datetime.now(timezone.utc)
+    expense_status = ExpenseStatus.PENDING
+    op_ver_status = (
+        OESVerificationStatus.VERIFIED
+        if expense_status == ExpenseStatus.APPROVED
+        else OESVerificationStatus.PENDING
+    )
 
     title = payload.title or payload.description or f"{category_enum.value.replace('_', ' ').title()} Expense"
+
+    op_event = await OperationalEventRepository(db).record_in_transaction(
+        company_id=current_user.company_id,
+        event_type=EventType.EXPENSE_ADDED,
+        entity_type=EntityType.EXPENSE,
+        entity_id=business_id,
+        occurred_at=occurred_at,
+        capture_method=CaptureMethod.MANUAL_ENTRY,
+        verification_status=op_ver_status,
+        created_by=submitted_by,
+        payload={
+            "business_id": business_id,
+            "category": category_enum.value,
+            "amount": payload.amount,
+            "currency": payload.currency or "INR",
+            "vehicle_id": resolved_vehicle.id if resolved_vehicle else None,
+            "driver_id": resolved_driver.id if resolved_driver else None,
+            "trip_id": payload.trip_id,
+            "maintenance_id": payload.maintenance_id,
+        },
+        notes=payload.description or title,
+    )
 
     expense = Expense(
         business_id=business_id,
@@ -442,10 +478,10 @@ async def create_expense_claim(
         amount=payload.amount,
         approved_amount=None,
         currency=payload.currency or "INR",
-        status=ExpenseStatus.PENDING,
+        status=expense_status,
         payment_status=PaymentStatus.UNPAID,
         verification_status=ver_status,
-        expense_date=payload.expense_date or datetime.now(timezone.utc),
+        expense_date=occurred_at,
         description=payload.description or title,
         receipt_reference=receipt_ref,
         ocr_data=payload.ocr_data,
@@ -456,6 +492,7 @@ async def create_expense_claim(
         submitted_by=submitted_by,
         origin_type=origin_type,
         origin_id=f"user_{current_user.id}",
+        operational_event_id=op_event.id,
         fuel_liters=fuel_liters,
         fuel_type=payload.fuel_type or "DIESEL",
         price_per_liter=price_per_l,
@@ -683,6 +720,9 @@ async def approve_expense_claim(
     if payload and payload.reviewer_notes:
         expense.reviewer_notes = payload.reviewer_notes
 
+    event_company_id = expense.company_id or current_user.company_id
+    op_repo = OperationalEventRepository(db)
+
     # Fuel Reconciliation
     if expense.category == ExpenseCategory.FUEL:
         amount_liters = expense.fuel_liters
@@ -704,6 +744,52 @@ async def approve_expense_claim(
             if v and v.company_id == expense.company_id:
                 vehicle = v
 
+        # Emit FUEL_FILLED when vehicle_id is present (drives FuelTransaction/FuelState), else EXPENSE_APPROVED
+        if expense.vehicle_id:
+            op_event = await op_repo.record_in_transaction(
+                company_id=event_company_id,
+                event_type=EventType.FUEL_FILLED,
+                entity_type=EntityType.VEHICLE,
+                entity_id=str(expense.vehicle_id),
+                occurred_at=expense.expense_date or expense.reviewed_at,
+                capture_method=CaptureMethod.MANUAL_ENTRY,
+                verification_status=OESVerificationStatus.VERIFIED,
+                created_by=f"user_{current_user.id}",
+                payload={
+                    "expense_id": expense.id,
+                    "business_id": expense.business_id,
+                    "vehicle_id": expense.vehicle_id,
+                    "driver_id": expense.driver_id,
+                    "trip_id": expense.trip_id,
+                    "liters": amount_liters,
+                    "price_per_liter": price_per_l,
+                    "total_cost": approved_amt,
+                    "odometer_km": expense.odometer,
+                },
+                notes=expense.description,
+            )
+        else:
+            op_event = await op_repo.record_in_transaction(
+                company_id=event_company_id,
+                event_type=EventType.EXPENSE_APPROVED,
+                entity_type=EntityType.EXPENSE,
+                entity_id=expense.business_id,
+                occurred_at=expense.reviewed_at,
+                capture_method=CaptureMethod.MANUAL_ENTRY,
+                verification_status=OESVerificationStatus.VERIFIED,
+                created_by=f"user_{current_user.id}",
+                payload={
+                    "expense_id": expense.id,
+                    "business_id": expense.business_id,
+                    "category": expense.category.value,
+                    "approved_amount": approved_amt,
+                    "driver_id": expense.driver_id,
+                    "trip_id": expense.trip_id,
+                },
+                notes=expense.reviewer_notes or expense.description,
+            )
+        expense.operational_event_id = op_event.id
+
         # Idempotent lookup
         ft_stmt = select(FuelTransaction).where(FuelTransaction.expense_id == expense.id).with_for_update()
         ft_res = await db.execute(ft_stmt)
@@ -717,6 +803,7 @@ async def approve_expense_claim(
             fuel_tx.station = expense.fuel_station or expense.description
             fuel_tx.odometer = expense.odometer
             fuel_tx.receipt_url = expense.receipt_reference
+            fuel_tx.operational_event_id = op_event.id
         elif expense.vehicle_id:
             fuel_tx = FuelTransaction(
                 company_id=expense.company_id,
@@ -734,6 +821,7 @@ async def approve_expense_claim(
                 receipt_url=expense.receipt_reference,
                 origin_type="DRIVER_EXPENSE",
                 origin_id=str(expense.id),
+                operational_event_id=op_event.id,
                 timestamp=expense.expense_date or datetime.now(timezone.utc),
                 description=expense.description or f"Approved fuel expense #{expense.id}"
             )
@@ -754,6 +842,7 @@ async def approve_expense_claim(
             
             if fuel_state:
                 fuel_state.current_level = min(tank_cap, (fuel_state.current_level or 0.0) + amount_liters)
+                fuel_state.last_operational_event_id = str(op_event.id)
                 fuel_state.last_updated_at = datetime.now(timezone.utc)
                 db.add(fuel_state)
             else:
@@ -762,9 +851,32 @@ async def approve_expense_claim(
                     current_level=min(tank_cap, amount_liters),
                     source=FuelSource.MANUAL,
                     reliability=FuelStateReliability.MEDIUM,
+                    last_operational_event_id=str(op_event.id),
                     last_updated_at=datetime.now(timezone.utc)
                 )
                 db.add(fuel_state)
+    else:
+        op_event = await op_repo.record_in_transaction(
+            company_id=event_company_id,
+            event_type=EventType.EXPENSE_APPROVED,
+            entity_type=EntityType.EXPENSE,
+            entity_id=expense.business_id,
+            occurred_at=expense.reviewed_at,
+            capture_method=CaptureMethod.MANUAL_ENTRY,
+            verification_status=OESVerificationStatus.VERIFIED,
+            created_by=f"user_{current_user.id}",
+            payload={
+                "expense_id": expense.id,
+                "business_id": expense.business_id,
+                "category": expense.category.value,
+                "approved_amount": approved_amt,
+                "vehicle_id": expense.vehicle_id,
+                "driver_id": expense.driver_id,
+                "trip_id": expense.trip_id,
+            },
+            notes=expense.reviewer_notes or expense.description,
+        )
+        expense.operational_event_id = op_event.id
 
     await emit_realtime_notification(
         db,

@@ -320,18 +320,12 @@ export default function FuelDashboard() {
 
   // ── CSV Export ───────────────────────────────────────────────────
   const handleExportCSV = () => {
-    const token =
-      localStorage.getItem('fleetguard_token') ||
-      sessionStorage.getItem('fleetguard_token') ||
-      localStorage.getItem('auth_token') ||
-      localStorage.getItem('token');
     const baseUrl = import.meta.env.VITE_API_URL || '';
     const url = `${baseUrl}/api/fuel/reports/export?period=${period}`;
     const a = document.createElement('a');
     a.href = url;
     a.download = 'fuel_report.csv';
-    // For auth-protected download, fetch with token
-    fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+    fetch(url, { credentials: 'include' })
       .then(res => res.blob())
       .then(blob => {
         const blobUrl = URL.createObjectURL(blob);

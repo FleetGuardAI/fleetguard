@@ -4,14 +4,21 @@ Provides authenticated endpoints for AI Copilot chat and full conversation histo
 All endpoints strictly enforce tenant and user isolation.
 """
 
+import json
 import logging
-from typing import Optional
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy import delete, select
 
+import database
 from services.auth_service import get_current_user, requires_role
+from models.operational_memory import FindingResolution
 from models.user import User, UserRole
-from database import get_read_uow
-from infrastructure.uow import AbstractUnitOfWork
+from database import bind_session_tenant, get_read_uow, get_uow
+from infrastructure.uow import AbstractUnitOfWork, SqlAlchemyUnitOfWork
 from schemas.copilot import (
     CopilotChatRequest,
     CopilotChatResponse,
@@ -21,9 +28,15 @@ from schemas.copilot import (
     ConversationListResponse,
     ConversationDetailResponse,
     DeleteConversationResponse,
+    MorningBriefingResponse,
+    FindingResolutionUpsertRequest,
+    FindingResolutionOut,
+    FindingResolutionListResponse,
+    DeleteFindingResolutionResponse,
 )
 from infrastructure.llm.provider import LLMValidationError, LLMServiceUnavailableError
 from services.copilot_service import CopilotService
+from services.morning_briefing_service import MorningBriefingService
 
 
 router = APIRouter(prefix="/copilot", tags=["Copilot"])
@@ -36,6 +49,178 @@ _COPILOT_ROLES = (
     UserRole.ADMIN,
     UserRole.SUPER_ADMIN,
 )
+
+
+@router.get(
+    "/morning-briefing",
+    response_model=MorningBriefingResponse,
+    summary="Proactive Morning Briefing & Exception Triage",
+    description="Aggregates top fuel, maintenance, trip, and document expiry exceptions ranked by urgency and INR impact.",
+)
+async def get_morning_briefing(
+    limit: int = Query(5, ge=1, le=10, description="Max priority exception items to return"),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_read_uow),
+) -> MorningBriefingResponse:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+
+    service = MorningBriefingService(db=uow, company_id=current_user.company_id)
+    return await service.generate_briefing(limit=limit)
+
+
+def _to_resolution_out(row: FindingResolution) -> FindingResolutionOut:
+    return FindingResolutionOut(
+        id=str(row.id),
+        company_id=row.company_id,
+        finding_key=row.finding_key,
+        domain=row.domain,
+        entity_type=row.entity_type,
+        entity_id=row.entity_id,
+        status=row.status,
+        reason_note=row.reason_note,
+        snooze_until=row.snooze_until,
+        created_by=row.created_by,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+@router.post(
+    "/findings/resolutions",
+    response_model=FindingResolutionOut,
+    summary="Upsert Finding Resolution / Snooze",
+    description="Acknowledge, snooze, or resolve a fleet intelligence finding for the authenticated tenant.",
+)
+async def upsert_finding_resolution(
+    payload: FindingResolutionUpsertRequest,
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_uow),
+) -> FindingResolutionOut:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+
+    session = getattr(uow, "session", None) or getattr(uow, "_session", None)
+    now = datetime.now(timezone.utc)
+    snooze_until = (
+        now + timedelta(days=payload.snooze_days)
+        if payload.status == "SNOOZED" and payload.snooze_days is not None
+        else None
+    )
+
+    existing = (
+        await session.execute(
+            select(FindingResolution).where(
+                FindingResolution.company_id == current_user.company_id,
+                FindingResolution.finding_key == payload.finding_key,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing:
+        existing.domain = payload.domain
+        existing.entity_type = payload.entity_type
+        existing.entity_id = payload.entity_id
+        existing.status = payload.status
+        existing.reason_note = payload.reason_note
+        existing.snooze_until = snooze_until
+        existing.created_by = current_user.id
+        existing.updated_at = now
+        row = existing
+    else:
+        row = FindingResolution(
+            id=uuid.uuid4(),
+            company_id=current_user.company_id,
+            finding_key=payload.finding_key,
+            domain=payload.domain,
+            entity_type=payload.entity_type,
+            entity_id=payload.entity_id,
+            status=payload.status,
+            reason_note=payload.reason_note,
+            snooze_until=snooze_until,
+            created_by=current_user.id,
+        )
+        session.add(row)
+
+    await session.flush()
+    await uow.commit()
+    await session.refresh(row)
+    return _to_resolution_out(row)
+
+
+@router.get(
+    "/findings/resolutions",
+    response_model=FindingResolutionListResponse,
+    summary="List Finding Resolutions",
+    description="List active or historical finding resolutions for the authenticated tenant.",
+)
+async def list_finding_resolutions(
+    status_filter: Optional[Literal["ACKNOWLEDGED", "SNOOZED", "RESOLVED"]] = Query(
+        None,
+        alias="status",
+        description="Optional resolution status filter",
+    ),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_read_uow),
+) -> FindingResolutionListResponse:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+
+    session = getattr(uow, "session", None) or getattr(uow, "_session", None)
+    stmt = (
+        select(FindingResolution)
+        .where(FindingResolution.company_id == current_user.company_id)
+        .order_by(FindingResolution.updated_at.desc())
+    )
+    if status_filter:
+        stmt = stmt.where(FindingResolution.status == status_filter)
+
+    rows = (await session.execute(stmt)).scalars().all()
+    items = [_to_resolution_out(r) for r in rows]
+    return FindingResolutionListResponse(items=items, total_count=len(items))
+
+
+@router.delete(
+    "/findings/resolutions/{finding_key:path}",
+    response_model=DeleteFindingResolutionResponse,
+    summary="Reopen / Clear Finding Resolution",
+    description="Deletes a finding resolution so the finding is actively monitored again.",
+)
+async def delete_finding_resolution(
+    finding_key: str,
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_uow),
+) -> DeleteFindingResolutionResponse:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+
+    session = getattr(uow, "session", None) or getattr(uow, "_session", None)
+    res = await session.execute(
+        delete(FindingResolution).where(
+            FindingResolution.company_id == current_user.company_id,
+            FindingResolution.finding_key == finding_key,
+        )
+    )
+    if not res.rowcount:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Finding resolution not found.",
+        )
+
+    await uow.commit()
+    return DeleteFindingResolutionResponse(success=True, finding_key=finding_key)
 
 
 @router.post(
@@ -97,6 +282,49 @@ async def chat_with_copilot(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected error occurred while communicating with the Copilot service. Please try again later."
         )
+
+
+@router.post(
+    "/chat/stream",
+    summary="Stream Fleet Copilot Response (SSE)",
+    description="Streams tool execution status, verified event citations, and response tokens over Server-Sent Events.",
+)
+async def stream_chat_with_copilot(
+    request: CopilotChatRequest,
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+):
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+
+    company_id = current_user.company_id
+    user_id = current_user.id
+    user_name = current_user.full_name or "Fleet Manager"
+
+    async def event_generator():
+        async with SqlAlchemyUnitOfWork(database.async_session_factory) as uow:
+            await bind_session_tenant(uow.session, company_id)
+            service = CopilotService(
+                uow=uow,
+                company_id=company_id,
+                user_id=user_id,
+                user_name=user_name,
+            )
+            async for item in service.chat_stream(request):
+                event_name = item.get("event", "message")
+                data_payload = json.dumps(item.get("data", {}), default=str)
+                yield f"event: {event_name}\ndata: {data_payload}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 

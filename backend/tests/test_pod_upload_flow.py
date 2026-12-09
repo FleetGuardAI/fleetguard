@@ -40,8 +40,10 @@ async def test_pod_document_upload_and_submission(db_session, setup_dispatch_env
 
     with TestClient(app) as client:
         # 1. Upload Signature (document_type="signature")
-        sig_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4"
-        sig_file = io.BytesIO(sig_bytes)
+        from PIL import Image
+        sig_file = io.BytesIO()
+        Image.new("RGB", (1, 1), color=(255, 255, 255)).save(sig_file, format="PNG")
+        sig_file.seek(0)
         upload_sig_resp = client.post(
             "/api/v1/driver-app/upload-document",
             data={"document_type": "signature"},
@@ -55,8 +57,9 @@ async def test_pod_document_upload_and_submission(db_session, setup_dispatch_env
         assert sig_data["verification_status"] == VerificationStatus.APPROVED.value
 
         # 2. Upload POD Photo (document_type="pod_photo")
-        photo_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF"
-        photo_file = io.BytesIO(photo_bytes)
+        photo_file = io.BytesIO()
+        Image.new("RGB", (1, 1), color=(0, 128, 255)).save(photo_file, format="JPEG")
+        photo_file.seek(0)
         upload_photo_resp = client.post(
             "/api/v1/driver-app/upload-document",
             data={"document_type": "pod_photo"},

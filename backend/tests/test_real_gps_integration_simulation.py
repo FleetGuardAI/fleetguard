@@ -95,11 +95,12 @@ class TestRealGPSIntegrationSimulation(unittest.IsolatedAsyncioTestCase):
             # -------------------------------------------------------------
             # 2. UNASSIGNED DEVICE HEARTBEAT & DIAGNOSTIC TELEMETRY
             # -------------------------------------------------------------
+            now = datetime.now(timezone.utc)
             unassigned_event = NormalizedHardwareEvent(
                 device_imei="860987654321098",
                 latitude=12.9716,
                 longitude=77.5946,
-                timestamp=datetime(2026, 11, 23, 10, 0, 0, tzinfo=timezone.utc),
+                timestamp=now - timedelta(minutes=10),
                 speed=0.0,
                 heading=0.0,
                 ignition_status=False,
@@ -126,9 +127,9 @@ class TestRealGPSIntegrationSimulation(unittest.IsolatedAsyncioTestCase):
             # -------------------------------------------------------------
             # 3. ASSIGNED DEVICE TELEMETRY INGESTION & VEHICLE LOCATION
             # -------------------------------------------------------------
-            t0 = datetime(2026, 11, 23, 10, 0, 0, tzinfo=timezone.utc)
-            t1 = datetime(2026, 11, 23, 10, 1, 0, tzinfo=timezone.utc)
-            t2 = datetime(2026, 11, 23, 10, 2, 0, tzinfo=timezone.utc)
+            t0 = now - timedelta(minutes=5)
+            t1 = now - timedelta(minutes=4)
+            t2 = now - timedelta(minutes=3)
 
             packet_1 = NormalizedHardwareEvent(
                 device_imei="860123456789012",

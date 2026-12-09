@@ -8,8 +8,23 @@ export function useCopilotConversation() {
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
+  const [streamStatus, setStreamStatus] = useState(null);
   const [error, setError] = useState(null);
   const [totalConversations, setTotalConversations] = useState(0);
+  const streamAbortRef = useRef(null);
+
+  const stopStreaming = useCallback(() => {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+    setIsTyping(false);
+    setStreamStatus(null);
+  }, []);
+
+  useEffect(() => () => {
+    streamAbortRef.current?.abort();
+  }, []);
 
   // Get current user id for scoped storage key
   const getStorageKey = useCallback(() => {
@@ -73,7 +88,7 @@ export function useCopilotConversation() {
           id: m.id || m.sequence_number || `${m.role}-${Date.now()}-${Math.random()}`,
           role: m.role,
           content: { text: m.content },
-          metadata: m.metadata || {},
+          metadata: m.message_metadata ?? m.metadata ?? {},
           timestamp: new Date(m.created_at || Date.now()),
         }));
 
@@ -94,13 +109,14 @@ export function useCopilotConversation() {
 
   // Start a fresh conversation
   const startNewChat = useCallback(() => {
+    stopStreaming();
     setActiveConversationId(null);
     setMessages([]);
     setError(null);
     try {
       localStorage.removeItem(getStorageKey());
     } catch {}
-  }, [getStorageKey]);
+  }, [getStorageKey, stopStreaming]);
 
   // Initial load: restore active conversation if pointer exists
   const initialRestoreDone = useRef(false);
@@ -120,7 +136,7 @@ export function useCopilotConversation() {
     }
   }, [getStorageKey, loadConversations, selectConversation]);
 
-  // Send message
+  // Send message (prefers SSE streaming; falls back to synchronous chat when unavailable)
   const sendMessage = useCallback(async (messageText, context = null) => {
     if (!messageText || !messageText.trim()) return;
 
@@ -135,19 +151,130 @@ export function useCopilotConversation() {
 
     setMessages((prev) => [...prev, userMsg]);
     setIsTyping(true);
+    setStreamStatus(null);
     setError(null);
 
-    try {
-      const payload = {
-        message: trimmed,
-      };
-      if (activeConversationId) {
-        payload.conversation_id = activeConversationId;
-      }
-      if (context) {
-        payload.context = context;
-      }
+    const payload = {
+      message: trimmed,
+    };
+    if (activeConversationId) {
+      payload.conversation_id = activeConversationId;
+    }
+    if (context) {
+      payload.context = context;
+    }
 
+    if (typeof api.copilot.chatStream === 'function') {
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
+      const tempAssistantId = `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      let currentMessageId = tempAssistantId;
+      let streamedText = '';
+      let streamedMetadata = {};
+      let hasAssistantMessage = false;
+      let streamErrorMessage = null;
+      let donePayload = null;
+
+      const upsertAssistantMessage = (text, metadata, nextId = currentMessageId, isStreaming = true) => {
+        const prevId = currentMessageId;
+        currentMessageId = nextId;
+        hasAssistantMessage = true;
+        setMessages((prev) => {
+          const nextMsg = {
+            id: nextId,
+            role: 'assistant',
+            content: { text },
+            metadata: metadata || {},
+            isStreaming,
+            timestamp: new Date(),
+          };
+          const idx = prev.findIndex((m) => m.id === prevId || m.id === nextId);
+          if (idx === -1) {
+            return [...prev, nextMsg];
+          }
+          const copy = [...prev];
+          copy[idx] = nextMsg;
+          return copy;
+        });
+      };
+
+      try {
+        await api.copilot.chatStream(payload, {
+          signal: controller.signal,
+          onEvent: (eventName, data) => {
+            if (eventName === 'status') {
+              if (data?.phase === 'tool_start') {
+                setStreamStatus(data.label || `Running ${data.tool || 'tool'}...`);
+              } else if (data?.phase === 'tool_end') {
+                setStreamStatus(null);
+              }
+            } else if (eventName === 'citations') {
+              streamedMetadata = {
+                ...streamedMetadata,
+                citations: Array.isArray(data?.citations) ? data.citations : [],
+              };
+              upsertAssistantMessage(streamedText, streamedMetadata, currentMessageId, true);
+            } else if (eventName === 'token') {
+              setStreamStatus(null);
+              streamedText += data?.delta || '';
+              upsertAssistantMessage(streamedText, streamedMetadata, currentMessageId, true);
+            } else if (eventName === 'done') {
+              setStreamStatus(null);
+              donePayload = data || {};
+              const canonicalId = data?.message_id || currentMessageId;
+              const canonicalMeta = data?.metadata || streamedMetadata;
+              upsertAssistantMessage(streamedText, canonicalMeta, canonicalId, false);
+              if (data?.conversation_id && data.conversation_id !== activeConversationId) {
+                setActiveConversationId(data.conversation_id);
+                try {
+                  localStorage.setItem(getStorageKey(), data.conversation_id);
+                } catch {}
+                loadConversations();
+              }
+            } else if (eventName === 'error') {
+              setStreamStatus(null);
+              streamErrorMessage = data?.message || 'An unexpected streaming error occurred.';
+            }
+          },
+        });
+
+        if (streamErrorMessage) {
+          throw new Error(streamErrorMessage);
+        }
+        return donePayload;
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          if (hasAssistantMessage) {
+            upsertAssistantMessage(streamedText, streamedMetadata, currentMessageId, false);
+          }
+          return null;
+        }
+        console.error('Copilot stream message error:', err);
+        let errMsg = "I'm sorry, I encountered an error while processing your request. Please try again later.";
+        if (err.response?.data?.detail) {
+          errMsg = `Error: ${err.response.data.detail}`;
+        } else if (err.message) {
+          errMsg = `Error: ${err.message}`;
+        }
+        const errorBubble = {
+          id: `err-${Date.now()}`,
+          role: 'assistant',
+          content: { text: errMsg },
+          timestamp: new Date(),
+        };
+        setMessages((prev) => [...prev, errorBubble]);
+        setError(errMsg);
+      } finally {
+        if (streamAbortRef.current === controller) {
+          streamAbortRef.current = null;
+        }
+        setStreamStatus(null);
+        setIsTyping(false);
+      }
+      return null;
+    }
+
+    try {
       const response = await api.copilot.chat(payload);
 
       // If this was a new conversation, record its ID
@@ -230,12 +357,14 @@ export function useCopilotConversation() {
     isLoading,
     isLoadingHistory,
     isTyping,
+    streamStatus,
     error,
     totalConversations,
     loadConversations,
     selectConversation,
     startNewChat,
     sendMessage,
+    stopStreaming,
     deleteConversation,
     clearAllConversations,
   };

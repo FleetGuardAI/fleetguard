@@ -5,17 +5,23 @@ safe two-step operational task execution (e.g. Trip Scheduling),
 full database conversation persistence, and bounded short-term memory with rolling summarization.
 """
 
+import asyncio
+import copy
 import re
 import uuid
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Dict, Any, List, Optional, Tuple, Sequence
+from typing import AsyncIterator, Dict, Any, List, Optional, Tuple, Sequence
 from pydantic import ValidationError
 
 from config import settings
 from infrastructure.uow import AbstractUnitOfWork
-from infrastructure.llm.provider import LLMMessage, LLMValidationError
+from infrastructure.llm.provider import (
+    LLMMessage,
+    LLMServiceUnavailableError,
+    LLMValidationError,
+)
 from infrastructure.llm.openai_provider import OpenAIProvider
 from models.conversation import Conversation, ConversationMessage
 from schemas.copilot import (
@@ -37,7 +43,261 @@ from services.copilot_tools import (
 logger = logging.getLogger("fleetguard.services.copilot")
 
 MAX_TOOL_ITERATIONS = 6
+MAX_TURN_CITATIONS = 15
 _DELIMITER_ESCAPE_RE = re.compile(r"<(/?)untrusted_fleet_data\b", re.IGNORECASE)
+_CITATION_REF_RE = re.compile(r"\[E(\d+)\]")
+_EXACT_CIT_REF_RE = re.compile(r"^\[E(\d+)\]$")
+_UUID_RE = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+    re.IGNORECASE,
+)
+_PARTIAL_UUID_TAIL_RE = re.compile(
+    r"(?<![0-9a-zA-Z\-])"
+    r"[0-9a-f]{1,8}(?:-[0-9a-f]{0,4}(?:-[0-9a-f]{0,4}(?:-[0-9a-f]{0,4}(?:-[0-9a-f]{0,11})?)?)?)?$",
+    re.IGNORECASE,
+)
+_TOOL_STATUS_LABELS: Dict[str, str] = {
+    "get_vehicle_location": "Checking vehicle locations...",
+    "list_drivers": "Checking driver availability...",
+    "get_vehicle_summary": "Inspecting vehicle summary...",
+    "get_vehicle_details": "Running vehicle diagnostics...",
+    "list_expenses": "Reviewing expense records...",
+    "get_fleet_health": "Evaluating fleet health...",
+    "get_fleet_anomalies": "Checking fuel anomalies...",
+    "analyze_fuel_efficiency": "Analyzing fuel efficiency...",
+    "get_maintenance_priorities": "Checking maintenance priorities...",
+    "analyze_trip_performance": "Analyzing trip performance...",
+    "get_data_quality_findings": "Auditing fleet data quality...",
+    "investigate_vehicle_issue": "Investigating vehicle across fuel, trips & maintenance...",
+}
+
+
+class StreamingCitationGuard:
+    """
+    Incremental lookahead guard for SSE token streaming:
+    - Holds `[` brackets up to 8 chars until `]` so split `[E1]` passes and `[E99]` is stripped.
+    - Holds trailing partial UUID prefixes up to 35 chars so split raw UUIDs map to `[E#]` or
+      `[unverified-id-removed]`.
+    """
+
+    def __init__(
+        self,
+        verified_by_ref: Optional[Dict[str, Dict[str, Any]]] = None,
+        ref_by_event_id: Optional[Dict[str, str]] = None,
+    ) -> None:
+        self.verified_by_ref: Dict[str, Dict[str, Any]] = verified_by_ref or {}
+        self.ref_by_event_id: Dict[str, str] = ref_by_event_id or {}
+        self.cited_refs: set[str] = set()
+        self._buf: str = ""
+
+    def _replace_uuids(self, segment: str) -> str:
+        def _repl(match: re.Match) -> str:
+            mapped_ref = self.ref_by_event_id.get(match.group(0).lower())
+            if mapped_ref and mapped_ref in self.verified_by_ref:
+                self.cited_refs.add(mapped_ref)
+                return f"[{mapped_ref}]"
+            return "[unverified-id-removed]"
+
+        return _UUID_RE.sub(_repl, segment)
+
+    def _drain(self, final: bool = False) -> str:
+        out: List[str] = []
+        while self._buf:
+            br_idx = self._buf.find("[")
+            if br_idx != 0:
+                segment = self._buf if br_idx == -1 else self._buf[:br_idx]
+                replaced = self._replace_uuids(segment)
+                if br_idx != -1:
+                    out.append(replaced)
+                    self._buf = self._buf[br_idx:]
+                    continue
+
+                if final:
+                    out.append(replaced)
+                    self._buf = ""
+                    break
+
+                tail_match = _PARTIAL_UUID_TAIL_RE.search(replaced)
+                if tail_match and not replaced.endswith("]"):
+                    cut = tail_match.start()
+                    if cut > 0:
+                        out.append(replaced[:cut])
+                    self._buf = replaced[cut:]
+                else:
+                    out.append(replaced)
+                    self._buf = ""
+                break
+
+            # self._buf starts with '['
+            end_idx = self._buf.find("]", 1, 8)
+            next_open = self._buf.find("[", 1, end_idx if end_idx != -1 else 8)
+            if next_open != -1:
+                out.append(self._buf[:next_open])
+                self._buf = self._buf[next_open:]
+                continue
+
+            if end_idx != -1:
+                candidate = self._buf[: end_idx + 1]
+                self._buf = self._buf[end_idx + 1 :]
+                cit_match = _EXACT_CIT_REF_RE.match(candidate)
+                if cit_match:
+                    ref = f"E{cit_match.group(1)}"
+                    if ref in self.verified_by_ref:
+                        self.cited_refs.add(ref)
+                        out.append(candidate)
+                    # else drop hallucinated [E#]
+                else:
+                    out.append(candidate)
+                continue
+
+            if final or len(self._buf) >= 8:
+                out.append(self._buf[0])
+                self._buf = self._buf[1:]
+                continue
+
+            break
+
+        return "".join(out)
+
+    def feed(self, delta: Optional[str]) -> str:
+        if not delta:
+            return ""
+        self._buf += delta
+        return self._drain(final=False)
+
+    def flush(self) -> str:
+        if not self._buf:
+            return ""
+        return self._drain(final=True)
+
+
+class _TurnCitationRegistry:
+    """Turn-scoped registry for verified event citations and prose verification."""
+
+    def __init__(self, max_citations: int = MAX_TURN_CITATIONS) -> None:
+        self.max_citations = max_citations
+        self.verified_by_ref: Dict[str, Dict[str, Any]] = {}
+        self.ref_by_event_id: Dict[str, str] = {}
+
+    def register(self, citation: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        raw_id = str(citation.get("event_id") or "").strip()
+        if not raw_id:
+            return None
+        norm_id = raw_id.lower()
+        if norm_id in self.ref_by_event_id:
+            ref = self.ref_by_event_id[norm_id]
+            entry = self.verified_by_ref[ref]
+        else:
+            if len(self.verified_by_ref) >= self.max_citations:
+                return None
+            ref = f"E{len(self.verified_by_ref) + 1}"
+            self.ref_by_event_id[norm_id] = ref
+            entry = {
+                "ref": ref,
+                "event_id": raw_id,
+                "event_type": str(citation.get("event_type") or ""),
+                "occurred_at": citation.get("occurred_at"),
+                "verification_status": str(citation.get("verification_status") or ""),
+                "label": citation.get("label"),
+            }
+            self.verified_by_ref[ref] = entry
+
+        return {
+            "ref": ref,
+            "type": entry["event_type"],
+            "at": entry["occurred_at"],
+            "status": entry["verification_status"],
+        }
+
+    def _compact_citation_list(self, citations: Any) -> List[Dict[str, Any]]:
+        if not isinstance(citations, list):
+            return []
+        compacted: List[Dict[str, Any]] = []
+        for cit in citations:
+            if isinstance(cit, dict):
+                compact = self.register(cit)
+                if compact is not None:
+                    compacted.append(compact)
+        return compacted
+
+    def harvest_and_compact(self, parsed_res: Any) -> str:
+        if not isinstance(parsed_res, dict):
+            return json.dumps(parsed_res)
+
+        llm_copy = copy.deepcopy(parsed_res)
+
+        for key in ("findings", "anomalies", "key_findings"):
+            items = llm_copy.get(key)
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict) and isinstance(item.get("citations"), list):
+                        item["citations"] = self._compact_citation_list(item["citations"])
+
+        if isinstance(llm_copy.get("citations"), list):
+            llm_copy["citations"] = self._compact_citation_list(llm_copy["citations"])
+
+        rel_items = llm_copy.get("related_evidence")
+        if isinstance(rel_items, list):
+            for ev_item in rel_items:
+                if not isinstance(ev_item, dict):
+                    continue
+                if ev_item.get("event_id"):
+                    compact = self.register({
+                        "event_id": ev_item.get("event_id"),
+                        "event_type": ev_item.get("event_type") or ev_item.get("type") or "",
+                        "occurred_at": ev_item.get("occurred_at"),
+                        "verification_status": ev_item.get("verification_status") or ev_item.get("status") or "",
+                        "label": ev_item.get("label"),
+                    })
+                    ev_item.pop("event_id", None)
+                    ev_item.pop("event_type", None)
+                    ev_item.pop("occurred_at", None)
+                    ev_item.pop("verification_status", None)
+                    if compact is not None:
+                        ev_item["citation"] = compact
+                if isinstance(ev_item.get("citations"), list):
+                    ev_item["citations"] = self._compact_citation_list(ev_item["citations"])
+
+        return json.dumps(llm_copy)
+
+    def guard_prose(self, text: str) -> Tuple[str, List[Dict[str, Any]]]:
+        if not text:
+            citations_meta = [
+                {**entry, "cited_in_prose": False}
+                for entry in self.verified_by_ref.values()
+            ]
+            return "", citations_meta
+
+        def _replace_uuid(match: re.Match) -> str:
+            raw_uid = match.group(0)
+            mapped_ref = self.ref_by_event_id.get(raw_uid.lower())
+            if mapped_ref:
+                return f"[{mapped_ref}]"
+            return "[unverified-id-removed]"
+
+        guarded = _UUID_RE.sub(_replace_uuid, text)
+
+        def _replace_cit_ref(match: re.Match) -> str:
+            ref = f"E{match.group(1)}"
+            if ref in self.verified_by_ref:
+                return match.group(0)
+            return ""
+
+        guarded = _CITATION_REF_RE.sub(_replace_cit_ref, guarded)
+        guarded = re.sub(r"[ \t]{2,}", " ", guarded)
+        guarded = re.sub(r"[ \t]+([.,;:!?])", r"\1", guarded)
+        guarded = guarded.strip()
+
+        cited_refs = {
+            f"E{m.group(1)}"
+            for m in _CITATION_REF_RE.finditer(guarded)
+            if f"E{m.group(1)}" in self.verified_by_ref
+        }
+        citations_meta = [
+            {**entry, "cited_in_prose": ref in cited_refs}
+            for ref, entry in self.verified_by_ref.items()
+        ]
+        return guarded, citations_meta
 
 
 def wrap_untrusted_data(value: Any, source: Optional[str] = None) -> str:
@@ -65,13 +325,14 @@ Core Responsibilities:
 - Retrieve real-time and historical fleet information grounded strictly in FleetGuard database records.
 - Investigate vehicles, driver availability, trips, telemetry, maintenance, and expenses.
 - Resolve informal entity names (e.g., "Truck 02", "Tata Signa", "0089", "Joginder") using available tools.
-- Assist users in scheduling trips via a safe two-step proposal and confirmation workflow.
+- Provide read-only operational analysis and direct users to the FleetGuard dashboard UI for any create, update, or delete actions.
 
 Operational Rules & Grounding Constraints:
 1. Grounding in Real Data & Tool Calling:
    - Never fabricate or assume vehicle IDs, registration numbers, GPS coordinates, timestamps, drivers, diagnostics, expenses, or trip IDs.
    - Always fetch factual data via tools before answering.
    - When calling tools with optional parameters (e.g. `search`, `is_active`, `status`, `limit`), omit them, pass valid defaults, or pass null if you do not wish to filter by that field.
+   - When citing an event from tool output, use its exact bracketed ref (e.g. `[E1]`) and never invent refs or print raw UUIDs.
 
 2. Fleet Telemetry & Location Inquiries (Operational Freshness Standard):
    - When asked where a truck is or about vehicle locations, call `get_vehicle_location(query=...)` or `get_vehicle_location(query="all")`.
@@ -106,12 +367,13 @@ Operational Rules & Grounding Constraints:
 
 8. Presentation & Anti-Duplication:
    - Format responses in clean, professional Markdown (bullet points, bold labels, readable text).
-   - The UI automatically renders dedicated interactive cards for structured data (such as vehicle location cards, driver availability cards, trip proposals, and intelligence finding cards).
-   - CRITICAL ANTI-DUPLICATION RULE: Do NOT generate an ASCII or markdown table if structured cards (locations, drivers, proposals, findings) are returned for those entities. Provide only a concise explanatory summary or bullet list so the user never sees duplicate tables and cards.
+   - The UI automatically renders dedicated interactive cards for structured data (such as vehicle location cards, driver availability cards, and intelligence finding cards).
+   - CRITICAL ANTI-DUPLICATION RULE: Do NOT generate an ASCII or markdown table if structured cards (locations, drivers, findings) are returned for those entities. Provide only a concise explanatory summary or bullet list so the user never sees duplicate tables and cards.
    - Do not output raw JSON data, tool schemas, or internal reasoning to the user.
 
 9. Evidence-Grounded Fleet Intelligence (P3):
    - You have specialized tools to evaluate fleet operational health:
+     * `investigate_vehicle_issue`: Composite diagnostic tool synthesizing fuel, trips, maintenance, live GPS/odometer telemetry, and operational memory for a single vehicle. Whenever the user asks "why" about a specific vehicle (e.g. fuel spike, trip delays, or overall performance), prefer `investigate_vehicle_issue` first before drawing conclusions.
      * `get_fleet_health`: Overall fleet overview with telemetry freshness, maintenance due status, delayed trips, and top findings.
      * `get_fleet_anomalies`: Ranked operational anomalies and threshold violations with supporting evidence.
      * `analyze_fuel_efficiency`: Comprehensive fuel spend and paired km/L / L/100km consumption analysis without double-counting expenses.
@@ -373,14 +635,14 @@ class CopilotService:
     def _slice_safe_context_window(
         cls,
         messages: Sequence[Any],
-        max_window: int = 20,
+        max_window: int = 24,
         max_messages: Optional[int] = None,
         max_tokens: Optional[int] = None
     ) -> Tuple[List[Any], List[Any]]:
         """
         Splits messages into (older, recent) such that:
         1. The recent window does not exceed max_window / max_messages.
-        2. The estimated token budget does not exceed max_tokens (default 4000).
+        2. The estimated token budget does not exceed max_tokens (default 12000).
         3. Provider tool-call / tool-result sequences are never severed.
            - An assistant message with tool_calls and its matching tool-result messages
              form an atomic block. They are either both kept in recent or both moved to older.
@@ -391,7 +653,7 @@ class CopilotService:
             return [], []
 
         limit = max_messages if max_messages is not None else max_window
-        token_budget = max_tokens if max_tokens is not None else 4000
+        token_budget = max_tokens if max_tokens is not None else 12000
 
         # Step 1: Initial window based on message count limit
         split_idx = max(0, len(msg_list) - limit)
@@ -469,7 +731,11 @@ class CopilotService:
                 ),
                 LLMMessage(role="user", content=base_prompt)
             ]
-            res = await self.llm.chat(summary_msgs, temperature=0.0)
+            res = await self.llm.chat(
+                summary_msgs,
+                temperature=0.0,
+                max_tokens=getattr(settings, "COPILOT_MAX_SUMMARY_TOKENS", 250),
+            )
             summary_text = res.message.content.strip() if res.message.content else None
             return summary_text or existing_summary
         except Exception as e:
@@ -493,19 +759,16 @@ class CopilotService:
             tool_calls=m.tool_calls
         )
 
-    # --------------------------------------------------------------------------
-    # CHAT EXECUTION
-    # --------------------------------------------------------------------------
+    async def _commit_uow(self) -> None:
+        if hasattr(self.uow, "commit") and callable(self.uow.commit):
+            await self.uow.commit()
+        elif hasattr(self.uow, "session") and hasattr(self.uow.session, "commit") and callable(self.uow.session.commit):
+            await self.uow.session.commit()
 
-    async def chat(self, request: CopilotChatRequest) -> CopilotChatResponse:
-        """
-        Processes a chat request:
-        1. Resolves or initializes persistent conversation.
-        2. Persists the user's message immediately.
-        3. Constructs bounded LLM context with rolling summary of older context.
-        4. Executes tool calls via CopilotToolExecutor.
-        5. Persists assistant response and structured metadata.
-        """
+    async def _prepare_chat_context(
+        self,
+        request: CopilotChatRequest,
+    ) -> Tuple[str, List[LLMMessage]]:
         conv_id = request.conversation_id or str(uuid.uuid4())
 
         # 1. Resolve or Create Conversation
@@ -517,10 +780,8 @@ class CopilotService:
 
         if not conv:
             if request.conversation_id:
-                # Client passed conversation_id that does not exist or belongs to another user/company
                 raise PermissionError("Conversation not found or unauthorized access.")
-            
-            # Derive human-readable title from user message
+
             title = request.message.strip().split("\n")[0][:45] or "New Conversation"
             conv = await self.uow.repositories.conversation.create_conversation(
                 conversation_id=conv_id,
@@ -529,7 +790,6 @@ class CopilotService:
                 title=title
             )
         elif conv.title == "New Conversation" and request.message.strip():
-            # Update default title with first actual message
             derived = request.message.strip().split("\n")[0][:45]
             await self.uow.repositories.conversation.update_title(
                 conv_id, self.user_id, self.company_id, derived
@@ -556,7 +816,7 @@ class CopilotService:
             user_message_content = context_str + user_message_content
 
         # 3. Persist User Message Immediately
-        user_msg_record = await self.uow.repositories.conversation.add_message(
+        await self.uow.repositories.conversation.add_message(
             conversation_id=conv_id,
             role="user",
             content=user_message_content,
@@ -565,17 +825,13 @@ class CopilotService:
                 "context": request.context.model_dump() if request.context else None
             }
         )
-        # Commit user message immediately to guarantee persistence even if downstream LLM fails
-        if hasattr(self.uow, "commit") and callable(self.uow.commit):
-            await self.uow.commit()
-        elif hasattr(self.uow, "session") and hasattr(self.uow.session, "commit") and callable(self.uow.session.commit):
-            await self.uow.session.commit()
+        await self._commit_uow()
 
         # 4. Fetch Full Persisted Transcripts and Construct Bounded Model Context
         all_db_msgs = await self.uow.repositories.conversation.get_messages(conv_id)
 
-        max_window = getattr(settings, "COPILOT_MAX_CONTEXT_MESSAGES", 20)
-        max_tokens = getattr(settings, "COPILOT_MAX_CONTEXT_TOKENS", 4000)
+        max_window = getattr(settings, "COPILOT_MAX_CONTEXT_MESSAGES", 24)
+        max_tokens = getattr(settings, "COPILOT_MAX_CONTEXT_TOKENS", 12000)
         older_msgs, recent_msgs = self._slice_safe_context_window(
             messages=all_db_msgs,
             max_window=max_window,
@@ -591,7 +847,7 @@ class CopilotService:
                 await self.uow.repositories.conversation.update_summary(
                     conv_id, self.user_id, self.company_id, active_summary
                 )
-                await self.uow.commit()
+                await self._commit_uow()
 
         # 6. Assemble LLM Messages
         llm_messages: List[LLMMessage] = []
@@ -606,21 +862,124 @@ class CopilotService:
             system_content += f"\n\n[Summary of earlier conversation context]:\n{wrap_untrusted_data(active_summary, source='summary')}\n"
 
         llm_messages.append(LLMMessage(role="system", content=system_content))
-
         for db_m in recent_msgs:
             llm_messages.append(self._to_llm_message(db_m))
 
-        # 7. Multi-turn Tool Calling Loop
-        iterations = 0
-        tools_used = []
-        structured_metadata: Dict[str, Any] = {
+        return conv_id, llm_messages
+
+    async def _execute_tool_call(
+        self,
+        tool_call_model: LLMToolCall,
+        conv_id: str,
+        tools_used: List[str],
+        structured_metadata: Dict[str, Any],
+        citation_registry: _TurnCitationRegistry,
+    ) -> LLMMessage:
+        func_name = tool_call_model.function.name
+        raw_args_str = tool_call_model.function.arguments
+        parse_error: Optional[str] = None
+        try:
+            parsed_args = json.loads(raw_args_str) if raw_args_str else {}
+            if not isinstance(parsed_args, dict):
+                parse_error = "Tool arguments must decode to a JSON object."
+                args: Dict[str, Any] = {}
+            else:
+                args = parsed_args
+        except (json.JSONDecodeError, TypeError):
+            parse_error = "Malformed JSON in tool arguments."
+            args = {}
+
+        tools_used.append(func_name)
+
+        if parse_error:
+            tool_result_str = json.dumps({"error": "Validation Error", "message": parse_error})
+            llm_tool_result_str = tool_result_str
+        else:
+            try:
+                tool_result_str = redact_tool_result_json(
+                    await self.executor.execute(func_name, args)
+                )
+                llm_tool_result_str = tool_result_str
+
+                try:
+                    parsed_res = json.loads(tool_result_str)
+                    if func_name == "get_vehicle_location":
+                        if parsed_res.get("locations"):
+                            structured_metadata["locations"].extend(parsed_res["locations"])
+                        else:
+                            structured_metadata["locations"].append(parsed_res)
+                    elif func_name == "list_drivers" and parsed_res.get("drivers"):
+                        structured_metadata["drivers"] = parsed_res["drivers"]
+                    elif func_name == "get_fleet_health":
+                        structured_metadata["fleet_health"] = parsed_res
+                        if parsed_res.get("key_findings"):
+                            structured_metadata["intelligence_findings"].extend(parsed_res["key_findings"])
+                    elif func_name in (
+                        "get_fleet_anomalies",
+                        "analyze_fuel_efficiency",
+                        "get_maintenance_priorities",
+                        "analyze_trip_performance",
+                        "get_data_quality_findings",
+                        "investigate_vehicle_issue",
+                    ):
+                        findings = parsed_res.get("anomalies") or parsed_res.get("findings") or []
+                        if findings:
+                            structured_metadata["intelligence_findings"].extend(findings)
+
+                    llm_tool_result_str = citation_registry.harvest_and_compact(parsed_res)
+                except Exception:
+                    pass
+            except Exception as e:
+                logger.error(f"Error executing tool {func_name}: {e}", exc_info=True)
+                tool_result_str = json.dumps({"error": f"Failed to execute tool {func_name}."})
+                llm_tool_result_str = tool_result_str
+
+        await self.uow.repositories.conversation.add_message(
+            conversation_id=conv_id,
+            role="tool",
+            content=tool_result_str,
+            tool_call_id=tool_call_model.id,
+            name=func_name,
+        )
+
+        return LLMMessage(
+            role="tool",
+            content=wrap_untrusted_data(llm_tool_result_str, source=f"tool_{func_name}"),
+            tool_call_id=tool_call_model.id,
+            name=func_name,
+        )
+
+    @staticmethod
+    def _empty_structured_metadata() -> Dict[str, Any]:
+        return {
             "proposals": [],
             "locations": [],
             "drivers": [],
             "action_executed": False,
             "intelligence_findings": [],
-            "fleet_health": None
+            "fleet_health": None,
+            "citations": [],
         }
+
+    # --------------------------------------------------------------------------
+    # CHAT EXECUTION
+    # --------------------------------------------------------------------------
+
+    async def chat(self, request: CopilotChatRequest) -> CopilotChatResponse:
+        """
+        Processes a chat request:
+        1. Resolves or initializes persistent conversation.
+        2. Persists the user's message immediately.
+        3. Constructs bounded LLM context with rolling summary of older context.
+        4. Executes tool calls via CopilotToolExecutor.
+        5. Persists assistant response and structured metadata.
+        """
+        conv_id, llm_messages = await self._prepare_chat_context(request)
+
+        iterations = 0
+        tools_used: List[str] = []
+        citation_registry = _TurnCitationRegistry(max_citations=MAX_TURN_CITATIONS)
+        structured_metadata = self._empty_structured_metadata()
 
         while iterations < MAX_TOOL_ITERATIONS:
             iterations += 1
@@ -640,10 +999,8 @@ class CopilotService:
             llm_messages.append(ai_msg)
 
             if not validated_ai_msg.tool_calls:
-                # Final response reached
                 break
 
-            # Persist intermediate assistant tool call to database
             await self.uow.repositories.conversation.add_message(
                 conversation_id=conv_id,
                 role="assistant",
@@ -651,75 +1008,19 @@ class CopilotService:
                 tool_calls=[tc.model_dump() for tc in validated_ai_msg.tool_calls]
             )
 
-            # Execute each validated requested tool
             for tool_call_model in validated_ai_msg.tool_calls:
-                func_name = tool_call_model.function.name
-                raw_args_str = tool_call_model.function.arguments
-                parse_error: Optional[str] = None
-                try:
-                    parsed_args = json.loads(raw_args_str) if raw_args_str else {}
-                    if not isinstance(parsed_args, dict):
-                        parse_error = "Tool arguments must decode to a JSON object."
-                        args: Dict[str, Any] = {}
-                    else:
-                        args = parsed_args
-                except (json.JSONDecodeError, TypeError):
-                    parse_error = "Malformed JSON in tool arguments."
-                    args = {}
-
-                tools_used.append(func_name)
-
-                if parse_error:
-                    tool_result_str = json.dumps({"error": "Validation Error", "message": parse_error})
-                else:
-                    try:
-                        tool_result_str = redact_tool_result_json(
-                            await self.executor.execute(func_name, args)
-                        )
-
-                        # Extract structured cards for UI presentation
-                        try:
-                            parsed_res = json.loads(tool_result_str)
-                            if func_name == "get_vehicle_location":
-                                if parsed_res.get("locations"):
-                                    structured_metadata["locations"].extend(parsed_res["locations"])
-                                else:
-                                    structured_metadata["locations"].append(parsed_res)
-                            elif func_name == "list_drivers" and parsed_res.get("drivers"):
-                                structured_metadata["drivers"] = parsed_res["drivers"]
-                            elif func_name == "get_fleet_health":
-                                structured_metadata["fleet_health"] = parsed_res
-                                if parsed_res.get("key_findings"):
-                                    structured_metadata["intelligence_findings"].extend(parsed_res["key_findings"])
-                            elif func_name in ("get_fleet_anomalies", "analyze_fuel_efficiency", "get_maintenance_priorities", "analyze_trip_performance", "get_data_quality_findings"):
-                                findings = parsed_res.get("anomalies") or parsed_res.get("findings") or []
-                                if findings:
-                                    structured_metadata["intelligence_findings"].extend(findings)
-                        except Exception:
-                            pass
-                    except Exception as e:
-                        logger.error(f"Error executing tool {func_name}: {e}", exc_info=True)
-                        tool_result_str = json.dumps({"error": f"Failed to execute tool {func_name}."})
-
-                # Persist sanitized tool execution result
-                await self.uow.repositories.conversation.add_message(
-                    conversation_id=conv_id,
-                    role="tool",
-                    content=tool_result_str,
-                    tool_call_id=tool_call_model.id,
-                    name=func_name
+                tool_msg = await self._execute_tool_call(
+                    tool_call_model=tool_call_model,
+                    conv_id=conv_id,
+                    tools_used=tools_used,
+                    structured_metadata=structured_metadata,
+                    citation_registry=citation_registry,
                 )
+                llm_messages.append(tool_msg)
 
-                # Append delimiter-wrapped tool result to working LLM message queue
-                llm_messages.append(LLMMessage(
-                    role="tool",
-                    content=wrap_untrusted_data(tool_result_str, source=f"tool_{func_name}"),
-                    tool_call_id=tool_call_model.id,
-                    name=func_name
-                ))
-
-        # 8. Persist Final Assistant Response
-        final_answer = llm_messages[-1].content or ""
+        raw_final_answer = llm_messages[-1].content or ""
+        final_answer, verified_citations = citation_registry.guard_prose(raw_final_answer)
+        structured_metadata["citations"] = verified_citations
         metadata = {
             "tools_used": tools_used,
             **structured_metadata
@@ -731,13 +1032,202 @@ class CopilotService:
             content=final_answer,
             message_metadata=metadata
         )
-        if hasattr(self.uow, "commit") and callable(self.uow.commit):
-            await self.uow.commit()
-        elif hasattr(self.uow, "session") and hasattr(self.uow.session, "commit") and callable(self.uow.session.commit):
-            await self.uow.session.commit()
+        await self._commit_uow()
 
         return CopilotChatResponse(
             message=final_answer,
             conversation_id=conv_id,
             metadata=metadata
         )
+
+    async def chat_stream(self, request: CopilotChatRequest) -> AsyncIterator[Dict[str, Any]]:
+        """
+        Streams Copilot execution as typed SSE events:
+          - status: {"phase": "tool_start"|"tool_end", "tool": ..., "label": ...}
+          - citations: {"citations": [...]}
+          - token: {"delta": str}
+          - done: {"conversation_id": ..., "message_id": ..., "metadata": ...}
+          - error: {"code": ..., "message": ...}
+        """
+        try:
+            conv_id, llm_messages = await self._prepare_chat_context(request)
+
+            iterations = 0
+            tools_used: List[str] = []
+            citation_registry = _TurnCitationRegistry(max_citations=MAX_TURN_CITATIONS)
+            structured_metadata = self._empty_structured_metadata()
+            citations_emitted = False
+            streamed_parts: List[str] = []
+            active_guard: Optional[StreamingCitationGuard] = None
+
+            while iterations < MAX_TOOL_ITERATIONS:
+                iterations += 1
+                turn_tool_calls: Optional[List[Dict[str, Any]]] = None
+                turn_raw_text: List[str] = []
+                turn_guard: Optional[StreamingCitationGuard] = None
+
+                async for chunk in self.llm.chat_stream(llm_messages, tools=COPILOT_TOOLS_DEFINITION):
+                    chunk_type = chunk.get("type")
+                    if chunk_type == "token":
+                        delta = chunk.get("delta") or ""
+                        if not delta:
+                            continue
+                        turn_raw_text.append(delta)
+
+                        if not citations_emitted and citation_registry.verified_by_ref:
+                            yield {
+                                "event": "citations",
+                                "data": {"citations": list(citation_registry.verified_by_ref.values())},
+                            }
+                            citations_emitted = True
+
+                        if turn_guard is None:
+                            turn_guard = StreamingCitationGuard(
+                                verified_by_ref=citation_registry.verified_by_ref,
+                                ref_by_event_id=citation_registry.ref_by_event_id,
+                            )
+                        safe_delta = turn_guard.feed(delta)
+                        if safe_delta:
+                            streamed_parts.append(safe_delta)
+                            yield {"event": "token", "data": {"delta": safe_delta}}
+                    elif chunk_type == "tool_calls":
+                        turn_tool_calls = chunk.get("tool_calls") or None
+
+                raw_turn_content = "".join(turn_raw_text)
+                try:
+                    validated_ai_msg = LLMChatOutput.model_validate({
+                        "role": "assistant",
+                        "content": raw_turn_content,
+                        "tool_calls": turn_tool_calls,
+                    })
+                except ValidationError as ve:
+                    logger.warning(f"Structured LLM stream output validation failed: {ve}")
+                    raise LLMValidationError("The AI provider returned a malformed tool-call response.") from ve
+
+                llm_messages.append(
+                    LLMMessage(
+                        role="assistant",
+                        content=validated_ai_msg.content,
+                        tool_calls=turn_tool_calls,
+                    )
+                )
+
+                if not validated_ai_msg.tool_calls:
+                    active_guard = turn_guard
+                    if turn_guard is not None:
+                        tail = turn_guard.flush()
+                        if tail:
+                            streamed_parts.append(tail)
+                            yield {"event": "token", "data": {"delta": tail}}
+                    break
+
+                await self.uow.repositories.conversation.add_message(
+                    conversation_id=conv_id,
+                    role="assistant",
+                    content=validated_ai_msg.content,
+                    tool_calls=[tc.model_dump() for tc in validated_ai_msg.tool_calls],
+                )
+
+                for tool_call_model in validated_ai_msg.tool_calls:
+                    func_name = tool_call_model.function.name
+                    label = _TOOL_STATUS_LABELS.get(func_name, f"Running {func_name}...")
+                    yield {
+                        "event": "status",
+                        "data": {"phase": "tool_start", "tool": func_name, "label": label},
+                    }
+                    tool_msg = await self._execute_tool_call(
+                        tool_call_model=tool_call_model,
+                        conv_id=conv_id,
+                        tools_used=tools_used,
+                        structured_metadata=structured_metadata,
+                        citation_registry=citation_registry,
+                    )
+                    llm_messages.append(tool_msg)
+                    yield {
+                        "event": "status",
+                        "data": {"phase": "tool_end", "tool": func_name},
+                    }
+
+            if not citations_emitted and citation_registry.verified_by_ref:
+                yield {
+                    "event": "citations",
+                    "data": {"citations": list(citation_registry.verified_by_ref.values())},
+                }
+
+            cited_refs = active_guard.cited_refs if active_guard is not None else set()
+            final_answer = "".join(streamed_parts).strip()
+            verified_citations = [
+                {**entry, "cited_in_prose": ref in cited_refs}
+                for ref, entry in citation_registry.verified_by_ref.items()
+            ]
+            structured_metadata["citations"] = verified_citations
+            metadata = {
+                "tools_used": tools_used,
+                **structured_metadata,
+            }
+
+            assistant_msg = await self.uow.repositories.conversation.add_message(
+                conversation_id=conv_id,
+                role="assistant",
+                content=final_answer,
+                message_metadata=metadata,
+            )
+            await self._commit_uow()
+
+            yield {
+                "event": "done",
+                "data": {
+                    "conversation_id": conv_id,
+                    "message_id": assistant_msg.id,
+                    "metadata": metadata,
+                },
+            }
+        except asyncio.CancelledError:
+            try:
+                await self.uow.rollback()
+            except Exception:
+                pass
+            raise
+        except PermissionError as pe:
+            logger.warning(f"Unauthorized or invalid conversation access in stream: {pe}")
+            try:
+                await self.uow.rollback()
+            except Exception:
+                pass
+            yield {
+                "event": "error",
+                "data": {"code": "not_found", "message": "Conversation not found or unauthorized access."},
+            }
+        except LLMValidationError as ve:
+            logger.error(f"Provider validation failure in stream: {ve}", exc_info=True)
+            try:
+                await self.uow.rollback()
+            except Exception:
+                pass
+            yield {
+                "event": "error",
+                "data": {"code": "llm_validation_error", "message": str(ve)},
+            }
+        except LLMServiceUnavailableError as se:
+            logger.error(f"LLM unavailable in stream: {se}", exc_info=True)
+            try:
+                await self.uow.rollback()
+            except Exception:
+                pass
+            yield {
+                "event": "error",
+                "data": {"code": "llm_unavailable", "message": str(se)},
+            }
+        except Exception as e:
+            logger.error(f"Unexpected error in Copilot stream: {e}", exc_info=True)
+            try:
+                await self.uow.rollback()
+            except Exception:
+                pass
+            yield {
+                "event": "error",
+                "data": {
+                    "code": "internal_error",
+                    "message": "An unexpected error occurred while communicating with the Copilot service.",
+                },
+            }

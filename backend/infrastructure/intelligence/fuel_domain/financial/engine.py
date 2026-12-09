@@ -7,7 +7,7 @@ from models.derived_fuel_metrics import DerivedFuelMetric, FuelMetricType
 from models.entity_baseline import EntityBaseline, BaselineStatus
 from models.fuel_anomaly import FuelAnomaly, AnomalyStatus, AnomalyDirection
 from models.fuel_financial_impact import FuelFinancialImpact, FuelPriceSource
-from models.operational_event import OperationalEvent, EventType
+from models.operational_event import OperationalEvent, EventType, EntityType
 from infrastructure.intelligence.fuel_domain.financial.schemas import FuelFinancialImpactResult
 from infrastructure.intelligence.core.financial import GenericFinancialImpactEngine
 
@@ -76,6 +76,21 @@ class FuelFinancialImpactEngine:
         
         # We need exactly the ones that match event_ids
         source_events = [e for e in all_events if str(e.id) in event_ids and e.event_type == EventType.FUEL_FILLED]
+        if len(source_events) != len(event_ids):
+            vehicle_repo = getattr(uow.repositories, "vehicle", None)
+            if vehicle_repo is not None and isinstance(observation.entity_id, str) and not observation.entity_id.isdigit():
+                vehicle = await vehicle_repo.get_vehicle_by_registration(observation.entity_id)
+                if vehicle and isinstance(getattr(vehicle, "id", None), int):
+                    canonical_events = await uow.repositories.operational_event.list_events_by_entity(
+                        entity_type=EntityType.VEHICLE,
+                        entity_id=str(vehicle.id),
+                        limit=1000,
+                    )
+                    seen_ids = {str(e.id) for e in source_events}
+                    source_events.extend(
+                        e for e in canonical_events
+                        if str(e.id) in event_ids and e.event_type == EventType.FUEL_FILLED and str(e.id) not in seen_ids
+                    )
         
         if len(source_events) != len(event_ids):
             return FuelFinancialImpactResult(

@@ -12,11 +12,8 @@ export function useOwnerWebSocket(onEvent, enabled = true) {
   useEffect(() => {
     if (!enabled) return;
     const user = getStoredUser();
-    const companyId = user?.company_id;
-    const token =
-      localStorage.getItem('fleetguard_token') ||
-      sessionStorage.getItem('fleetguard_token');
-    if (!companyId || !token) return;
+    const companyId = user?.company_id || user?.company?.id;
+    if (!companyId) return;
 
     const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim();
     let wsBase = '';
@@ -36,7 +33,7 @@ export function useOwnerWebSocket(onEvent, enabled = true) {
     const connect = () => {
       if (closed) return;
       try {
-        ws = new WebSocket(`${wsBase}/api/v1/ws/fleet/${companyId}?token=${encodeURIComponent(token)}`);
+        ws = new WebSocket(`${wsBase}/api/v1/ws/fleet/${companyId}`);
         ws.onopen = () => {
           pingTimer = setInterval(() => {
             if (ws && ws.readyState === WebSocket.OPEN) {

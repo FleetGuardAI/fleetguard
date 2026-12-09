@@ -4,12 +4,14 @@ Represents the authoritative financial records projection of fleet operations.
 """
 
 import enum
+import uuid
 from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import (
-    Integer, String, Float, DateTime, Enum, Text, JSON
+    Integer, String, Float, DateTime, Enum, Text, JSON, ForeignKey
 )
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -146,6 +148,13 @@ class Expense(Base):
     submitted_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="Identity/role of submitter (driver_{id}, owner, admin)")
     origin_type: Mapped[str] = mapped_column(String(100), nullable=False, default="driver_app")
     origin_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    operational_event_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("operational_events.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="Link to originating or approving OperationalEvent in OES",
+    )
     
     # Approval/Rejection Tracking
     reviewed_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="User ID of the reviewer")

@@ -38,7 +38,7 @@ class AdminLogin(BaseModel):
     password: str
 
 class Token(BaseModel):
-    access_token: str
+    access_token: Optional[str] = None
     token_type: str
 
 class PermissionBase(BaseModel):

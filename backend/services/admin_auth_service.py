@@ -7,13 +7,14 @@ import jwt
 from passlib.context import CryptContext
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from fastapi import HTTPException, status, Depends
+from fastapi import HTTPException, status, Depends, Request
 from fastapi.security import OAuth2PasswordBearer
 
 from models.admin_domain import AdminUser, AdminRole, Permission, AdminRolePermission
 from schemas.admin_domain import AdminLogin, Token
 from config import settings
 from database import get_db
+from utils.auth_cookies import extract_bearer_or_cookie_token
 
 logger = logging.getLogger("fleetguard.admin_auth")
 
@@ -99,7 +100,7 @@ def get_admin_jwt_secret() -> str:
 
 
 from utils.security import verify_password as utils_verify_password, hash_password, dummy_verify
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/admin/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/admin/auth/login", auto_error=False)
 
 def verify_password(plain_password, hashed_password):
     return utils_verify_password(plain_password, hashed_password)
@@ -140,15 +141,22 @@ async def authenticate_admin(email: str, password: str, db: AsyncSession) -> Adm
 
     return admin
 
-async def get_current_admin(token: str = Depends(oauth2_scheme), db: AsyncSession = Depends(get_db)) -> AdminUser:
+async def get_current_admin(
+    request: Request = None,
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> AdminUser:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate admin credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    resolved_token = extract_bearer_or_cookie_token(request, token, settings.AUTH_COOKIE_NAME)
+    if not resolved_token:
+        raise credentials_exception
     try:
         payload = jwt.decode(
-            token,
+            resolved_token,
             get_admin_jwt_secret(),
             algorithms=[ALGORITHM],
             leeway=10,

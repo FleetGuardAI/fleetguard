@@ -29,7 +29,7 @@ import unittest
 import struct
 import socket
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
@@ -638,8 +638,8 @@ class TestRawWireProtocolsAndTraccarForwarder(unittest.IsolatedAsyncioTestCase):
                     "id": 1001,
                     "deviceId": 1,
                     "protocol": "gt06",
-                    "deviceTime": "2026-11-24T10:30:00Z",
-                    "fixTime": "2026-11-24T10:30:00Z",
+                    "deviceTime": (datetime.now(timezone.utc) - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "fixTime": (datetime.now(timezone.utc) - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "valid": True,
                     "latitude": 28.6139,
                     "longitude": 77.2090,

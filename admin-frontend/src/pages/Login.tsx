@@ -15,13 +15,26 @@ export default function Login() {
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
+    setError('');
     try {
-      const response = await api.post('/auth/login', {
-        email: email,
-        password: password
-      });
-      
-      login(response.data.access_token);
+      await api.post(
+        '/auth/login',
+        {
+          email: email,
+          password: password
+        },
+        {
+          headers: {
+            'X-Client-Type': 'web',
+          },
+        }
+      );
+
+      const ok = await login();
+      if (!ok) {
+        setError('Login succeeded, but session verification failed.');
+        return;
+      }
       navigate('/dashboard');
     } catch (err: any) {
       console.error("Login request failed", {
@@ -87,13 +100,13 @@ export default function Login() {
           {import.meta.env.DEV && (
             <button 
               type="button"
-              onClick={() => {
-                login("test_admin_token_bypass");
+              onClick={async () => {
+                await login();
                 navigate('/dashboard');
               }}
               className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-3 px-4 rounded-xl transition-colors shadow-sm mt-3"
             >
-              Skip Login (Test Mode)
+              Verify Session (Dev)
             </button>
           )}
         </form>

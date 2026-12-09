@@ -5,11 +5,19 @@ Handles public tenant registration, dual-identifier login (email or mobile),
 and retrieval of current user profile context.
 """
 
-from fastapi import APIRouter, Depends, status, HTTPException, Request
+from typing import Optional
+from fastapi import APIRouter, Body, Depends, status, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import logging
+from config import settings
 from database import get_db
+from utils.auth_cookies import (
+    clear_auth_cookies,
+    extract_bearer_or_cookie_token,
+    is_web_client_request,
+    set_auth_cookies,
+)
 from utils.rate_limiter import limiter
 
 logger = logging.getLogger(__name__)
@@ -57,6 +65,7 @@ router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
 @limiter.limit("5/minute")
 async def register(
     request: Request,
+    response: Response,
     payload: CompanyRegistrationRequest,
     db: AsyncSession = Depends(get_db),
 ) -> RegisterCompanyResponse:
@@ -66,7 +75,16 @@ async def register(
     Atomically creates a new Company tenant and the first primary Admin user,
     hashes the password, generates a JWT access token, and returns the context.
     """
-    return await register_company(payload=payload, db=db)
+    result = await register_company(payload=payload, db=db)
+    if is_web_client_request(request):
+        set_auth_cookies(
+            response,
+            access_token=result.token.access_token,
+            refresh_token=result.token.refresh_token,
+            remember_me=True,
+        )
+        result.token = TokenResponse(token_type=result.token.token_type)
+    return result
 
 
 @router.post(
@@ -78,6 +96,7 @@ async def register(
 @limiter.limit("5/minute")
 async def login(
     request: Request,
+    response: Response,
     payload: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
@@ -85,7 +104,7 @@ async def login(
     Log in using email OR mobile number.
 
     The router resolves the provided identifier and delegates verification to the
-    auth service. Returns a JWT access token.
+    auth service. Sets HttpOnly + CSRF cookies and returns TokenResponse for API clients.
     """
     # Guaranteed by schemas/auth.py validation that at least one is present
     login_identifier = payload.email if payload.email is not None else payload.mobile_number
@@ -95,11 +114,20 @@ async def login(
         password=payload.password,
         db=db,
     )
-    return await create_token_for_user(
+    token_res = await create_token_for_user(
         user=user,
         db=db,
         remember_me=payload.remember_me,
     )
+    set_auth_cookies(
+        response,
+        access_token=token_res.access_token,
+        refresh_token=token_res.refresh_token,
+        remember_me=payload.remember_me,
+    )
+    if is_web_client_request(request):
+        return TokenResponse(token_type=token_res.token_type)
+    return token_res
 
 
 
@@ -114,11 +142,43 @@ from schemas.auth import RefreshRequest
 @limiter.limit("30/minute")
 async def refresh_token_endpoint(
     request: Request,
-    payload: RefreshRequest,
+    response: Response,
+    payload: Optional[RefreshRequest] = Body(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     from services.auth_service import refresh_access_token
-    return await refresh_access_token(payload.refresh_token, db=db)
+    from utils.security import decode_access_token
+
+    raw_refresh = (
+        payload.refresh_token.strip()
+        if payload and payload.refresh_token and payload.refresh_token.strip()
+        else None
+    ) or request.cookies.get(settings.REFRESH_COOKIE_NAME)
+
+    if not raw_refresh:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token_res = await refresh_access_token(raw_refresh, db=db)
+    remember_me = False
+    try:
+        decoded = decode_access_token(token_res.access_token)
+        remember_me = bool(decoded.get("remember_me", False))
+    except Exception:
+        remember_me = False
+
+    set_auth_cookies(
+        response,
+        access_token=token_res.access_token,
+        refresh_token=token_res.refresh_token,
+        remember_me=remember_me,
+    )
+    if is_web_client_request(request):
+        return TokenResponse(token_type=token_res.token_type)
+    return token_res
 
 
 @router.post(
@@ -282,13 +342,19 @@ async def revoke_session(
     summary="Log out the current session",
 )
 async def logout(
-    token: str = Depends(_oauth2_scheme),
+    request: Request,
+    response: Response,
+    token: Optional[str] = Depends(_oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> GenericMessageResponse:
     """
-    Revoke the current user's session.
+    Revoke the current user's session and clear HttpOnly auth & CSRF cookies.
     """
-    await logout_user(token, db)
+    resolved_token = extract_bearer_or_cookie_token(request, token, settings.AUTH_COOKIE_NAME)
+    if resolved_token:
+        await logout_user(resolved_token, db)
+        await db.commit()
+    clear_auth_cookies(response)
     return GenericMessageResponse(message="Successfully logged out.")
 
 
@@ -360,6 +426,7 @@ async def request_otp_endpoint(
 @limiter.limit("5/10minute")
 async def verify_otp_endpoint(
     request: Request,
+    response: Response,
     payload: OTPVerifyRequest,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
@@ -371,13 +438,22 @@ async def verify_otp_endpoint(
         logger.info(f"[AUTH DEBUG] msg91 token length: {len(payload.msg91_token)}")
         logger.info(f"[AUTH DEBUG] verifying MSG91 access token")
     
-    return await verify_otp(
+    token_res = await verify_otp(
         identifier=payload.identifier,
         req_id=payload.req_id,
         code=payload.code,
         msg91_token=payload.msg91_token,
         db=db,
     )
+    set_auth_cookies(
+        response,
+        access_token=token_res.access_token,
+        refresh_token=token_res.refresh_token,
+        remember_me=True,
+    )
+    if is_web_client_request(request):
+        return TokenResponse(token_type=token_res.token_type)
+    return token_res
 
 
 @router.post(

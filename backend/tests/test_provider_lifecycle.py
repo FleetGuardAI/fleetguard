@@ -42,15 +42,16 @@ class TestGPSProviderLifecycle(unittest.IsolatedAsyncioTestCase):
 
     async def test_full_provider_lifecycle(self):
         async with self.session_factory() as session:
-            # 1. CREATE ACCOUNT
+            # 1. CREATE ACCOUNT (use public FQDN + mocked DNS to satisfy SSRF validation)
             payload = GPSProviderAccountCreateRequest(
                 provider_type="traccar",
                 name="HQ Primary Traccar",
-                server_url="http://traccar.internal:8082",
+                server_url="https://traccar.fleetguard-demo.com:8082",
                 credentials="admin:SecretPassword123",
                 config={"sync_interval_seconds": 60, "username": "admin"}
             )
-            created = await HardwareService.create_provider_account(company_id=1, payload=payload, db=session)
+            with patch("utils.url_safety.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 8082))]):
+                created = await HardwareService.create_provider_account(company_id=1, payload=payload, db=session)
             self.assertIsNotNone(created.id)
             self.assertEqual(created.name, "HQ Primary Traccar")
             self.assertEqual(created.provider_type, "traccar")
@@ -93,7 +94,7 @@ class TestGPSProviderLifecycle(unittest.IsolatedAsyncioTestCase):
                 
                 acct = await session.get(GPSProviderAccount, account_id)
                 self.assertEqual(acct.sync_status, "ERROR")
-                self.assertIn("timeout", acct.sync_error)
+                self.assertEqual(acct.sync_error, "RuntimeError")
 
             # 6. SYNC DEVICES (Success case)
             with patch("services.traccar_service.TraccarService.sync_devices_and_positions", new_callable=AsyncMock) as mock_sync:

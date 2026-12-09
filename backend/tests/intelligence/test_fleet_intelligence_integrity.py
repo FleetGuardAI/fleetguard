@@ -221,7 +221,7 @@ async def test_6_incomplete_maintenance_history_safety(db_session):
     await db_session.commit()
 
     service = MaintenanceDueService(db_session)
-    status = await service.evaluate_vehicle(v)
+    status = service.evaluate_vehicle(v)
 
     # Must NOT return NOT_DUE
     assert status == "UNKNOWN"
@@ -249,7 +249,7 @@ async def test_7_overdue_vehicle_due_state_and_rejection(db_session):
     await db_session.commit()
 
     service = MaintenanceDueService(db_session)
-    status = await service.evaluate_vehicle(v)
+    status = service.evaluate_vehicle(v)
     assert status == "OVERDUE"
 
     v.maintenance_status = status

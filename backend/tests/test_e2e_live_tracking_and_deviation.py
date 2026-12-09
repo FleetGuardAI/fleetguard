@@ -495,25 +495,31 @@ async def test_gps_coordinate_validation_and_future_timestamp_handling(db_sessio
     future_ts = (now + timedelta(days=5)).isoformat()
     valid_ts = now.isoformat()
 
+    from pydantic import ValidationError
+
+    # Schema enforces valid WGS84 bounds on LocationPoint (FG hardening)
+    with pytest.raises(ValidationError):
+        LocationPoint(latitude=120.0, longitude=77.05, accuracy=10.0, timestamp=valid_ts)
+    with pytest.raises(ValidationError):
+        LocationPoint(latitude=28.60, longitude=-200.0, accuracy=10.0, timestamp=valid_ts)
+
     payload = LocationBatchRequest(
         locations=[
             LocationPoint(latitude=28.60, longitude=77.05, accuracy=10.0, timestamp=valid_ts),
-            LocationPoint(latitude=120.0, longitude=77.05, accuracy=10.0, timestamp=valid_ts),  # INVALID LAT
-            LocationPoint(latitude=28.60, longitude=-200.0, accuracy=10.0, timestamp=valid_ts), # INVALID LNG
-            LocationPoint(latitude=28.60, longitude=77.06, accuracy=10.0, timestamp=future_ts),  # FUTURE TS
+            LocationPoint(latitude=28.60, longitude=77.06, accuracy=10.0, timestamp=future_ts),  # FUTURE TS skipped (drift > 5m)
         ]
     )
 
     res = await batch_upload_locations(payload=payload, driver=ctx["driver"], db=db_session)
 
-    # 3 valid coordinates (1 valid + 1 future clamped = 2 valid saved)
-    assert res["message"] == "2 locations recorded"
+    # 1 valid saved (future timestamp with drift > 5m rejected)
+    assert res["message"] == "1 locations recorded"
 
     # Query persisted points
     points = (await db_session.execute(
         select(DriverLocation).where(DriverLocation.driver_id == ctx["driver"].id)
     )).scalars().all()
-    assert len(points) == 2
+    assert len(points) == 1
 
 
 @pytest.mark.asyncio

@@ -171,77 +171,24 @@ async def test_all_nine_realistic_conversations(db_session, monkeypatch):
 
     # --------------------------------------------------------------------------
     # Scenario 6: "Schedule a trip for Truck 02 tomorrow."
-    # Missing origin and destination -> must return MISSING_INFORMATION
+    # Copilot runs in strict read-only mode -> prepare_trip_proposal is blocked.
     # --------------------------------------------------------------------------
     incomplete_raw = await executor.execute("prepare_trip_proposal", {
         "vehicle_query": "Truck 02",
         "planned_start_time": "2026-10-28T10:00:00"
     })
     incomplete = json.loads(incomplete_raw)
-    assert incomplete["status"] == "MISSING_INFORMATION"
+    assert incomplete["error"] == "Permission Denied"
+    assert "strictly read-only mode" in incomplete["detail"]
 
-    # When vehicle is in MAINTENANCE, attempting to propose trip must enforce business constraint
-    maint_attempt_raw = await executor.execute("prepare_trip_proposal", {
-        "vehicle_query": "Truck 02",
-        "origin": "Mumbai",
-        "destination": "Goa",
-        "planned_start_time": "2026-10-28T10:00:00"
-    })
-    maint_attempt = json.loads(maint_attempt_raw)
-    assert maint_attempt["status"] == "CONSTRAINT_VIOLATION"
-    assert "MAINTENANCE" in maint_attempt["error"]
-
-    # --------------------------------------------------------------------------
-    # Scenario 7: "Assign the available driver to this trip."
-    # We schedule for active vehicle (v1) with driver_query="available"
-    # Note: v1 is currently on ongoing_trip, so it should report VEHICLE_BUSY!
-    # --------------------------------------------------------------------------
-    busy_v_raw = await executor.execute("prepare_trip_proposal", {
-        "vehicle_query": "MH12AA1001",
-        "driver_query": "available",
-        "origin": "Mumbai",
-        "destination": "Pune",
-        "planned_start_time": "2026-10-28T10:00:00"
-    })
-    busy_v = json.loads(busy_v_raw)
-    assert busy_v["status"] == "VEHICLE_BUSY"
-
-    # Now let's complete the ongoing trip so v1 is free, and test successful proposal & confirmation
-    ongoing_trip.status = TripStatus.COMPLETED
-    await db_session.commit()
-
-    prop_raw = await executor.execute("prepare_trip_proposal", {
-        "vehicle_query": "MH12AA1001",
-        "driver_query": "available",
-        "origin": "Mumbai",
-        "destination": "Pune",
-        "planned_start_time": "2026-10-28T10:00:00",
-        "planned_distance_km": 150.0,
-        "revenue": 12000.0
-    })
-    prop = json.loads(prop_raw)
-    assert prop["status"] == "PROPOSAL_READY"
-    assert prop["summary"]["driver"] == "Joginder Singh"  # Auto-selected available driver
-    proposal_id = prop["proposal_id"]
-
-    # Verify trip does NOT exist in DB prior to confirmation
-    db_trips_before = (await db_session.execute(select(Trip).where(Trip.origin_type == "copilot_ai"))).scalars().all()
-    assert len(db_trips_before) == 0
-
-    # Explicit server confirmation
-    confirm_raw = await executor.execute("confirm_trip_execution", {"proposal_id": proposal_id})
+    # Scenario 7: Mutation confirmation is likewise blocked in read-only mode
+    confirm_raw = await executor.execute("confirm_trip_execution", {"proposal_id": "prop_blocked"})
     confirm = json.loads(confirm_raw)
-    assert confirm["status"] == "SUCCESS"
-    assert confirm["verified"] is True
-    new_trip_id = confirm["trip_id"]
+    assert confirm["error"] == "Permission Denied"
+    assert "strictly read-only mode" in confirm["detail"]
 
-    # Verify trip record exists in database after confirmation
-    db_trip = await db_session.get(Trip, new_trip_id)
-    assert db_trip is not None
-    assert db_trip.status == TripStatus.CREATED
-    assert db_trip.origin_location == "Mumbai"
-    assert db_trip.destination_location == "Pune"
-    assert db_trip.driver_id == d1.id
+    db_trips_after = (await db_session.execute(select(Trip).where(Trip.origin_type == "copilot_ai"))).scalars().all()
+    assert len(db_trips_after) == 0
 
     # --------------------------------------------------------------------------
     # Scenario 8: "Show me the latest fuel expenses."
