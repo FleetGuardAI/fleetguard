@@ -4,18 +4,9 @@ Loads settings from environment variables / .env file using Pydantic Settings.
 """
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import field_validator, Field
+from pydantic import field_validator, model_validator, Field
 from typing import Optional, Any, List, Literal
 
-
-def _default_cookie_secure() -> bool:
-    import os
-    import sys
-    if os.environ.get("DEBUG", "").lower() == "true" or os.environ.get("TESTING", "").lower() == "true":
-        return False
-    if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
-        return False
-    return True
 
 class Settings(BaseSettings):
     """Central configuration for the FleetGuard backend."""
@@ -190,9 +181,22 @@ class Settings(BaseSettings):
     AUTH_COOKIE_NAME: str = "fg_access_token"
     REFRESH_COOKIE_NAME: str = "fg_refresh_token"
     CSRF_COOKIE_NAME: str = "fg_csrf_token"
-    COOKIE_SECURE: bool = Field(default_factory=_default_cookie_secure)
+    COOKIE_SECURE: Optional[bool] = None
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
     COOKIE_DOMAIN: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _resolve_cookie_defaults(self) -> "Settings":
+        import os
+        import sys
+        if self.COOKIE_SECURE is None:
+            is_test_env = (
+                os.environ.get("TESTING", "").lower() == "true"
+                or "pytest" in sys.modules
+                or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+            )
+            self.COOKIE_SECURE = not (self.DEBUG or is_test_env)
+        return self
 
 
 

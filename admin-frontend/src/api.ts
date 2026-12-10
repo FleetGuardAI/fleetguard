@@ -21,6 +21,7 @@ function resolveAdminBaseUrl(): string {
 }
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+let inMemoryCsrfToken: string | null = null;
 
 export function getCookieValue(name: string): string | null {
   if (typeof document === "undefined" || !document.cookie) return null;
@@ -46,7 +47,7 @@ const api = axios.create({
 api.interceptors.request.use((config) => {
   const method = (config.method || "GET").toUpperCase();
   if (MUTATING_METHODS.has(method)) {
-    const csrfToken = getCookieValue("fg_csrf_token");
+    const csrfToken = getCookieValue("fg_csrf_token") || inMemoryCsrfToken;
     if (csrfToken) {
       config.headers["X-CSRF-Token"] = csrfToken;
     }
@@ -55,7 +56,13 @@ api.interceptors.request.use((config) => {
 });
 
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const headerToken = response?.headers?.["x-csrf-token"];
+    if (typeof headerToken === "string" && headerToken.trim()) {
+      inMemoryCsrfToken = headerToken.trim();
+    }
+    return response;
+  },
   (error) => {
     console.error("[SUPER ADMIN API ERROR]", {
       status: error.response?.status,

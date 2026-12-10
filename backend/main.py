@@ -481,7 +481,7 @@ _CORS_ALLOWED_HEADERS = [
     "X-CSRF-Token",
     "X-Client-Type",
 ]
-_CORS_EXPOSED_HEADERS = ["X-Total-Count", "Content-Disposition", "X-Request-Id"]
+_CORS_EXPOSED_HEADERS = ["X-Total-Count", "Content-Disposition", "X-Request-Id", "X-CSRF-Token"]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,

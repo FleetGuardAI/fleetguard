@@ -7,7 +7,8 @@ CSRF validation on state-changing requests authenticated via cookies.
 
 import hmac
 import secrets
-from typing import Optional
+from typing import Literal, Optional
+from urllib.parse import urlparse
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
@@ -76,18 +77,58 @@ def extract_bearer_or_cookie_token(
     return None
 
 
+def resolve_cookie_policy(
+    request: Optional[Request] = None,
+) -> tuple[bool, Literal["lax", "strict", "none"]]:
+    """
+    Determine Cookie Secure and SameSite flags dynamically per request.
+    - Respects COOKIE_SECURE (False in DEBUG/tests or local plain-HTTP localhost).
+    - Upgrades SameSite=lax -> SameSite=none on cross-origin HTTPS requests so
+      credentialed browser fetch calls (e.g. Vercel -> Render) retain cookies.
+    """
+    secure = bool(settings.COOKIE_SECURE)
+    samesite: Literal["lax", "strict", "none"] = settings.COOKIE_SAMESITE
+
+    if request is not None:
+        forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        is_https = request.url.scheme.lower() == "https" or forwarded_proto == "https"
+        host = (
+            request.headers.get("X-Forwarded-Host")
+            or request.headers.get("Host")
+            or request.url.netloc
+            or ""
+        ).split(",")[0].strip().lower()
+        if not is_https and host.startswith(("localhost", "127.0.0.1")):
+            secure = False
+
+        origin = (request.headers.get("Origin") or "").strip()
+        origin_netloc = urlparse(origin).netloc.lower() if origin else ""
+        is_cross_origin = bool(origin_netloc and host and origin_netloc != host)
+        if is_cross_origin and secure and samesite == "lax":
+            samesite = "none"
+
+    if samesite == "none" and not secure:
+        # Browsers reject SameSite=None without Secure; fall back safely on plain HTTP
+        samesite = "lax"
+
+    return secure, samesite
+
+
 def set_auth_cookies(
     response: Response,
     access_token: Optional[str],
     refresh_token: Optional[str] = None,
     *,
     remember_me: bool = False,
+    request: Optional[Request] = None,
 ) -> str:
     """
     Set HttpOnly auth cookies and a readable non-HttpOnly double-submit CSRF cookie.
+    Also exposes X-CSRF-Token response header for cross-origin frontends.
     """
     csrf_token = secrets.token_urlsafe(32)
     session_max_age = (settings.REMEMBER_ME_EXPIRE_DAYS * 86400) if remember_me else 86400
+    cookie_secure, cookie_samesite = resolve_cookie_policy(request)
 
     if access_token:
         response.set_cookie(
@@ -96,9 +137,9 @@ def set_auth_cookies(
             max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
             path="/",
             domain=settings.COOKIE_DOMAIN,
-            secure=settings.COOKIE_SECURE,
+            secure=cookie_secure,
             httponly=True,
-            samesite=settings.COOKIE_SAMESITE,
+            samesite=cookie_samesite,
         )
 
     if refresh_token:
@@ -108,9 +149,9 @@ def set_auth_cookies(
             max_age=session_max_age,
             path="/api/v1/auth/refresh",
             domain=settings.COOKIE_DOMAIN,
-            secure=settings.COOKIE_SECURE,
+            secure=cookie_secure,
             httponly=True,
-            samesite=settings.COOKIE_SAMESITE,
+            samesite=cookie_samesite,
         )
 
     response.set_cookie(
@@ -119,38 +160,64 @@ def set_auth_cookies(
         max_age=session_max_age,
         path="/",
         domain=settings.COOKIE_DOMAIN,
-        secure=settings.COOKIE_SECURE,
+        secure=cookie_secure,
         httponly=False,
-        samesite=settings.COOKIE_SAMESITE,
+        samesite=cookie_samesite,
     )
+    response.headers["X-CSRF-Token"] = csrf_token
     return csrf_token
 
 
-def clear_auth_cookies(response: Response) -> None:
+def sync_csrf_response_header(request: Request, response: Response) -> None:
+    """
+    Ensure cookie-authenticated /me responses expose the active CSRF token in X-CSRF-Token
+    so cross-origin SPAs (which cannot read API cookies via document.cookie) stay synced.
+    """
+    if not request.cookies.get(settings.AUTH_COOKIE_NAME):
+        return
+    csrf_token = request.cookies.get(settings.CSRF_COOKIE_NAME)
+    if not csrf_token:
+        csrf_token = secrets.token_urlsafe(32)
+        cookie_secure, cookie_samesite = resolve_cookie_policy(request)
+        response.set_cookie(
+            key=settings.CSRF_COOKIE_NAME,
+            value=csrf_token,
+            max_age=86400,
+            path="/",
+            domain=settings.COOKIE_DOMAIN,
+            secure=cookie_secure,
+            httponly=False,
+            samesite=cookie_samesite,
+        )
+    response.headers["X-CSRF-Token"] = csrf_token
+
+
+def clear_auth_cookies(response: Response, request: Optional[Request] = None) -> None:
     """Clear access, refresh, and CSRF cookies from the client."""
+    cookie_secure, cookie_samesite = resolve_cookie_policy(request)
     response.delete_cookie(
         key=settings.AUTH_COOKIE_NAME,
         path="/",
         domain=settings.COOKIE_DOMAIN,
-        secure=settings.COOKIE_SECURE,
+        secure=cookie_secure,
         httponly=True,
-        samesite=settings.COOKIE_SAMESITE,
+        samesite=cookie_samesite,
     )
     response.delete_cookie(
         key=settings.REFRESH_COOKIE_NAME,
         path="/api/v1/auth/refresh",
         domain=settings.COOKIE_DOMAIN,
-        secure=settings.COOKIE_SECURE,
+        secure=cookie_secure,
         httponly=True,
-        samesite=settings.COOKIE_SAMESITE,
+        samesite=cookie_samesite,
     )
     response.delete_cookie(
         key=settings.CSRF_COOKIE_NAME,
         path="/",
         domain=settings.COOKIE_DOMAIN,
-        secure=settings.COOKIE_SECURE,
+        secure=cookie_secure,
         httponly=False,
-        samesite=settings.COOKIE_SAMESITE,
+        samesite=cookie_samesite,
     )
 
 

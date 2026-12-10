@@ -17,6 +17,7 @@ from utils.auth_cookies import (
     extract_bearer_or_cookie_token,
     is_web_client_request,
     set_auth_cookies,
+    sync_csrf_response_header,
 )
 from utils.rate_limiter import limiter
 
@@ -84,6 +85,7 @@ async def register(
             access_token=result.token.access_token,
             refresh_token=result.token.refresh_token,
             remember_me=True,
+            request=request,
         )
         result.token = TokenResponse(token_type=result.token.token_type)
     return result
@@ -134,6 +136,7 @@ async def login(
         access_token=token_res.access_token,
         refresh_token=token_res.refresh_token,
         remember_me=payload.remember_me,
+        request=request,
     )
     if is_web_client_request(request):
         return TokenResponse(token_type=token_res.token_type)
@@ -185,6 +188,7 @@ async def refresh_token_endpoint(
         access_token=token_res.access_token,
         refresh_token=token_res.refresh_token,
         remember_me=remember_me,
+        request=request,
     )
     if is_web_client_request(request):
         return TokenResponse(token_type=token_res.token_type)
@@ -263,15 +267,19 @@ async def _build_me_response(current_user: User, db: AsyncSession) -> MeResponse
     summary="Get details of the currently logged-in user",
 )
 async def get_me(
+    request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MeResponse:
     """
     Retrieve profile details, role, effective permissions, and company details for the active session.
 
-    Requires a valid Bearer JWT token in the Authorization header.
+    Requires a valid Bearer JWT token in the Authorization header or HttpOnly session cookie.
     """
-    return await _build_me_response(current_user, db)
+    me_res = await _build_me_response(current_user, db)
+    sync_csrf_response_header(request, response)
+    return me_res
 
 
 @router.patch(
@@ -416,7 +424,7 @@ async def logout(
     if resolved_token:
         await logout_user(resolved_token, db)
         await db.commit()
-    clear_auth_cookies(response)
+    clear_auth_cookies(response, request=request)
     return GenericMessageResponse(message="Successfully logged out.")
 
 
@@ -514,6 +522,7 @@ async def verify_otp_endpoint(
         access_token=token_res.access_token,
         refresh_token=token_res.refresh_token,
         remember_me=True,
+        request=request,
     )
     if is_web_client_request(request):
         return TokenResponse(token_type=token_res.token_type)

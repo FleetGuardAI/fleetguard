@@ -147,4 +147,77 @@ describe('HttpOnly Cookie & Double-Submit CSRF Auth Migration', () => {
     expect(capturedLogout.config.credentials).toBe('include');
     expect(capturedLogout.config.headers['X-CSRF-Token']).toBe('csrf-logout-val');
   });
+
+  it('login reports session-cookie failure instead of false driver error when /auth/me returns 401', async () => {
+    global.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ token_type: 'bearer' }) }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: false, status: 401, json: async () => ({ detail: 'Could not validate credentials.' }) }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: false, status: 401, json: async () => ({ detail: 'No refresh cookie' }) }));
+
+    await expect(login('vaishanvivashishth@gmail.com', 'Password2')).rejects.toThrow(
+      /did not retain the session cookie/i
+    );
+  });
+
+  it('login throws driver restriction error only when /auth/me identifies a DRIVER account', async () => {
+    global.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ token_type: 'bearer' }) }))
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            user: { id: 9, company_id: 1, full_name: 'Driver User', mobile_number: '+919800000000', role: 'DRIVER', user_type: 'DRIVER', is_active: true },
+            company: { id: 1, company_name: 'Acme' },
+            role: 'DRIVER',
+          }),
+        })
+      );
+
+    await expect(login('driver@acme.test', 'Password2')).rejects.toThrow(
+      /Drivers must use the VAHAN Driver App/i
+    );
+  });
+
+  it('captures X-CSRF-Token response header in memory for cross-origin mutations without document.cookie', async () => {
+    const captured = [];
+    global.fetch = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'X-CSRF-Token': 'cross-origin-csrf-abc' }),
+          json: async () => ({ token_type: 'bearer' }),
+        })
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'X-CSRF-Token': 'cross-origin-csrf-abc' }),
+          json: async () => ({
+            user: { id: 10, company_id: 4, full_name: 'Owner', mobile_number: '+919876543210', role: 'COMPANY_ADMIN', is_active: true },
+            company: { id: 4, company_name: 'Delta Fleet' },
+            role: 'COMPANY_ADMIN',
+          }),
+        })
+      )
+      .mockImplementationOnce((url, config) => {
+        captured.push({ url, config });
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ ok: true }),
+        });
+      });
+
+    await login('owner@delta.test', 'StrongPass123!');
+    await api.post('/v1/vehicles', { registration_number: 'MH12AB1234' });
+    expect(captured).toHaveLength(1);
+    expect(captured[0].config.headers['X-CSRF-Token']).toBe('cross-origin-csrf-abc');
+  });
 });

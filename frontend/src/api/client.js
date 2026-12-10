@@ -7,7 +7,7 @@
 
 const rawApiUrl = (import.meta.env.VITE_API_URL || '/api').trim();
 const trimmedBase = rawApiUrl.replace(/\/+$/, '');
-const API_BASE = (trimmedBase && !trimmedBase.endsWith('/api'))
+export const API_BASE = (trimmedBase && !trimmedBase.endsWith('/api'))
   ? `${trimmedBase}/api`
   : (trimmedBase || '/api');
 
@@ -67,6 +67,14 @@ export function resolveAbortSignal(candidate) {
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 let activeRefreshPromise = null;
+let inMemoryCsrfToken = null;
+
+export function captureCsrfFromResponse(response) {
+  const token = response?.headers?.get?.('X-CSRF-Token');
+  if (token && String(token).trim()) {
+    inMemoryCsrfToken = String(token).trim();
+  }
+}
 
 export function getCookieValue(name) {
   if (typeof document === 'undefined' || !document.cookie) return null;
@@ -84,11 +92,12 @@ export function getCookieValue(name) {
 export function getCsrfHeaders(method = 'GET') {
   const upper = String(method || 'GET').toUpperCase();
   if (!MUTATING_METHODS.has(upper)) return {};
-  const csrfToken = getCookieValue('fg_csrf_token');
+  const csrfToken = getCookieValue('fg_csrf_token') || inMemoryCsrfToken;
   return csrfToken ? { 'X-CSRF-Token': csrfToken } : {};
 }
 
 export function clearLegacyAuthStorage() {
+  inMemoryCsrfToken = null;
   if (typeof localStorage !== 'undefined') {
     localStorage.removeItem('fleetguard_token');
     localStorage.removeItem('fleetguard_token_type');
@@ -115,6 +124,7 @@ export async function refreshSessionCookie() {
         },
         body: JSON.stringify({}),
       });
+      captureCsrfFromResponse(res);
       return res.ok;
     } catch {
       return false;
@@ -205,6 +215,7 @@ async function request(endpoint, options = {}) {
 
   try {
     const response = await fetch(url, config);
+    captureCsrfFromResponse(response);
     if (response.status === 401) {
       const canAttemptRefresh =
         !_retriedAfterRefresh &&

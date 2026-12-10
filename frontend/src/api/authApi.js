@@ -3,9 +3,31 @@
  * Integrates with FastAPI backend HttpOnly cookie + double-submit CSRF layer.
  */
 
-import { clearLegacyAuthStorage, getCsrfHeaders, refreshSessionCookie } from './client';
+import * as clientApi from './client';
 
-const API_BASE = import.meta.env.VITE_API_URL || '/api';
+const rawApiUrl = (import.meta.env.VITE_API_URL || '/api').trim();
+const trimmedBase = rawApiUrl.replace(/\/+$/, '');
+const API_BASE = (trimmedBase && !trimmedBase.endsWith('/api'))
+  ? `${trimmedBase}/api`
+  : (trimmedBase || '/api');
+
+const hasExport = (name) => Object.prototype.hasOwnProperty.call(clientApi, name);
+const captureCsrfFromResponse = (res) =>
+  hasExport('captureCsrfFromResponse') && typeof clientApi.captureCsrfFromResponse === 'function'
+    ? clientApi.captureCsrfFromResponse(res)
+    : undefined;
+const clearLegacyAuthStorage = () =>
+  hasExport('clearLegacyAuthStorage') && typeof clientApi.clearLegacyAuthStorage === 'function'
+    ? clientApi.clearLegacyAuthStorage()
+    : undefined;
+const getCsrfHeaders = (method) =>
+  hasExport('getCsrfHeaders') && typeof clientApi.getCsrfHeaders === 'function'
+    ? clientApi.getCsrfHeaders(method)
+    : {};
+const refreshSessionCookie = () =>
+  hasExport('refreshSessionCookie') && typeof clientApi.refreshSessionCookie === 'function'
+    ? clientApi.refreshSessionCookie()
+    : Promise.resolve(false);
 
 let cachedUserProfile = null;
 
@@ -105,13 +127,10 @@ export async function login(identifier, password, options = {}) {
   }
 
   clearAuth();
+  captureCsrfFromResponse(response);
 
   // Retrieve details of the authenticated user via HttpOnly session cookie
-  const user = await getCurrentUser(rememberMe);
-  if (!user) {
-    throw new Error('Access denied: this portal is for Fleet Owners and Staff. Drivers must use the VAHAN Driver App.');
-  }
-
+  const user = await fetchCurrentUserProfile(rememberMe, { throwOnFailure: true });
   return { success: true, user };
 }
 
@@ -143,6 +162,7 @@ export async function registerCompany(payload, options = {}) {
 
   const data = await response.json();
   clearAuth();
+  captureCsrfFromResponse(response);
 
   const user = mapAuthUser({
     user: data.user,
@@ -257,12 +277,7 @@ function mapAuthUser(data) {
   };
 }
 
-/**
- * Bootstrap or validate active user session via HttpOnly cookie + silent refresh fallback.
- *
- * @returns {Promise<object | null>} Mapped user profile object or null
- */
-export async function getCurrentUser(preferredRememberMe = true) {
+async function fetchCurrentUserProfile(preferredRememberMe = true, { throwOnFailure = false } = {}) {
   try {
     let response = await fetch(`${API_BASE}/v1/auth/me`, {
       method: 'GET',
@@ -279,8 +294,21 @@ export async function getCurrentUser(preferredRememberMe = true) {
       }
     }
 
+    captureCsrfFromResponse(response);
+
     if (!response.ok) {
       clearAuth();
+      if (throwOnFailure) {
+        const errorData = await response.json().catch(() => null);
+        if (response.status === 401) {
+          throw new Error(
+            errorData?.detail && errorData.detail !== 'Could not validate credentials.'
+              ? formatApiError(errorData.detail, 'Session could not be verified.')
+              : 'Login succeeded, but your browser did not retain the session cookie. Please allow cookies for this site and try again.'
+          );
+        }
+        throw new Error(formatApiError(errorData?.detail, 'Unable to load your account profile.'));
+      }
       return null;
     }
 
@@ -289,15 +317,30 @@ export async function getCurrentUser(preferredRememberMe = true) {
 
     if (user.role === 'DRIVER' || user.user_type === 'DRIVER') {
       clearAuth();
+      if (throwOnFailure) {
+        throw new Error('Access denied: this portal is for Fleet Owners and Staff. Drivers must use the VAHAN Driver App.');
+      }
       return null;
     }
 
     persistUser(user, preferredRememberMe);
     return user;
   } catch (err) {
+    if (throwOnFailure) {
+      throw err;
+    }
     console.warn('[the vahan Auth] Failed to restore session from server:', err.message);
     return getCachedUser();
   }
+}
+
+/**
+ * Bootstrap or validate active user session via HttpOnly cookie + silent refresh fallback.
+ *
+ * @returns {Promise<object | null>} Mapped user profile object or null
+ */
+export async function getCurrentUser(preferredRememberMe = true) {
+  return fetchCurrentUserProfile(preferredRememberMe, { throwOnFailure: false });
 }
 
 /**
@@ -418,12 +461,9 @@ export async function verifyOtp(identifier, req_id, code, options = {}) {
   }
 
   clearAuth();
+  captureCsrfFromResponse(response);
 
-  const user = await getCurrentUser(rememberMe);
-  if (!user) {
-    throw new Error('Access denied: this portal is for Fleet Owners and Staff. Drivers must use the VAHAN Driver App.');
-  }
-
+  const user = await fetchCurrentUserProfile(rememberMe, { throwOnFailure: true });
   return { success: true, user };
 }
 

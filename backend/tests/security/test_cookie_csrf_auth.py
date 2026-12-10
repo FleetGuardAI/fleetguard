@@ -288,3 +288,69 @@ async def test_admin_cookie_auth_and_csrf_protection(db_session):
             assert me_after.status_code == 401
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_cookie_policy_supports_debug_http_and_cross_origin_https(monkeypatch):
+    from starlette.requests import Request
+    from utils.auth_cookies import resolve_cookie_policy
+
+    def _make_request(*, scheme: str = "http", headers: list[tuple[bytes, bytes]] | None = None) -> Request:
+        return Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/v1/auth/login",
+                "scheme": scheme,
+                "headers": headers or [],
+            }
+        )
+
+    # Localhost plain HTTP stays Secure=False, SameSite=lax even if COOKIE_SECURE is True
+    monkeypatch.setattr(settings, "COOKIE_SECURE", True)
+    monkeypatch.setattr(settings, "COOKIE_SAMESITE", "lax")
+    local_req = _make_request(
+        scheme="http",
+        headers=[
+            (b"host", b"localhost:8000"),
+            (b"origin", b"http://localhost:5174"),
+        ],
+    )
+    assert resolve_cookie_policy(local_req) == (False, "lax")
+
+    # Cross-origin HTTPS (Vercel -> Render) automatically upgrades SameSite=lax -> none with Secure=True
+    cross_https_req = _make_request(
+        scheme="http",
+        headers=[
+            (b"host", b"fleetguard-hpip.onrender.com"),
+            (b"origin", b"https://fleetguard-delta.vercel.app"),
+            (b"x-forwarded-proto", b"https"),
+        ],
+    )
+    assert resolve_cookie_policy(cross_https_req) == (True, "none")
+
+    # Same-origin HTTPS keeps SameSite=lax with Secure=True
+    same_https_req = _make_request(
+        scheme="https",
+        headers=[
+            (b"host", b"fleetguard-delta.vercel.app"),
+            (b"origin", b"https://fleetguard-delta.vercel.app"),
+        ],
+    )
+    assert resolve_cookie_policy(same_https_req) == (True, "lax")
+
+
+def test_settings_debug_disables_cookie_secure_without_env_override(monkeypatch):
+    from config import Settings
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.delenv("COOKIE_SECURE", raising=False)
+    monkeypatch.delenv("DEBUG", raising=False)
+
+    dev_settings = Settings(
+        _env_file=None,
+        DATABASE_URL="sqlite+aiosqlite:///./test_db.sqlite",
+        SECRET_KEY="test-secret-key",
+        DEBUG=True,
+    )
+    assert dev_settings.COOKIE_SECURE is False

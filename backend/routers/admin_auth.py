@@ -20,6 +20,7 @@ from utils.auth_cookies import (
     extract_bearer_or_cookie_token,
     is_web_client_request,
     set_auth_cookies,
+    sync_csrf_response_header,
 )
 from utils.rate_limiter import limiter
 
@@ -51,14 +52,19 @@ async def login(
         data={"admin_id": str(admin.id), "role": role_value},
         expires_delta=access_token_expires
     )
-    set_auth_cookies(response, access_token=access_token, remember_me=False)
+    set_auth_cookies(response, access_token=access_token, remember_me=False, request=request)
     logger.info("Token created successfully")
     if is_web_client_request(request):
         return {"access_token": None, "token_type": "bearer"}
     return {"access_token": access_token, "token_type": "bearer"}
 
 @router.get("/me", response_model=AdminUserResponse, summary="Get Current Admin")
-async def get_me(current_admin: AdminUser = Depends(get_current_admin)):
+async def get_me(
+    request: Request,
+    response: Response,
+    current_admin: AdminUser = Depends(get_current_admin),
+):
+    sync_csrf_response_header(request, response)
     return current_admin
 
 @router.post("/logout", summary="Admin Logout")
@@ -71,5 +77,5 @@ async def logout(
     resolved_token = extract_bearer_or_cookie_token(request, token, settings.AUTH_COOKIE_NAME)
     if resolved_token:
         revoke_admin_token(resolved_token)
-    clear_auth_cookies(response)
+    clear_auth_cookies(response, request=request)
     return {"message": "Admin session revoked successfully"}
