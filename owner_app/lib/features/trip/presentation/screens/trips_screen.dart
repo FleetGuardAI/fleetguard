@@ -1,17 +1,14 @@
-import 'package:flutter/material.dart';
 import 'dart:async';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../../../../core/theme/app_colors.dart';
-import '../providers/trip_provider.dart';
-import '../../data/trip_repository.dart';
-import 'trip_detail_screen.dart';
-
 import '../../../../core/widgets/empty_state_widget.dart';
-import '../../../../core/widgets/glass_card.dart';
-import '../../../../core/widgets/glass_text_field.dart';
-import '../../../../core/widgets/skeleton_loader.dart';
 import '../../../../core/widgets/error_state_widget.dart';
-import '../../../../core/widgets/status_chip.dart';
+import '../../../../core/widgets/skeleton_loader.dart';
+import '../../../../core/widgets/vahan_components.dart';
+import '../providers/trip_provider.dart';
+import 'trip_detail_screen.dart';
 
 class TripsScreen extends ConsumerStatefulWidget {
   const TripsScreen({super.key});
@@ -24,6 +21,18 @@ class _TripsScreenState extends ConsumerState<TripsScreen> {
   final TextEditingController _searchController = TextEditingController();
   Timer? _debounce;
 
+  static const _statuses = [
+    'ALL',
+    'CREATED',
+    'ASSIGNED',
+    'ACCEPTED',
+    'IN_PROGRESS',
+    'PAUSED',
+    'DELAYED',
+    'COMPLETED',
+    'CANCELLED',
+  ];
+
   @override
   void dispose() {
     _searchController.dispose();
@@ -31,201 +40,196 @@ class _TripsScreenState extends ConsumerState<TripsScreen> {
     super.dispose();
   }
 
-  void _showFilterBottomSheet() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  void _showFilterSheet() {
+    final current = ref.read(tripStatusProvider);
     showModalBottomSheet(
       context: context,
-      backgroundColor: isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
-      builder: (context) {
-        return Padding(
-          padding: const EdgeInsets.all(16.0),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Filter by Status', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-              const SizedBox(height: 16),
+              Text(
+                'Filter Trips by Lifecycle Status',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 12),
               Wrap(
-                spacing: 8.0,
-                runSpacing: 8.0,
-                children: ['ALL', 'CREATED', 'IN_PROGRESS', 'COMPLETED', 'DELAYED', 'CANCELLED'].map((status) {
-                  final currentStatus = ref.watch(tripStatusProvider);
-                  final isSelected = currentStatus == status;
+                spacing: 8,
+                runSpacing: 8,
+                children: _statuses.map((s) {
                   return ChoiceChip(
-                    label: Text(status.replaceAll('_', ' ')),
-                    selected: isSelected,
-                    onSelected: (selected) {
-                      if (selected) {
-                        ref.read(tripStatusProvider.notifier).state = status;
-                        Navigator.pop(context);
-                      }
+                    label: Text(s.replaceAll('_', ' ')),
+                    selected: current == s,
+                    selectedColor: AppColors.mutedGreen,
+                    onSelected: (_) {
+                      ref.read(tripStatusProvider.notifier).state = s;
+                      Navigator.of(ctx).pop();
                     },
-                    selectedColor: AppColors.primary.withValues(alpha: 0.2),
-                    labelStyle: TextStyle(color: isSelected ? AppColors.primary : (isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
                   );
                 }).toList(),
               ),
-              const SizedBox(height: 24),
             ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final tripsAsync = ref.watch(fleetTripsProvider);
+    final selectedStatus = ref.watch(tripStatusProvider);
 
     return Scaffold(
-      backgroundColor: isDark ? AppColors.darkBackground : AppColors.lightBackground,
       appBar: AppBar(
-        title: Text('Active Trips', style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-        backgroundColor: isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground,
+        title: const Text('Trips & Dispatch'),
         actions: [
           IconButton(
-            icon: Icon(Icons.filter_list, color: ref.watch(tripStatusProvider) != 'ALL' ? AppColors.primary : (isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-            onPressed: _showFilterBottomSheet,
-            tooltip: 'Filter trips',
-          )
+            icon: Icon(
+              Icons.tune_rounded,
+              color: selectedStatus != 'ALL' ? AppColors.primary : null,
+            ),
+            onPressed: _showFilterSheet,
+          ),
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: () => ref.invalidate(fleetTripsProvider),
+          ),
         ],
       ),
-      body: tripsAsync.when(
-        data: (trips) {
-          final status = ref.watch(tripStatusProvider);
-          if (trips.isEmpty) {
-            return EmptyStateWidget(
-              icon: Icons.route,
-              title: 'No Trips Found',
-              message: status == 'ALL' 
-                  ? 'Your fleet has no recorded trips yet.' 
-                  : 'No trips found with status "${status.replaceAll('_', ' ')}".',
-            );
-          }
-          return RefreshIndicator(
-            onRefresh: () async {
-              ref.invalidate(fleetTripsProvider);
-            },
-            child: ListView.separated(
-              padding: const EdgeInsets.all(16.0),
-              itemCount: trips.length + 1,
-              separatorBuilder: (_, __) => const SizedBox(height: 12),
-              itemBuilder: (context, index) {
-                if (index == 0) {
-                  return GlassTextField(
-                    controller: _searchController,
-                    hintText: 'Search trips...',
-                    prefixIcon: Icons.search,
-                    onChanged: (value) {
-                      if (_debounce?.isActive ?? false) _debounce!.cancel();
-                      _debounce = Timer(const Duration(milliseconds: 500), () {
-                        ref.read(tripSearchProvider.notifier).state = value;
-                      });
-                    },
-                    onClear: () {
-                      _searchController.clear();
-                      ref.read(tripSearchProvider.notifier).state = '';
-                    },
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => context.push('/trips/create'),
+        backgroundColor: AppColors.primary,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add_road_rounded),
+        label: const Text('Create Trip'),
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: VahanSearchFilterBar(
+              controller: _searchController,
+              hintText: 'Search trip ID, route, vehicle, or driver...',
+              onChanged: (val) {
+                _debounce?.cancel();
+                _debounce = Timer(const Duration(milliseconds: 350), () {
+                  if (mounted) {
+                    ref.read(tripSearchProvider.notifier).state = val;
+                  }
+                });
+              },
+              onClear: () => ref.read(tripSearchProvider.notifier).state = '',
+            ),
+          ),
+          Expanded(
+            child: tripsAsync.when(
+              loading: () => const Padding(
+                padding: EdgeInsets.all(16),
+                child: SkeletonLoader(height: 240),
+              ),
+              error: (err, _) => ErrorStateWidget(
+                message: err.toString(),
+                onRetry: () => ref.invalidate(fleetTripsProvider),
+              ),
+              data: (trips) {
+                if (trips.isEmpty) {
+                  return EmptyStateWidget(
+                    icon: Icons.route_rounded,
+                    title: 'No trips match your filter',
+                    message: selectedStatus != 'ALL' ||
+                            _searchController.text.isNotEmpty
+                        ? 'Try clearing search or selecting ALL statuses.'
+                        : 'Tap Create Trip to dispatch your first load.',
                   );
                 }
-                final trip = trips[index - 1];
-                
-                // Construct display strings safely
-                final origin = trip.originLocation ?? 'Unknown Origin';
-                final destination = trip.destinationLocation ?? 'Unknown Destination';
-                final route = '$origin → $destination';
-                
-                final truck = trip.vehicle?['registration_number'] ?? 'Unassigned Truck';
-                
-                Color statusColor;
-                switch (trip.status) {
-                  case 'COMPLETED':
-                    statusColor = AppColors.statusGreen;
-                    break;
-                  case 'IN_PROGRESS':
-                    statusColor = AppColors.statusBlue;
-                    break;
-                  case 'PAUSED':
-                  case 'DELAYED':
-                    statusColor = AppColors.statusAmber;
-                    break;
-                  case 'CANCELLED':
-                    statusColor = AppColors.statusRed;
-                    break;
-                  case 'CREATED':
-                  default:
-                    statusColor = AppColors.coolGray;
-                    break;
-                }
+                return RefreshIndicator(
+                  onRefresh: () async => ref.invalidate(fleetTripsProvider),
+                  child: ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 100),
+                    itemCount: trips.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    itemBuilder: (_, index) {
+                      final t = trips[index];
+                      final plate = t.vehicle?['registration_number']?.toString() ??
+                          t.vehicle?['license_plate']?.toString() ??
+                          'Unassigned Truck';
+                      final drvName = t.driver?['name']?.toString() ?? 'Unassigned Driver';
 
-                return _buildTripCard(
-                  context,
-                  trip,
-                  truck,
-                  route,
-                  trip.status.replaceAll('_', ' '),
-                  statusColor,
-                  isDark,
+                      return VahanCard(
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => TripDetailScreen(trip: t),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  t.tripId,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.primary,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                VahanStatusBadge.semantic(t.status),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${t.originLocation ?? 'Origin'} → ${t.destinationLocation ?? 'Destination'}',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '$plate • $drvName',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context).textTheme.bodySmall,
+                                  ),
+                                ),
+                                if (t.revenue != null)
+                                  Text(
+                                    '₹${t.revenue!.toStringAsFixed(0)}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      color: AppColors.statusGreen,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                 );
               },
             ),
-          );
-        },
-        loading: () => ListView.separated(
-          padding: const EdgeInsets.all(16.0),
-          itemCount: 4,
-          separatorBuilder: (_, __) => const SizedBox(height: 12),
-          itemBuilder: (_, __) => const SkeletonLoader(height: 120, borderRadius: 16),
-        ),
-        error: (err, stack) => ErrorStateWidget(
-          message: 'Failed to load trips.',
-          onRetry: () => ref.refresh(fleetTripsProvider),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTripCard(BuildContext context, OwnerTrip trip, String truck, String route, String status, Color statusColor, bool isDark) {
-    return InkWell(
-      onTap: () {
-        Navigator.push(context, MaterialPageRoute(builder: (_) => TripDetailScreen(trip: trip)));
-      },
-      child: GlassCard(
-        
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(trip.tripId, style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface, fontWeight: FontWeight.bold, fontSize: 16)),
-                StatusChip(
-                  label: status,
-                  color: statusColor,
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Icon(Icons.local_shipping, size: 16, color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant),
-                const SizedBox(width: 8),
-                Text(truck, style: TextStyle(color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant)),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Icon(Icons.route, size: 16, color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant),
-                const SizedBox(width: 8),
-                Expanded(child: Text(route, style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface, fontWeight: FontWeight.w600))),
-              ],
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

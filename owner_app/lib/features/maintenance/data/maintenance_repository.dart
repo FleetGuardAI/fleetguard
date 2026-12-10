@@ -57,6 +57,30 @@ class OwnerMaintenanceRepository {
     return List<Map<String, dynamic>>.from(response.data);
   }
 
+  Future<Map<String, dynamic>> createSchedule(Map<String, dynamic> payload) async {
+    try {
+      final response = await _dio.post('/api/v1/maintenance/schedules', data: payload);
+      return Map<String, dynamic>.from(response.data as Map);
+    } on DioException catch (e) {
+      final detail = e.response?.data is Map ? e.response?.data['detail'] : e.message;
+      throw Exception('Failed to create schedule: $detail');
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> listInventory() async {
+    final response = await _dio.get('/api/v1/maintenance/inventory');
+    if (response.data is Map && response.data['items'] is List) {
+      return List<Map<String, dynamic>>.from(response.data['items'] as List);
+    }
+    return response.data is List
+        ? List<Map<String, dynamic>>.from(response.data as List)
+        : const [];
+  }
+
+  Future<void> adjustPartStock(int partId, Map<String, dynamic> payload) async {
+    await _dio.post('/api/v1/maintenance/inventory/$partId/stock', data: payload);
+  }
+
   Future<Map<String, dynamic>> evaluateDue() async {
     final response = await _dio.post('/api/v1/maintenance/evaluate-due');
     return Map<String, dynamic>.from(response.data);

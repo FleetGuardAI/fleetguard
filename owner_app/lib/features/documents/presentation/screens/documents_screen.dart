@@ -33,8 +33,33 @@ class _OwnerDocumentsScreenState extends ConsumerState<OwnerDocumentsScreen> {
   }
 
   Future<void> _uploadDocumentDialog() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              title: Text('Select Document Source', style: TextStyle(fontWeight: FontWeight.w700)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Take Photo with Camera'),
+              onTap: () => Navigator.of(ctx).pop(ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from Gallery'),
+              onTap: () => Navigator.of(ctx).pop(ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+
     final picker = ImagePicker();
-    final file = await picker.pickImage(source: ImageSource.gallery);
+    final file = await picker.pickImage(source: source, imageQuality: 85);
     if (file == null || !mounted) return;
 
     final nameCtrl = TextEditingController();
@@ -47,8 +72,9 @@ class _OwnerDocumentsScreenState extends ConsumerState<OwnerDocumentsScreen> {
     DateTime? selectedExpiry;
     bool submitting = false;
 
-    final vehicles = ref.read(vehiclesProvider).valueOrNull ?? [];
-    final drivers = ref.read(driversProvider).valueOrNull ?? [];
+    final vehicles = await ref.read(vehiclesProvider.future);
+    final drivers = await ref.read(driversProvider.future);
+    if (!mounted) return;
     if (vehicles.isNotEmpty) {
       targetId = vehicles.first.id.toString();
     }
@@ -257,10 +283,15 @@ class _OwnerDocumentsScreenState extends ConsumerState<OwnerDocumentsScreen> {
                   ),
               ],
             ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-              ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
-            ],
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                ElevatedButton(
+                  onPressed: (isNonExpiring ? justifCtrl.text.trim().isNotEmpty : selectedExpiry != null)
+                      ? () => Navigator.pop(ctx, true)
+                      : null,
+                  child: const Text('Save'),
+                ),
+              ],
           );
         },
       ),

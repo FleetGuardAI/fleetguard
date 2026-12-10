@@ -23,7 +23,20 @@ final hardwareAssetsProvider = FutureProvider<List<HardwareAsset>>((ref) async {
   return repository.getHardwareAssets();
 });
 
-final vehicleInsightsProvider = FutureProvider.family<Map<String, dynamic>, int>((ref, vehicleId) async {
+final fleetTransfersProvider =
+    FutureProvider<List<Map<String, dynamic>>>((ref) async {
+  final repository = ref.watch(fleetRepositoryProvider);
+  return repository.listFleetTransfers();
+});
+
+final vehicleInsightsProvider =
+    FutureProvider.family<Map<String, dynamic>, int>((ref, vehicleId) async {
   final repository = ref.watch(fleetRepositoryProvider);
   return repository.getVehicleInsights(vehicleId);
+});
+
+final vehicleDetailBundleProvider =
+    FutureProvider.family<Map<String, dynamic>, int>((ref, vehicleId) async {
+  final repository = ref.watch(fleetRepositoryProvider);
+  return repository.getVehicleDetailBundle(vehicleId);
 });

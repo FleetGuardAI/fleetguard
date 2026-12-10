@@ -75,13 +75,22 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
 
         // 1. Always upload receipt to durable backend storage first
         final uploadRes = await repo.uploadReceipt(pickedFile.path);
-        final uploadedUrl = (uploadRes['receipt_url'] ?? uploadRes['url'] ?? uploadRes['file_url'])?.toString();
-        final uploadedRef = (uploadRes['receipt_reference'] ?? uploadedUrl)?.toString();
+        final uploadedPath = (uploadRes['storage_path'] ??
+                uploadRes['receipt_reference'] ??
+                uploadRes['signed_url'] ??
+                uploadRes['receipt_url'] ??
+                uploadRes['url'])
+            ?.toString();
+        final uploadedUrl = (uploadRes['signed_url'] ??
+                uploadRes['receipt_url'] ??
+                uploadRes['url'] ??
+                uploadedPath)
+            ?.toString();
 
         if (mounted) {
           setState(() {
             _receiptUrl = uploadedUrl;
-            _receiptReference = uploadedRef;
+            _receiptReference = uploadedPath;
           });
         }
 

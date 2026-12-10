@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+import '../config/app_config.dart';
 import '../network/api_client.dart';
+import '../router/app_router.dart';
 import '../storage/secure_storage.dart';
 import './auth_service.dart';
 import '../../features/dashboard/presentation/providers/dashboard_provider.dart';
@@ -11,22 +13,33 @@ import '../../features/expense/presentation/providers/expense_provider.dart';
 import '../../features/maintenance/presentation/providers/maintenance_provider.dart';
 import '../../features/documents/presentation/providers/documents_provider.dart';
 import '../../features/notifications/presentation/screens/notifications_screen.dart';
+import '../../features/trip/presentation/providers/trip_provider.dart';
 
 final ownerConnectionLostProvider = StateProvider<bool>((ref) => false);
+final ownerAppForegroundProvider = StateProvider<bool>((ref) => true);
 
 final ownerRealtimeServiceProvider = Provider<OwnerRealtimeService>((ref) {
   final service = OwnerRealtimeService(ref);
+  ref.listen<bool>(authStateProvider, (prev, isLoggedIn) {
+    if (!isLoggedIn) {
+      service.stop();
+    } else {
+      service.resetAndReconnect();
+    }
+  });
   ref.onDispose(() => service.dispose());
   return service;
 });
 
-class OwnerRealtimeService {
+class OwnerRealtimeService with WidgetsBindingObserver {
   final Ref _ref;
   WebSocketChannel? _channel;
+  StreamSubscription? _sub;
   Timer? _pingTimer;
   Timer? _reconnectTimer;
   bool _disposed = false;
   bool _started = false;
+  bool _observerAttached = false;
   int _reconnectAttempts = 0;
 
   final StreamController<Map<String, dynamic>> _eventsController =
@@ -37,26 +50,64 @@ class OwnerRealtimeService {
   OwnerRealtimeService(this._ref);
 
   Future<void> start() async {
-    if (_started || _disposed) return;
+    if (_disposed) return;
+    if (!_observerAttached) {
+      WidgetsBinding.instance.addObserver(this);
+      _observerAttached = true;
+    }
+    if (_started) return;
     _started = true;
-    await _registerPushToken();
     await _connect();
   }
 
-  Future<void> _registerPushToken() async {
-    try {
-      final api = _ref.read(apiClientProvider).dio;
-      final profile = await _ref.read(userProfileProvider.future);
-      if (profile == null) return;
-      final tokenValue = 'owner_app_device_${profile.id}_${profile.companyId ?? '0'}';
-      await api.put('/api/v1/auth/fcm-token', data: {'fcm_token': tokenValue});
-    } catch (e) {
-      debugPrint('[OwnerRealtime] FCM token registration skipped: $e');
+  /// Exposed for manual retry banner & post-login reset.
+  Future<void> resetAndReconnect() async {
+    if (_disposed) return;
+    _reconnectAttempts = 0;
+    _started = true;
+    if (!_observerAttached) {
+      WidgetsBinding.instance.addObserver(this);
+      _observerAttached = true;
+    }
+    _reconnectTimer?.cancel();
+    await _connect();
+    await _ref.read(apiClientProvider).flushPendingActions();
+  }
+
+  void stop() {
+    _started = false;
+    _reconnectAttempts = 0;
+    _pingTimer?.cancel();
+    _reconnectTimer?.cancel();
+    _sub?.cancel();
+    _channel?.sink.close();
+    _channel = null;
+    _ref.read(ownerConnectionLostProvider.notifier).state = false;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_disposed) return;
+    if (state == AppLifecycleState.resumed) {
+      _ref.read(ownerAppForegroundProvider.notifier).state = true;
+      if (_ref.read(authStateProvider)) {
+        resetAndReconnect();
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _ref.read(ownerAppForegroundProvider.notifier).state = false;
+      _pingTimer?.cancel();
+      _reconnectTimer?.cancel();
+      _sub?.cancel();
+      _channel?.sink.close();
+      _channel = null;
     }
   }
 
   Future<void> _connect() async {
-    if (_disposed) return;
+    if (_disposed || !_started) return;
+    if (!_ref.read(ownerAppForegroundProvider)) return;
+
     try {
       final token = await SecureStorage.getAccessToken();
       if (token == null || token.isEmpty) return;
@@ -71,12 +122,12 @@ class OwnerRealtimeService {
       }
       if (companyId == null || companyId.isEmpty) return;
 
-      final baseUrl = _ref.read(apiClientProvider).dio.options.baseUrl;
-      final wsScheme = baseUrl.startsWith('https') ? 'wss' : 'ws';
-      final hostPart = baseUrl.replaceFirst(RegExp(r'^https?://'), '').replaceAll(RegExp(r'/+$'), '');
-      final uri = Uri.parse('$wsScheme://$hostPart/api/v1/ws/fleet/$companyId?token=$token');
+      final uri = Uri.parse(
+        '${AppConfig.wsBaseUrl}/api/v1/ws/fleet/$companyId?token=$token',
+      );
 
-      _channel?.sink.close();
+      await _sub?.cancel();
+      await _channel?.sink.close();
       _channel = WebSocketChannel.connect(uri);
       _ref.read(ownerConnectionLostProvider.notifier).state = false;
       _reconnectAttempts = 0;
@@ -88,13 +139,12 @@ class OwnerRealtimeService {
         } catch (_) {}
       });
 
-      _channel!.stream.listen(
+      _sub = _channel!.stream.listen(
         (raw) {
           try {
             final msg = jsonDecode(raw.toString());
             if (msg is Map) {
-              final map = Map<String, dynamic>.from(msg);
-              _handleEvent(map);
+              _handleEvent(Map<String, dynamic>.from(msg));
             }
           } catch (_) {}
         },
@@ -114,14 +164,22 @@ class OwnerRealtimeService {
   }
 
   void _handleEvent(Map<String, dynamic> msg) {
-    final eventType = (msg['event'] ?? msg['type'] ?? '').toString().toLowerCase();
-    if (eventType == 'pong') return;
+    final eventType =
+        (msg['event'] ?? msg['type'] ?? '').toString().toLowerCase();
+    if (eventType == 'pong' || eventType == 'connection_established') return;
 
     _eventsController.add(msg);
 
-    if (eventType.contains('expense')) {
+    if (eventType.contains('location')) {
+      return; // High-frequency location updates are consumed directly via stream
+    }
+
+    if (eventType.contains('expense') || eventType.contains('payment')) {
       _ref.invalidate(fleetExpensesProvider);
       _ref.invalidate(fleetExpenseAnalyticsProvider);
+    }
+    if (eventType.contains('trip') || eventType.contains('deviation')) {
+      _ref.invalidate(fleetTripsProvider);
     }
     if (eventType.contains('maintenance') || eventType.contains('breakdown')) {
       _ref.invalidate(maintenanceRecordsProvider);
@@ -139,7 +197,8 @@ class OwnerRealtimeService {
   }
 
   void _scheduleReconnect() {
-    if (_disposed || _reconnectAttempts >= 8) return;
+    if (_disposed || !_started || _reconnectAttempts >= 8) return;
+    if (!_ref.read(ownerAppForegroundProvider)) return;
     _reconnectTimer?.cancel();
     _reconnectAttempts++;
     final delay = Duration(seconds: (_reconnectAttempts * 4).clamp(4, 30));
@@ -148,8 +207,12 @@ class OwnerRealtimeService {
 
   void dispose() {
     _disposed = true;
+    if (_observerAttached) {
+      WidgetsBinding.instance.removeObserver(this);
+    }
     _pingTimer?.cancel();
     _reconnectTimer?.cancel();
+    _sub?.cancel();
     _channel?.sink.close();
     _eventsController.close();
   }

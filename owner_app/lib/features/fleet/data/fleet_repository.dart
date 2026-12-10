@@ -1,10 +1,13 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/storage/offline_cache_service.dart';
+import '../../../core/storage/secure_storage.dart';
 
 final fleetRepositoryProvider = Provider<FleetRepository>((ref) {
   final apiClient = ref.watch(apiClientProvider);
-  return FleetRepository(apiClient.dio);
+  final cache = ref.watch(offlineCacheServiceProvider);
+  return FleetRepository(apiClient.dio, cache);
 });
 
 class Vehicle {
@@ -12,17 +15,93 @@ class Vehicle {
   final String licensePlate;
   final String make;
   final String model;
+  final int? year;
   final String status;
+  final String? vehicleType;
+  final String? fuelType;
+  final double? tankCapacity;
+  final int? driverId;
+  final String? assignedDriverName;
+  final String? telemetryStatus;
+  final String? telemetrySource;
+  final double? lastKnownLat;
+  final double? lastKnownLng;
+  final String? insuranceExpiry;
+  final String? pucExpiry;
+  final String? fitnessExpiry;
+  final String? permitExpiry;
+  final String? vin;
+  final String? engineNumber;
 
-  Vehicle({required this.id, required this.licensePlate, required this.make, required this.model, required this.status});
+  const Vehicle({
+    required this.id,
+    required this.licensePlate,
+    required this.make,
+    required this.model,
+    this.year,
+    required this.status,
+    this.vehicleType,
+    this.fuelType,
+    this.tankCapacity,
+    this.driverId,
+    this.assignedDriverName,
+    this.telemetryStatus,
+    this.telemetrySource,
+    this.lastKnownLat,
+    this.lastKnownLng,
+    this.insuranceExpiry,
+    this.pucExpiry,
+    this.fitnessExpiry,
+    this.permitExpiry,
+    this.vin,
+    this.engineNumber,
+  });
+
+  int get expiredDocCount {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    int expired = 0;
+    for (final raw in [insuranceExpiry, pucExpiry, fitnessExpiry, permitExpiry]) {
+      if (raw != null && raw.trim().isNotEmpty) {
+        final d = DateTime.tryParse(raw.trim().substring(0, raw.length.clamp(0, 10)));
+        if (d != null && d.isBefore(today)) expired++;
+      }
+    }
+    return expired;
+  }
+
+  String get complianceSummary {
+    if (expiredDocCount > 0) return '$expiredDocCount EXPIRED';
+    final hasAny = insuranceExpiry != null ||
+        pucExpiry != null ||
+        fitnessExpiry != null ||
+        permitExpiry != null;
+    return hasAny ? 'COMPLIANT' : 'DOCS PENDING';
+  }
 
   factory Vehicle.fromJson(Map<String, dynamic> json) {
     return Vehicle(
-      id: json['id'],
-      licensePlate: json['license_plate'] ?? '',
-      make: json['make'] ?? '',
-      model: json['model'] ?? '',
-      status: json['status'] ?? 'UNKNOWN',
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      licensePlate: (json['registration_number'] ?? json['license_plate'] ?? '').toString(),
+      make: (json['make'] ?? '').toString(),
+      model: (json['model'] ?? '').toString(),
+      year: (json['year'] as num?)?.toInt(),
+      status: (json['status'] ?? 'UNKNOWN').toString(),
+      vehicleType: json['vehicle_type']?.toString(),
+      fuelType: json['fuel_type']?.toString(),
+      tankCapacity: (json['tank_capacity'] as num?)?.toDouble(),
+      driverId: (json['driver_id'] as num?)?.toInt(),
+      assignedDriverName: json['assigned_driver_name']?.toString(),
+      telemetryStatus: json['telemetry_status']?.toString(),
+      telemetrySource: json['telemetry_source']?.toString(),
+      lastKnownLat: (json['last_known_lat'] as num?)?.toDouble(),
+      lastKnownLng: (json['last_known_lng'] as num?)?.toDouble(),
+      insuranceExpiry: json['insurance_expiry']?.toString(),
+      pucExpiry: json['puc_expiry']?.toString(),
+      fitnessExpiry: json['fitness_expiry']?.toString(),
+      permitExpiry: json['permit_expiry']?.toString(),
+      vin: json['vin']?.toString(),
+      engineNumber: json['engine_number']?.toString(),
     );
   }
 }
@@ -32,34 +111,112 @@ class Driver {
   final String name;
   final String phoneNumber;
   final String status;
+  final String verificationStatus;
+  final String? dutyStatus;
+  final String? assignedVehicle;
+  final String? licenseNumber;
+  final String? licenseValidUntil;
+  final String? employeeId;
+  final String? avatarUrl;
 
-  Driver({required this.id, required this.name, required this.phoneNumber, required this.status});
+  const Driver({
+    required this.id,
+    required this.name,
+    required this.phoneNumber,
+    required this.status,
+    this.verificationStatus = 'PENDING',
+    this.dutyStatus,
+    this.assignedVehicle,
+    this.licenseNumber,
+    this.licenseValidUntil,
+    this.employeeId,
+    this.avatarUrl,
+  });
 
   factory Driver.fromJson(Map<String, dynamic> json) {
     return Driver(
-      id: json['id'],
-      name: json['name'] ?? '',
-      phoneNumber: json['phone_number'] ?? '',
-      status: json['status'] ?? 'UNKNOWN',
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      name: (json['name'] ?? '').toString(),
+      phoneNumber: (json['phone_number'] ?? '').toString(),
+      status: (json['status'] ?? 'UNKNOWN').toString(),
+      verificationStatus: (json['verification_status'] ?? 'PENDING').toString(),
+      dutyStatus: json['duty_status']?.toString(),
+      assignedVehicle: json['assigned_vehicle']?.toString(),
+      licenseNumber: json['license_number']?.toString(),
+      licenseValidUntil: json['license_valid_until']?.toString(),
+      employeeId: json['employee_id']?.toString(),
+      avatarUrl: json['avatar_url']?.toString(),
+    );
+  }
+}
+
+class HardwareAsset {
+  final int id;
+  final String businessId;
+  final String model;
+  final String assetType;
+  final String operationalStatus;
+  final String installationStatus;
+  final String connectionStatus;
+  final int? currentVehicleId;
+  final String? manufacturer;
+  final String? serialNumber;
+  final String? lastCommunicationAt;
+
+  const HardwareAsset({
+    required this.id,
+    required this.businessId,
+    required this.model,
+    required this.assetType,
+    required this.operationalStatus,
+    required this.installationStatus,
+    this.connectionStatus = 'UNKNOWN',
+    this.currentVehicleId,
+    this.manufacturer,
+    this.serialNumber,
+    this.lastCommunicationAt,
+  });
+
+  factory HardwareAsset.fromJson(Map<String, dynamic> json) {
+    return HardwareAsset(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      businessId: (json['business_id'] ?? json['device_name'] ?? 'ASSET').toString(),
+      model: (json['model'] ?? json['device_name'] ?? 'GPS Tracker').toString(),
+      assetType: (json['asset_type'] ?? 'TELEMATICS').toString(),
+      operationalStatus: (json['operational_status'] ?? 'UNKNOWN').toString(),
+      installationStatus: (json['installation_status'] ?? 'UNKNOWN').toString(),
+      connectionStatus: (json['connection_status'] ?? 'UNKNOWN').toString(),
+      currentVehicleId: (json['current_vehicle_id'] as num?)?.toInt(),
+      manufacturer: json['manufacturer']?.toString(),
+      serialNumber: (json['serial_number'] ?? json['imei'])?.toString(),
+      lastCommunicationAt: json['last_communication_at']?.toString(),
     );
   }
 }
 
 class FleetRepository {
   final Dio _dio;
+  final OfflineCacheService _cache;
 
-  FleetRepository(this._dio);
+  FleetRepository(this._dio, this._cache);
 
-  Future<String> generateInviteQR(String label, {int maxUses = 1, int expiresInDays = 7}) async {
+  Future<String> generateInviteQR(
+    String label, {
+    int maxUses = 1,
+    int expiresInDays = 7,
+  }) async {
     try {
-      final response = await _dio.post('/api/v1/fleet/invite', data: {
-        'label': label,
-        'max_uses': maxUses,
-        'expires_in_days': expiresInDays,
-      });
-      return response.data['qr_data']; // This is the fleetguard://invite?token=... URL
+      final response = await _dio.post(
+        '/api/v1/fleet/invite',
+        data: {
+          'label': label,
+          'max_uses': maxUses,
+          'expires_in_days': expiresInDays,
+        },
+      );
+      return response.data['qr_data'].toString();
     } catch (e) {
-      throw Exception('Failed to generate invite: $e');
+      throw ApiException.fromDio(e);
     }
   }
 
@@ -69,12 +226,9 @@ class FleetRepository {
         'file': await MultipartFile.fromFile(filePath),
       });
       final response = await _dio.post('/api/v1/documents/ocr/rc', data: formData);
-      return response.data['data'] as Map<String, dynamic>;
-    } on DioException catch (e) {
-      final msg = e.response?.data?['detail'] ?? e.response?.data ?? e.message;
-      throw Exception('$msg');
+      return Map<String, dynamic>.from(response.data['data'] as Map);
     } catch (e) {
-      throw Exception('Failed to process OCR: $e');
+      throw ApiException.fromDio(e);
     }
   }
 
@@ -83,149 +237,350 @@ class FleetRepository {
       final formData = FormData.fromMap({
         'file': await MultipartFile.fromFile(filePath),
       });
-      final response = await _dio.post('/api/v1/documents/ocr/license', data: formData);
-      return response.data['data'] as Map<String, dynamic>;
-    } on DioException catch (e) {
-      final msg = e.response?.data?['detail'] ?? e.response?.data ?? e.message;
-      throw Exception('$msg');
+      final response =
+          await _dio.post('/api/v1/documents/ocr/license', data: formData);
+      return Map<String, dynamic>.from(response.data['data'] as Map);
     } catch (e) {
-      throw Exception('Failed to process OCR: $e');
+      throw ApiException.fromDio(e);
     }
   }
 
   Future<List<Vehicle>> getVehicles({String? search, String? status}) async {
+    final companyId = await SecureStorage.getCompanyId();
     try {
-      final Map<String, dynamic> queryParameters = {};
-      if (search != null && search.isNotEmpty) queryParameters['search'] = search;
-      if (status != null && status != 'ALL') queryParameters['status'] = status;
-      
-      final response = await _dio.get(
-        '/api/v1/vehicles',
-        queryParameters: queryParameters,
-      );
-      return (response.data as List).map((x) => Vehicle.fromJson(x)).toList();
+      final queryParameters = <String, dynamic>{'limit': 100};
+      if (search != null && search.trim().isNotEmpty) {
+        queryParameters['search'] = search.trim();
+      }
+      if (status != null && status != 'ALL') {
+        queryParameters['status'] = status;
+      }
+      final response =
+          await _dio.get('/api/v1/vehicles', queryParameters: queryParameters);
+      final rawList = response.data is List ? response.data as List : const [];
+      if (search == null || search.isEmpty) {
+        await _cache.writeJson('vehicles_list', rawList, companyId: companyId);
+      }
+      return rawList
+          .whereType<Map>()
+          .map((x) => Vehicle.fromJson(Map<String, dynamic>.from(x)))
+          .toList();
     } catch (e) {
-      throw Exception('Failed to load vehicles: $e');
+      final apiErr = ApiException.fromDio(e);
+      if (apiErr.isNetworkError) {
+        final cached =
+            await _cache.readJson('vehicles_list', companyId: companyId);
+        if (cached != null && cached.data is List) {
+          return (cached.data as List)
+              .whereType<Map>()
+              .map((x) => Vehicle.fromJson(Map<String, dynamic>.from(x)))
+              .toList();
+        }
+      }
+      throw apiErr;
     }
   }
 
-  Future<void> addVehicle(Map<String, dynamic> data) async {
+  Future<Vehicle> addVehicle(Map<String, dynamic> data) async {
     try {
-      await _dio.post('/api/v1/vehicles', data: data);
-    } on DioException catch (e) {
-      final msg = e.response?.data ?? e.message;
-      throw Exception('Failed to add vehicle: $msg');
+      final res = await _dio.post('/api/v1/vehicles', data: data);
+      return Vehicle.fromJson(Map<String, dynamic>.from(res.data as Map));
     } catch (e) {
-      throw Exception('Failed to add vehicle: $e');
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Vehicle> updateVehicle(int id, Map<String, dynamic> data) async {
+    try {
+      final res = await _dio.patch('/api/v1/vehicles/$id', data: data);
+      return Vehicle.fromJson(Map<String, dynamic>.from(res.data as Map));
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<void> deleteVehicle(int id) async {
+    try {
+      await _dio.delete('/api/v1/vehicles/$id');
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Vehicle> assignDriverToVehicle(int vehicleId, int driverId) async {
+    try {
+      final res = await _dio.post(
+        '/api/v1/vehicles/$vehicleId/assign-driver',
+        queryParameters: {'driver_id': driverId},
+      );
+      return Vehicle.fromJson(Map<String, dynamic>.from(res.data as Map));
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Vehicle> unassignDriverFromVehicle(int vehicleId) async {
+    try {
+      final res = await _dio.delete('/api/v1/vehicles/$vehicleId/unassign-driver');
+      return Vehicle.fromJson(Map<String, dynamic>.from(res.data as Map));
+    } catch (e) {
+      throw ApiException.fromDio(e);
     }
   }
 
   Future<List<Driver>> getDrivers() async {
+    final companyId = await SecureStorage.getCompanyId();
     try {
-      final response = await _dio.get('/api/v1/drivers');
-      return (response.data as List).map((x) => Driver.fromJson(x)).toList();
+      final response =
+          await _dio.get('/api/v1/drivers', queryParameters: {'limit': 100});
+      final rawList = response.data is List ? response.data as List : const [];
+      await _cache.writeJson('drivers_list', rawList, companyId: companyId);
+      return rawList
+          .whereType<Map>()
+          .map((x) => Driver.fromJson(Map<String, dynamic>.from(x)))
+          .toList();
     } catch (e) {
-      throw Exception('Failed to load drivers: $e');
+      final apiErr = ApiException.fromDio(e);
+      if (apiErr.isNetworkError) {
+        final cached =
+            await _cache.readJson('drivers_list', companyId: companyId);
+        if (cached != null && cached.data is List) {
+          return (cached.data as List)
+              .whereType<Map>()
+              .map((x) => Driver.fromJson(Map<String, dynamic>.from(x)))
+              .toList();
+        }
+      }
+      throw apiErr;
     }
   }
 
-  Future<void> addDriver(Map<String, dynamic> data) async {
+  Future<Driver> addDriver(Map<String, dynamic> data) async {
     try {
-      await _dio.post('/api/v1/drivers', data: data);
+      final res = await _dio.post('/api/v1/drivers', data: data);
+      return Driver.fromJson(Map<String, dynamic>.from(res.data as Map));
     } catch (e) {
-      throw Exception('Failed to add driver: $e');
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Driver> updateDriver(int driverId, Map<String, dynamic> data) async {
+    try {
+      final res = await _dio.patch('/api/v1/drivers/$driverId', data: data);
+      return Driver.fromJson(Map<String, dynamic>.from(res.data as Map));
+    } catch (e) {
+      throw ApiException.fromDio(e);
     }
   }
 
   Future<List<HardwareAsset>> getHardwareAssets() async {
     try {
-      final response = await _dio.get('/api/v1/assets');
-      return (response.data as List).map((x) => HardwareAsset.fromJson(x)).toList();
+      final response = await _dio.get('/api/v1/assets/hardware/devices');
+      if (response.data is Map && response.data['devices'] is List) {
+        return (response.data['devices'] as List)
+            .whereType<Map>()
+            .map((x) => HardwareAsset.fromJson(Map<String, dynamic>.from(x)))
+            .toList();
+      }
+      final fallback = await _dio.get('/api/v1/assets');
+      return (fallback.data as List)
+          .whereType<Map>()
+          .map((x) => HardwareAsset.fromJson(Map<String, dynamic>.from(x)))
+          .toList();
+    } catch (_) {
+      try {
+        final fallback = await _dio.get('/api/v1/assets');
+        return (fallback.data as List)
+            .whereType<Map>()
+            .map((x) => HardwareAsset.fromJson(Map<String, dynamic>.from(x)))
+            .toList();
+      } catch (e) {
+        throw ApiException.fromDio(e);
+      }
+    }
+  }
+
+  Future<Map<String, dynamic>> registerHardwareAsset(
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final res = await _dio.post('/api/v1/assets/hardware', data: payload);
+      return res.data is Map ? Map<String, dynamic>.from(res.data as Map) : {};
     } catch (e) {
-      throw Exception('Failed to load hardware assets: $e');
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<void> reassignHardwareAsset(int assetId, int? vehicleId) async {
+    try {
+      await _dio.post(
+        '/api/v1/assets/hardware/devices/$assetId/reassign',
+        data: {'vehicle_id': vehicleId, 'force': true},
+      );
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<void> disconnectHardwareAsset(int assetId) async {
+    try {
+      await _dio.post('/api/v1/assets/hardware/devices/$assetId/disconnect');
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> testHardwareConnection(int assetId) async {
+    try {
+      final res = await _dio
+          .post('/api/v1/assets/hardware/devices/$assetId/test-connection');
+      return Map<String, dynamic>.from(res.data as Map);
+    } catch (e) {
+      throw ApiException.fromDio(e);
     }
   }
 
   Future<Map<String, dynamic>> getVehicleInsights(int vehicleId) async {
     try {
-      final response = await _dio.get('/api/v1/owner/dashboard/vehicle/$vehicleId/insights');
-      return response.data as Map<String, dynamic>;
+      final response =
+          await _dio.get('/api/v1/owner/dashboard/vehicle/$vehicleId/insights');
+      return Map<String, dynamic>.from(response.data as Map);
     } catch (e) {
-      throw Exception('Failed to load vehicle insights: $e');
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> getVehicleDetailBundle(int vehicleId) async {
+    try {
+      final results = await Future.wait([
+        _safeGet('/api/v1/vehicles/$vehicleId'),
+        _safeGet('/api/v1/owner/dashboard/vehicle/$vehicleId/insights'),
+        _safeGet('/api/v1/vehicles/$vehicleId/trips'),
+        _safeGet('/api/v1/vehicles/$vehicleId/expenses'),
+        _safeGet('/api/v1/vehicles/$vehicleId/fuel'),
+        _safeGet('/api/v1/vehicles/$vehicleId/maintenance'),
+        _safeGet('/api/v1/documents', query: {'target_type': 'VEHICLE', 'target_id': '$vehicleId'}),
+      ]);
+      return {
+        'vehicle': results[0],
+        'insights': results[1],
+        'trips': results[2] is List ? results[2] : const [],
+        'expenses': results[3] is List ? results[3] : const [],
+        'fuel': results[4] is List ? results[4] : const [],
+        'maintenance': results[5] is List ? results[5] : const [],
+        'documents': results[6] is List ? results[6] : const [],
+      };
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<dynamic> _safeGet(String path, {Map<String, dynamic>? query}) async {
+    try {
+      final res = await _dio.get(path, queryParameters: query);
+      return res.data;
+    } catch (_) {
+      return null;
     }
   }
 
   Future<Map<String, dynamic>> getDriverDetail(int driverId) async {
-    final response = await _dio.get('/api/v1/drivers/$driverId');
-    return Map<String, dynamic>.from(response.data as Map);
+    try {
+      final response = await _dio.get('/api/v1/drivers/$driverId');
+      return Map<String, dynamic>.from(response.data as Map);
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
   }
 
-  Future<Map<String, dynamic>> approveDriver(int driverId, String action, {String? reason}) async {
-    final response = await _dio.post(
-      '/api/v1/drivers/$driverId/approve',
-      data: {
-        'action': action,
-        if (reason != null && reason.isNotEmpty) 'reason': reason,
-      },
-    );
-    return Map<String, dynamic>.from(response.data as Map);
+  Future<Map<String, dynamic>> getDriverBundle(int driverId) async {
+    try {
+      final results = await Future.wait([
+        getDriverDetail(driverId),
+        _safeGet('/api/v1/owner/dashboard/drivers/$driverId/documents'),
+        _safeGet('/api/v1/drivers/$driverId/trips'),
+        _safeGet('/api/v1/drivers/$driverId/expenses'),
+        _safeGet('/api/v1/documents', query: {'target_type': 'DRIVER', 'target_id': '$driverId'}),
+      ]);
+      return {
+        'driver': results[0],
+        'kyc_docs': results[1],
+        'trips': results[2] is List ? results[2] : const [],
+        'expenses': results[3] is List ? results[3] : const [],
+        'documents': results[4] is List ? results[4] : const [],
+      };
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
   }
 
-  Future<Map<String, dynamic>> updateDriverStatus(int driverId, String status, {String? reason}) async {
-    final response = await _dio.post(
-      '/api/v1/drivers/$driverId/status',
-      data: {
-        'status': status,
-        if (reason != null && reason.isNotEmpty) 'reason': reason,
-      },
-    );
-    return Map<String, dynamic>.from(response.data as Map);
+  Future<Map<String, dynamic>> approveDriver(
+    int driverId,
+    String action, {
+    String? reason,
+  }) async {
+    try {
+      final response = await _dio.post(
+        '/api/v1/drivers/$driverId/approve',
+        data: {
+          'action': action,
+          if (reason != null && reason.isNotEmpty) 'reason': reason,
+        },
+      );
+      return Map<String, dynamic>.from(response.data as Map);
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> updateDriverStatus(
+    int driverId,
+    String status, {
+    String? reason,
+  }) async {
+    try {
+      final response = await _dio.post(
+        '/api/v1/drivers/$driverId/status',
+        data: {
+          'status': status,
+          if (reason != null && reason.isNotEmpty) 'reason': reason,
+        },
+      );
+      return Map<String, dynamic>.from(response.data as Map);
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
   }
 
   Future<List<Map<String, dynamic>>> listFleetTransfers() async {
-    final response = await _dio.get('/api/v1/drivers/fleet-transfers');
-    return response.data is List
-        ? (response.data as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
-        : [];
+    try {
+      final response = await _dio.get('/api/v1/drivers/fleet-transfers');
+      return response.data is List
+          ? (response.data as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList()
+          : [];
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
   }
 
-  Future<void> decideFleetTransfer(int transferId, bool approve) async {
-    final endpoint = approve
-        ? '/api/v1/drivers/fleet-transfers/$transferId/approve'
-        : '/api/v1/drivers/fleet-transfers/$transferId/reject';
-    await _dio.post(endpoint);
-  }
-}
-
-
-class HardwareAsset {
-  final int id;
-  final String businessId;
-  final String model;
-  final String assetType;
-  final String operationalStatus;
-  final String installationStatus;
-  final int? currentVehicleId;
-
-  HardwareAsset({
-    required this.id,
-    required this.businessId,
-    required this.model,
-    required this.assetType,
-    required this.operationalStatus,
-    required this.installationStatus,
-    this.currentVehicleId,
-  });
-
-  factory HardwareAsset.fromJson(Map<String, dynamic> json) {
-    return HardwareAsset(
-      id: json['id'],
-      businessId: json['business_id'] ?? 'N/A',
-      model: json['model'] ?? 'Unknown',
-      assetType: json['asset_type'] ?? 'HARDWARE',
-      operationalStatus: json['operational_status'] ?? 'UNKNOWN',
-      installationStatus: json['installation_status'] ?? 'UNKNOWN',
-      currentVehicleId: json['current_vehicle_id'],
-    );
+  Future<void> decideFleetTransfer(
+    int transferId,
+    bool approve, {
+    String? reason,
+  }) async {
+    try {
+      final endpoint = approve
+          ? '/api/v1/drivers/fleet-transfers/$transferId/approve'
+          : '/api/v1/drivers/fleet-transfers/$transferId/reject';
+      await _dio.post(
+        endpoint,
+        data: approve ? null : {'reason': reason ?? 'Rejected by company admin'},
+      );
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
   }
 }

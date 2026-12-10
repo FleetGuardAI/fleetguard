@@ -28,7 +28,6 @@ class SecureStorage {
       return await _storage.read(key: _keyAccessToken);
     } catch (e) {
       debugPrint('[SecureStorage] Error reading access token: $e');
-      await clearAuth();
       return null;
     }
   }

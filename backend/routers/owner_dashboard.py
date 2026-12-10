@@ -40,7 +40,7 @@ def _require_owner_dashboard_role(current_user: User = Depends(require_permissio
 router = APIRouter(
     prefix="/api/v1/owner/dashboard",
     tags=["Owner Dashboard"],
-    dependencies=[Depends(requires_role(*_OWNER_DASHBOARD_ROLES))],
+    dependencies=[Depends(_require_owner_dashboard_role)],
 )
 
 
@@ -56,7 +56,7 @@ class OwnerDashboardKPIs(BaseModel):
 @router.get("/kpis", response_model=OwnerDashboardKPIs)
 async def get_owner_dashboard_kpis(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
+    current_user: User = Depends(_require_owner_dashboard_role),
 ) -> OwnerDashboardKPIs:
     """
     Fetch Owner App Dashboard KPIs:
@@ -142,7 +142,7 @@ async def get_owner_dashboard_kpis(
 @router.get("/expense-analytics")
 async def get_expense_analytics(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
+    current_user: User = Depends(_require_owner_dashboard_role),
 ):
     """
     Get expense breakdown for the pie chart.
@@ -185,7 +185,7 @@ async def get_expense_analytics(
 async def get_recent_activity(
     limit: int = 5,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
+    current_user: User = Depends(_require_owner_dashboard_role),
 ):
     """
     Get recent ticket/trip activity for the owner dashboard.
@@ -268,7 +268,7 @@ async def reject_expense(
 async def get_owner_trip_pod(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
+    current_user: User = Depends(_require_owner_dashboard_role),
 ):
     from models.proof_of_delivery import ProofOfDelivery
     from fastapi import HTTPException
@@ -313,7 +313,7 @@ async def get_owner_trip_pod(
 async def get_owner_driver_documents(
     driver_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
+    current_user: User = Depends(_require_owner_dashboard_role),
 ):
     from fastapi import HTTPException
     
@@ -341,7 +341,7 @@ async def get_owner_driver_documents(
 async def get_vehicle_insights(
     vehicle_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
+    current_user: User = Depends(_require_owner_dashboard_role),
 ):
     from fastapi import HTTPException
     from services.vehicle_economics_service import VehicleEconomicsService
@@ -415,7 +415,7 @@ async def get_vehicle_insights(
 @router.get("/wallet-transactions")
 async def get_owner_wallet_transactions(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
+    current_user: User = Depends(_require_owner_dashboard_role),
 ):
     from models.driver_wallet import WalletTransaction
     from models.driver_domain import Driver
@@ -450,7 +450,7 @@ async def get_owner_fleet_trips(
     limit: int = 100,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(requires_role(*_OWNER_DASHBOARD_ROLES)),
+    current_user: User = Depends(_require_owner_dashboard_role),
 ):
     """
     List fleet trips for Owner App with vehicle, driver, and route geometry.

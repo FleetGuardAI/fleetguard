@@ -1,101 +1,632 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
-import '../../../../core/theme/app_colors.dart';
-import '../../../../core/widgets/glass_card.dart';
-import '../../../../core/widgets/metric_card.dart';
-import '../../../../core/widgets/skeleton_loader.dart';
-import '../../../../core/widgets/error_state_widget.dart';
-import '../providers/dashboard_provider.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-import '../../../tracking/presentation/providers/tracking_provider.dart';
-import '../../../notifications/presentation/screens/notifications_screen.dart';
+import 'package:intl/intl.dart';
 import '../../../../core/services/auth_service.dart';
+import '../../../../core/storage/offline_cache_service.dart';
+import '../../../../core/theme/app_colors.dart';
+import '../../../../core/widgets/error_state_widget.dart';
+import '../../../../core/widgets/skeleton_loader.dart';
+import '../../../../core/widgets/vahan_components.dart';
+import '../../../notifications/presentation/screens/notifications_screen.dart';
+import '../../../tracking/data/tracking_repository.dart';
+import '../../../tracking/presentation/providers/tracking_provider.dart';
+import '../../data/dashboard_repository.dart';
+import '../providers/dashboard_provider.dart';
 
-class DashboardScreen extends ConsumerWidget {
+class DashboardScreen extends ConsumerStatefulWidget {
   const DashboardScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    
+  ConsumerState<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends ConsumerState<DashboardScreen> {
+  GoogleMapController? _previewMapController;
+
+  String _greeting() {
+    final hr = DateTime.now().hour;
+    if (hr < 12) return 'Good morning';
+    if (hr < 17) return 'Good afternoon';
+    return 'Good evening';
+  }
+
+  String _formatINR(double amount) {
+    final fmt = NumberFormat.compactCurrency(
+      locale: 'en_IN',
+      symbol: '₹',
+      decimalDigits: amount >= 1000 ? 1 : 0,
+    );
+    return fmt.format(amount);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final kpisAsync = ref.watch(dashboardKPIsProvider);
+    final activityAsync = ref.watch(recentActivityProvider);
+    final profileAsync = ref.watch(userProfileProvider);
+    final locationsAsync = ref.watch(fleetLocationsProvider);
+    final unreadAsync = ref.watch(unreadNotificationsCountProvider);
+    final syncWarning = ref.watch(dashboardSyncWarningProvider);
+    final isOffline = ref.watch(isOfflineModeProvider);
+
+    final profile = profileAsync.valueOrNull;
+    final companyName = profile?.companyName?.isNotEmpty == true
+        ? profile!.companyName!
+        : 'THE VAHAN Fleet';
+    final ownerName = profile?.fullName ?? 'Owner';
+    final todayStr = DateFormat('EEE, d MMM yyyy').format(DateTime.now());
+
     return Scaffold(
-      backgroundColor: isDark ? AppColors.darkBackground : AppColors.lightBackground,
-      body: Stack(
-        children: [
-          // Background Gradient / Ambient Light
-          if (isDark)
-            Positioned(
-              top: -100,
-              left: -100,
-              child: Container(
-                width: 300,
-                height: 300,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: AppColors.primary.withValues(alpha: 0.15),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.primary.withValues(alpha: 0.2),
-                      blurRadius: 100,
-                      spreadRadius: 100,
-                    )
-                  ]
+      body: RefreshIndicator(
+        color: AppColors.primary,
+        onRefresh: () async {
+          ref.invalidate(dashboardKPIsProvider);
+          ref.invalidate(recentActivityProvider);
+          ref.invalidate(fleetLocationsProvider);
+          ref.invalidate(unreadNotificationsCountProvider);
+        },
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            // Personalized Enterprise Forest-Green Header
+            SliverAppBar(
+              expandedHeight: 152,
+              floating: false,
+              pinned: true,
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              flexibleSpace: FlexibleSpaceBar(
+                background: Container(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [AppColors.primaryDark, AppColors.primaryVibrant],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                  ),
+                  child: SafeArea(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Icon(
+                                  Icons.local_shipping_rounded,
+                                  color: Colors.white,
+                                  size: 20,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      companyName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    Text(
+                                      '${_greeting()}, $ownerName • $todayStr',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              _HeaderBell(
+                                unreadCount: unreadAsync.valueOrNull ?? 0,
+                                onTap: () => context.push('/notifications'),
+                              ),
+                              const SizedBox(width: 8),
+                              InkWell(
+                                onTap: () => context.go('/profile'),
+                                borderRadius: BorderRadius.circular(20),
+                                child: CircleAvatar(
+                                  radius: 17,
+                                  backgroundColor:
+                                      Colors.white.withValues(alpha: 0.2),
+                                  child: Text(
+                                    ownerName.isNotEmpty
+                                        ? ownerName[0].toUpperCase()
+                                        : 'O',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
+              title: Text(
+                companyName,
+                style: const TextStyle(color: Colors.white, fontSize: 17),
+              ),
             ),
-          
-          SafeArea(
-            child: RefreshIndicator(
-              onRefresh: () async {
-                ref.invalidate(dashboardKPIsProvider);
-                await ref.read(dashboardKPIsProvider.future);
-                ref.invalidate(recentActivityProvider);
-                await ref.read(recentActivityProvider.future);
-              },
-              child: SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 16.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildHeader(context, ref, isDark),
-                    const SizedBox(height: 24),
-                    _buildGreeting(ref, isDark),
-                    const SizedBox(height: 24),
-                    _buildAttentionRequired(context, ref, isDark),
-                    const SizedBox(height: 24),
-                    _buildPerformanceOverview(ref, isDark),
-                    const SizedBox(height: 16),
-                    Row(
+
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
+              sliver: SliverList(
+                delegate: SliverChildListDelegate([
+                  if (isOffline || syncWarning != null) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.warning.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppColors.warning.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.cloud_off_rounded,
+                            color: AppColors.warning,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              syncWarning ?? 'Offline — displaying cached snapshot.',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.warning,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  // Quick Actions Strip
+                  Text(
+                    'Quick Actions',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 92,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
                       children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => context.push('/maintenance'),
-                            icon: const Icon(Icons.build_circle_outlined, size: 18),
-                            label: const Text('Maintenance'),
+                        _QuickActionTile(
+                          icon: Icons.add_road_rounded,
+                          label: 'Create Trip',
+                          color: AppColors.primary,
+                          onTap: () => context.push('/trips/create'),
+                        ),
+                        _QuickActionTile(
+                          icon: Icons.local_shipping_outlined,
+                          label: 'Add Vehicle',
+                          color: AppColors.primaryVibrant,
+                          onTap: () => context.push('/fleet/add-truck'),
+                        ),
+                        _QuickActionTile(
+                          icon: Icons.person_add_alt_1_outlined,
+                          label: 'Add Driver',
+                          color: AppColors.info,
+                          onTap: () => context.push('/fleet/add-driver'),
+                        ),
+                        _QuickActionTile(
+                          icon: Icons.assignment_ind_outlined,
+                          label: 'Assign Driver',
+                          color: AppColors.charcoalMuted,
+                          onTap: () => context.go('/fleet'),
+                        ),
+                        _QuickActionTile(
+                          icon: Icons.receipt_long_outlined,
+                          label: 'Record Expense',
+                          color: AppColors.warning,
+                          onTap: () => context.push('/finance/add-expense'),
+                        ),
+                        _QuickActionTile(
+                          icon: Icons.local_gas_station_outlined,
+                          label: 'Record Fuel',
+                          color: AppColors.primaryDark,
+                          onTap: () => context.push('/fuel'),
+                        ),
+                        _QuickActionTile(
+                          icon: Icons.gps_fixed_rounded,
+                          label: 'Live Tracking',
+                          color: AppColors.statusBlue,
+                          onTap: () => context.push('/tracking'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+
+                  // Business & Operations Overview KPIs
+                  kpisAsync.when(
+                    loading: () => const Column(
+                      children: [
+                        SkeletonLoader(height: 110),
+                        SizedBox(height: 12),
+                        SkeletonLoader(height: 140),
+                      ],
+                    ),
+                    error: (err, _) => ErrorStateWidget(
+                      message: err.toString(),
+                      onRetry: () => ref.invalidate(dashboardKPIsProvider),
+                    ),
+                    data: (kpis) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildAttentionBanner(context, kpis),
+                        const SizedBox(height: 14),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Business Overview',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            TextButton(
+                              onPressed: () => context.go('/intelligence'),
+                              child: const Text('Full Analytics'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        GridView.count(
+                          crossAxisCount: 2,
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          mainAxisSpacing: 10,
+                          crossAxisSpacing: 10,
+                          childAspectRatio: 1.38,
+                          children: [
+                            VahanKpiTile(
+                              label: 'Total Vehicles',
+                              value: '${kpis.totalVehicles}',
+                              subtitle: '${kpis.totalActiveTrucks} active',
+                              icon: Icons.local_shipping_rounded,
+                              accentColor: AppColors.primary,
+                              onTap: () => context.go('/fleet'),
+                            ),
+                            VahanKpiTile(
+                              label: 'Available Vehicles',
+                              value: '${kpis.availableVehicles}',
+                              subtitle: '${kpis.maintenanceVehicles} in maintenance',
+                              icon: Icons.check_circle_outline_rounded,
+                              accentColor: AppColors.statusGreen,
+                              onTap: () => context.go('/fleet'),
+                            ),
+                            VahanKpiTile(
+                              label: 'Active Drivers',
+                              value: '${kpis.totalActiveDrivers}',
+                              subtitle: '${kpis.totalDrivers} total drivers',
+                              icon: Icons.badge_outlined,
+                              accentColor: AppColors.statusBlue,
+                              onTap: () => context.go('/fleet?tab=drivers'),
+                            ),
+                            VahanKpiTile(
+                              label: 'Ongoing Trips',
+                              value: '${kpis.activeTrips}',
+                              subtitle: '${kpis.completedTrips} completed (MTD)',
+                              icon: Icons.route_rounded,
+                              accentColor: AppColors.primaryVibrant,
+                              onTap: () => context.push('/trips'),
+                            ),
+                            VahanKpiTile(
+                              label: 'Pending Expenses',
+                              value: '${kpis.pendingExpensesCount}',
+                              subtitle: '${kpis.attentionRequired} alerts open',
+                              icon: Icons.pending_actions_rounded,
+                              accentColor: AppColors.statusAmber,
+                              onTap: () => context.push('/finance'),
+                            ),
+                            VahanKpiTile(
+                              label: 'Outstanding Payouts',
+                              value: _formatINR(kpis.outstandingPayments),
+                              subtitle: 'Tap to manage payments',
+                              icon: Icons.payments_outlined,
+                              accentColor: AppColors.statusRed,
+                              onTap: () => context.push('/payments'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 18),
+
+                        // Financial Snapshot Card (Synchronized with /analytics/overview)
+                        Text(
+                          'Month-to-Date Financial Pulse',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 10),
+                        VahanCard(
+                          onTap: () => context.go('/intelligence'),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _FinanceCol(
+                                  label: 'Revenue',
+                                  value: _formatINR(kpis.monthlyRevenue),
+                                  color: AppColors.statusGreen,
+                                ),
+                              ),
+                              Container(
+                                width: 1,
+                                height: 38,
+                                color: AppColors.lightBorder,
+                              ),
+                              Expanded(
+                                child: _FinanceCol(
+                                  label: 'Expenses',
+                                  value: _formatINR(kpis.monthlyExpenses),
+                                  color: AppColors.statusAmber,
+                                ),
+                              ),
+                              Container(
+                                width: 1,
+                                height: 38,
+                                color: AppColors.lightBorder,
+                              ),
+                              Expanded(
+                                child: _FinanceCol(
+                                  label: 'Net Profit',
+                                  value: _formatINR(kpis.netProfit),
+                                  color: kpis.netProfit >= 0
+                                      ? AppColors.primary
+                                      : AppColors.statusRed,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => context.push('/documents'),
-                            icon: const Icon(Icons.verified_user_outlined, size: 18),
-                            label: const Text('Documents & Expiry'),
+                        const SizedBox(height: 18),
+
+                        // Today's Operations Summary
+                        Text(
+                          "Today's Operations Health",
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 10),
+                        VahanCard(
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceAround,
+                            children: [
+                              _OpsStat(
+                                label: 'Delayed Trips',
+                                value: '${kpis.delayedTrips}',
+                                color: kpis.delayedTrips > 0
+                                    ? AppColors.statusAmber
+                                    : AppColors.statusGreen,
+                                onTap: () => context.push('/trips'),
+                              ),
+                              _OpsStat(
+                                label: 'GPS Offline',
+                                value: '${kpis.gpsIssueVehicles}',
+                                color: kpis.gpsIssueVehicles > 0
+                                    ? AppColors.statusRed
+                                    : AppColors.statusGreen,
+                                onTap: () => context.push('/tracking'),
+                              ),
+                              _OpsStat(
+                                label: 'Maintenance',
+                                value: '${kpis.maintenanceVehicles}',
+                                color: AppColors.statusBlue,
+                                onTap: () => context.push('/maintenance'),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 24),
-                    _buildLiveTrackingCard(context, ref, isDark),
-                    const SizedBox(height: 24),
-                    _buildRecentActivity(ref, isDark),
-                    const SizedBox(height: 100), // Bottom padding for glass nav
-                  ],
-                ),
+                  ),
+
+                  const SizedBox(height: 18),
+
+                  // Live Fleet Telemetry Preview (Never fabricates GPS coordinates!)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Live Fleet Telemetry',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      TextButton(
+                        onPressed: () => context.push('/tracking'),
+                        child: const Text('Full Live Map'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  locationsAsync.when(
+                    loading: () => const SkeletonLoader(height: 180),
+                    error: (e, _) => VahanCard(
+                      child: Row(
+                        children: [
+                          const Icon(Icons.gps_off_rounded, color: AppColors.warning),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Live tracking unavailable: $e',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => ref.invalidate(fleetLocationsProvider),
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    data: (locs) => _buildTelemetryPreview(context, locs),
+                  ),
+
+                  const SizedBox(height: 18),
+
+                  // Recent Activity Feed
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Recent Fleet Activity',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      TextButton(
+                        onPressed: () => context.push('/notifications'),
+                        child: const Text('View Alerts'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  activityAsync.when(
+                    loading: () => const SkeletonLoader(height: 140),
+                    error: (e, _) => ErrorStateWidget(
+                      message: e.toString(),
+                      onRetry: () => ref.invalidate(recentActivityProvider),
+                    ),
+                    data: (items) {
+                      if (items.isEmpty) {
+                        return const VahanCard(
+                          child: Center(
+                            child: Padding(
+                              padding: EdgeInsets.all(12),
+                              child: Text('No recent activity tickets yet.'),
+                            ),
+                          ),
+                        );
+                      }
+                      return Column(
+                        children: items
+                            .map(
+                              (item) => Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: VahanCard(
+                                  onTap: () => context.push('/support'),
+                                  padding: const EdgeInsets.all(14),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              item.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 14,
+                                              ),
+                                            ),
+                                            if (item.description.isNotEmpty) ...[
+                                              const SizedBox(height: 3),
+                                              Text(
+                                                item.description,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: Theme.of(context)
+                                                    .textTheme
+                                                    .bodySmall,
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      VahanStatusBadge.semantic(item.status),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                      );
+                    },
+                  ),
+                ]),
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAttentionBanner(BuildContext context, DashboardKPIs kpis) {
+    final hasIssues = kpis.attentionRequired > 0 ||
+        kpis.delayedTrips > 0 ||
+        kpis.pendingExpensesCount > 0;
+    final bg = hasIssues
+        ? AppColors.warning.withValues(alpha: 0.10)
+        : AppColors.success.withValues(alpha: 0.10);
+    final fg = hasIssues ? AppColors.warning : AppColors.success;
+
+    return VahanCard(
+      backgroundColor: bg,
+      borderColor: fg.withValues(alpha: 0.25),
+      onTap: hasIssues ? () => context.push('/notifications') : null,
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        children: [
+          Icon(
+            hasIssues ? Icons.notifications_active_rounded : Icons.verified_rounded,
+            color: fg,
+            size: 22,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  hasIssues
+                      ? 'Action Required across Fleet'
+                      : 'All Fleet Operations Healthy',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                    color: fg,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  hasIssues
+                      ? '${kpis.pendingExpensesCount} expenses, ${kpis.delayedTrips} delayed trips, ${kpis.attentionRequired} support tickets'
+                      : 'No overdue escalations or blocked workflows right now.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
             ),
           ),
         ],
@@ -103,584 +634,217 @@ class DashboardScreen extends ConsumerWidget {
     );
   }
 
-  Widget _buildAttentionRequired(BuildContext context, WidgetRef ref, bool isDark) {
-    final kpisAsync = ref.watch(dashboardKPIsProvider);
-    return kpisAsync.when(
-      data: (kpis) {
-        if (kpis.attentionRequired == 0) return const SizedBox.shrink();
-        
-        return InkWell(
-          onTap: () => context.push('/maintenance'),
-          borderRadius: BorderRadius.circular(16),
-          child: Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.statusRed.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.statusRed.withValues(alpha: 0.3)),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: AppColors.statusRed.withValues(alpha: 0.2),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.warning_amber_rounded, color: AppColors.statusRed),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Attention Required',
-                        style: TextStyle(
-                          color: AppColors.statusRed,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'You have ${kpis.attentionRequired} pending issue${kpis.attentionRequired > 1 ? 's' : ''} to review.',
-                        style: TextStyle(
-                          color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant,
-                          fontSize: 14,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const Icon(Icons.arrow_forward_ios, size: 16, color: AppColors.statusRed),
-              ],
-            ),
-          ),
-        );
-      },
-      loading: () => const SizedBox.shrink(),
-      error: (_, __) => const SizedBox.shrink(),
-    );
-  }
-
-  Widget _buildRecentActivity(WidgetRef ref, bool isDark) {
-    final activityAsync = ref.watch(recentActivityProvider);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Recent Activity', 
-          style: TextStyle(
-            fontSize: 18, 
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.5,
-            color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface,
-          ),
-        ),
-        const SizedBox(height: 16),
-        activityAsync.when(
-          data: (activities) {
-            if (activities.isEmpty) {
-              return Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24.0),
-                  child: Text(
-                    'No recent activity.',
-                    style: TextStyle(
-                      color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant,
-                    ),
-                  ),
-                ),
-              );
-            }
-            return ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: activities.length,
-              separatorBuilder: (context, index) => Divider(
-                color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
-                height: 24,
-              ),
-              itemBuilder: (context, index) {
-                final item = activities[index];
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: (isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: isDark ? AppColors.darkBorder : AppColors.lightBorder),
-                      ),
-                      child: Icon(
-                        item.type == 'ticket' ? Icons.report_problem_outlined : Icons.info_outline,
-                        color: item.status == 'pending' ? AppColors.warning : AppColors.primary,
-                        size: 20,
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            item.title,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 15,
-                              color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            item.description,
-                            style: TextStyle(
-                              color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant,
-                              fontSize: 13,
-                            ),
-                          ),
-                          if (item.timestamp != null) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              _formatTime(item.timestamp!),
-                              style: TextStyle(
-                                color: isDark ? AppColors.darkOnSurfaceVariant.withValues(alpha: 0.5) : AppColors.lightOnSurfaceVariant.withValues(alpha: 0.5),
-                                fontSize: 11,
-                              ),
-                            ),
-                          ]
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-              },
-            );
-          },
-          loading: () => ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: 3,
-            separatorBuilder: (context, index) => const SizedBox(height: 16),
-            itemBuilder: (context, index) => const SkeletonLoader(height: 72, borderRadius: 12),
-          ),
-          error: (err, stack) => ErrorStateWidget(
-            message: 'Failed to load activity.',
-            onRetry: () => ref.refresh(recentActivityProvider),
-          ),
-        ),
-      ],
-    );
-  }
-
-  String _formatTime(String timestamp) {
-    try {
-      final dt = DateTime.parse(timestamp).toLocal();
-      return DateFormat('MMM d, yyyy • h:mm a').format(dt);
-    } catch (_) {
-      return timestamp;
-    }
-  }
-
-  Widget _buildHeader(BuildContext context, WidgetRef ref, bool isDark) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Row(
+  Widget _buildTelemetryPreview(
+    BuildContext context,
+    List<LiveDriverLocation> locs,
+  ) {
+    final validLocs = locs.where((l) => l.hasCoordinates).toList();
+    if (validLocs.isEmpty) {
+      return VahanCard(
+        onTap: () => context.push('/tracking'),
+        child: Row(
           children: [
             Container(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: isDark ? AppColors.darkCardBackground : Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: isDark ? AppColors.darkBorder : AppColors.lightBorder),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.05),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
+                color: AppColors.mutedGreen,
+                borderRadius: BorderRadius.circular(12),
               ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.asset(
-                  'assets/images/the_vahan_logo.png',
-                  width: 120,
-                  height: 32,
-                  fit: BoxFit.contain,
-                ),
+              child: const Icon(
+                Icons.location_searching_rounded,
+                color: AppColors.primary,
               ),
             ),
             const SizedBox(width: 12),
-            Text(
-              'the vahan',
-              style: TextStyle(
-                fontSize: 22, 
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.5,
-                color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface,
-              ),
-            ),
-          ],
-        ),
-        Row(
-          children: [
-            Consumer(
-              builder: (context, ref, _) {
-                final unread = ref.watch(unreadNotificationsCountProvider).valueOrNull ?? 0;
-                return Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    _GlassIconButton(
-                      icon: Icons.notifications_outlined,
-                      onPressed: () => context.push('/notifications'),
-                      isDark: isDark,
-                      semanticLabel: 'Open notifications',
-                    ),
-                    if (unread > 0)
-                      Positioned(
-                        right: -2,
-                        top: -2,
-                        child: Container(
-                          padding: const EdgeInsets.all(4),
-                          decoration: const BoxDecoration(
-                            color: Colors.red,
-                            shape: BoxShape.circle,
-                          ),
-                          constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
-                          child: Text(
-                            unread > 99 ? '99+' : '$unread',
-                            style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
-            const SizedBox(width: 12),
-            Container(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: AppColors.primary, width: 2),
-              ),
-              child: InkWell(
-                onTap: () => _showProfileSheet(context, ref, isDark),
-                borderRadius: BorderRadius.circular(20),
-                child: const CircleAvatar(
-                  radius: 18,
-                  backgroundColor: AppColors.primary,
-                  child: Icon(Icons.person, color: Colors.white, size: 20),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  void _showProfileSheet(BuildContext context, WidgetRef ref, bool isDark) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (context) {
-        final userProfileAsync = ref.watch(userProfileProvider);
-        
-        return Container(
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            color: isDark ? AppColors.darkBackground : AppColors.lightBackground,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 48,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 24),
-              Row(
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const CircleAvatar(
-                    radius: 32,
-                    backgroundColor: AppColors.primary,
-                    child: Icon(Icons.person, size: 36, color: Colors.white),
+                  const Text(
+                    'No Live GPS Signals Yet',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                   ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: userProfileAsync.when(
-                      data: (user) {
-                        if (user == null) {
-                          return const Text('Profile not available');
-                        }
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              user.fullName,
-                              style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.bold,
-                                color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Role: ${user.role.toUpperCase()}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                                color: AppColors.primary,
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                      loading: () => const SkeletonLoader(height: 48, width: 150),
-                      error: (_, __) => const Text('Error loading profile'),
-                    ),
+                  Text(
+                    'Locations appear automatically once drivers or GPS hardware transmit coordinates.',
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
-              ),
-              const SizedBox(height: 32),
-              OutlinedButton.icon(
-                onPressed: () {
-                  Navigator.pop(context);
-                  ref.read(authServiceProvider).logout();
-                },
-                icon: const Icon(Icons.logout),
-                label: const Text('Logout'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.statusRed,
-                  side: const BorderSide(color: AppColors.statusRed),
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-              const SizedBox(height: 24),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildGreeting(WidgetRef ref, bool isDark) {
-    final hour = DateTime.now().hour;
-    String timeGreeting = 'Good morning';
-    if (hour >= 12 && hour < 17) {
-      timeGreeting = 'Good afternoon';
-    } else if (hour >= 17) {
-      timeGreeting = 'Good evening';
-    }
-
-    final userProfileAsync = ref.watch(userProfileProvider);
-    final userName = userProfileAsync.value?.fullName ?? 'Owner';
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '$timeGreeting, $userName',
-          style: TextStyle(
-            fontSize: 28, 
-            fontWeight: FontWeight.bold,
-            letterSpacing: -0.5,
-            color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          "Fleet operations are running smoothly today.",
-          style: TextStyle(
-            color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant, 
-            fontSize: 15,
-            fontWeight: FontWeight.w400,
-          ),
-        ),
-      ],
-    );
-  }
-
-
-
-  Widget _buildLiveTrackingCard(BuildContext context, WidgetRef ref, bool isDark) {
-    final locationsAsync = ref.watch(fleetLocationsProvider);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              'Live Tracking', 
-              style: TextStyle(
-                fontSize: 18, 
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.5,
-                color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface,
-              ),
-            ),
-            TextButton.icon(
-              onPressed: () => context.push('/tracking'),
-              icon: const Icon(Icons.fullscreen, size: 20),
-              label: const Text('Full Map'),
-              style: TextButton.styleFrom(
-                foregroundColor: AppColors.primary,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        Container(
-          height: 180,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: isDark ? AppColors.darkBorder : AppColors.lightBorder),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.1),
-                blurRadius: 15,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(24),
-            child: locationsAsync.when(
-              data: (locations) {
-                // Determine bounds
-                final markers = locations.map((loc) {
-                  return Marker(
-                    markerId: MarkerId(loc.driverId.toString()),
-                    position: LatLng(loc.latitude, loc.longitude),
-                    infoWindow: InfoWindow(title: loc.driverName, snippet: loc.dutyStatus),
-                  );
-                }).toSet();
-                
-                LatLng center = locations.isNotEmpty ? LatLng(locations.first.latitude, locations.first.longitude) : const LatLng(28.6139, 77.2090);
+      );
+    }
 
-                return GoogleMap(
-                  initialCameraPosition: CameraPosition(
-                    target: center,
-                    zoom: locations.isNotEmpty ? 10 : 4,
-                  ),
-                  markers: markers,
-                  myLocationEnabled: false,
-                  zoomControlsEnabled: false,
-                  mapToolbarEnabled: false,
-                );
-              },
-              loading: () => const SkeletonLoader(height: 180, borderRadius: 24),
-              error: (err, stack) => const Center(child: Text('Map Error', style: TextStyle(color: AppColors.error))),
+    final first = validLocs.first;
+    final markers = validLocs
+        .map(
+          (l) => Marker(
+            markerId: MarkerId('dash_drv_${l.driverId}'),
+            position: LatLng(l.latitude, l.longitude),
+            infoWindow: InfoWindow(
+              title: l.vehicleRegistration ?? l.driverName,
+              snippet: l.freshnessLabel,
             ),
           ),
         )
-      ],
+        .toSet();
+
+    return VahanCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: [
+          ClipRRect(
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(AppRadii.lg)),
+            child: SizedBox(
+              height: 170,
+              child: GoogleMap(
+                initialCameraPosition: CameraPosition(
+                  target: LatLng(first.latitude, first.longitude),
+                  zoom: validLocs.length == 1 ? 13 : 6,
+                ),
+                markers: markers,
+                liteModeEnabled: false,
+                myLocationButtonEnabled: false,
+                zoomControlsEnabled: false,
+                onMapCreated: (ctrl) => _previewMapController = ctrl,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Text(
+                  '${validLocs.length} vehicle(s) transmitting telemetry',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12,
+                  ),
+                ),
+                const Spacer(),
+                InkWell(
+                  onTap: () {
+                    _previewMapController?.animateCamera(
+                      CameraUpdate.newLatLngZoom(
+                        LatLng(first.latitude, first.longitude),
+                        12,
+                      ),
+                    );
+                    context.push('/tracking');
+                  },
+                  child: const Text(
+                    'Open Live Console →',
+                    style: TextStyle(
+                      color: AppColors.primary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
+}
 
-  Widget _buildPerformanceOverview(WidgetRef ref, bool isDark) {
-    final kpisAsync = ref.watch(dashboardKPIsProvider);
-    final currencyFormatter = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+class _HeaderBell extends StatelessWidget {
+  final int unreadCount;
+  final VoidCallback onTap;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  const _HeaderBell({required this.unreadCount, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      clipBehavior: Clip.none,
       children: [
-        Text(
-          'Operational Metrics', 
-          style: TextStyle(
-            fontSize: 18, 
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.5,
-            color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface,
-          ),
+        IconButton(
+          onPressed: onTap,
+          icon: const Icon(Icons.notifications_outlined, color: Colors.white),
+          tooltip: 'Notifications',
         ),
-        const SizedBox(height: 16),
-        kpisAsync.when(
-          data: (kpis) => GridView.count(
-            shrinkWrap: true,
-            crossAxisCount: 2,
-            crossAxisSpacing: 16,
-            mainAxisSpacing: 16,
-            childAspectRatio: 1.4,
-            physics: const NeverScrollableScrollPhysics(),
-            children: [
-              MetricCard(title: 'Active Trucks', value: kpis.totalActiveTrucks.toString(), icon: Icons.local_shipping_outlined),
-              MetricCard(title: 'Active Drivers', value: kpis.totalActiveDrivers.toString(), icon: Icons.person_outline),
-              MetricCard(title: 'Ongoing Trips', value: kpis.activeTrips.toString(), icon: Icons.route_outlined),
-              MetricCard(title: 'Monthly Spend', value: currencyFormatter.format(kpis.monthlyExpenses), icon: Icons.account_balance_wallet_outlined),
-            ],
+        if (unreadCount > 0)
+          Positioned(
+            right: 6,
+            top: 6,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: AppColors.error,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                unreadCount > 99 ? '99+' : '$unreadCount',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
           ),
-          loading: () => GridView.count(
-            shrinkWrap: true,
-            crossAxisCount: 2,
-            crossAxisSpacing: 16,
-            mainAxisSpacing: 16,
-            childAspectRatio: 1.4,
-            physics: const NeverScrollableScrollPhysics(),
-            children: List.generate(4, (index) => const SkeletonLoader(height: 100, borderRadius: 24)),
-          ),
-          error: (err, stack) => ErrorStateWidget(
-            message: 'Failed to load KPIs.',
-            onRetry: () => ref.refresh(dashboardKPIsProvider),
-          ),
-        ),
       ],
     );
   }
 }
 
-class _GlassIconButton extends StatelessWidget {
+class _QuickActionTile extends StatelessWidget {
   final IconData icon;
-  final VoidCallback onPressed;
-  final bool isDark;
-  final String? semanticLabel;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
 
-  const _GlassIconButton({required this.icon, required this.onPressed, required this.isDark, this.semanticLabel});
+  const _QuickActionTile({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-                      onTap: onPressed,
-            child: Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: (isDark ? Colors.white : Colors.black).withValues(alpha: 0.05),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isDark ? Colors.white.withValues(alpha: 0.1) : Colors.black.withValues(alpha: 0.05),
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          width: 88,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppColors.lightSurface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.lightBorder),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, color: color, size: 20),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  height: 1.15,
                 ),
               ),
-              child: Icon(
-                icon, 
-                color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface, 
-                size: 22,
-                semanticLabel: semanticLabel,
-              ),
-            ),
+            ],
           ),
         ),
       ),
@@ -688,6 +852,79 @@ class _GlassIconButton extends StatelessWidget {
   }
 }
 
+class _FinanceCol extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
 
+  const _FinanceCol({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
 
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text(
+          label,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+            color: color,
+          ),
+        ),
+      ],
+    );
+  }
+}
 
+class _OpsStat extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _OpsStat({
+    required this.label,
+    required this.value,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Column(
+          children: [
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

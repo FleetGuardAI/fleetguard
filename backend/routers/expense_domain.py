@@ -1250,6 +1250,94 @@ async def upload_standalone_receipt(
     }
 
 
+@router.post("/expenses/receipt/ocr")
+async def extract_owner_receipt_ocr(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Upload receipt and run AI/OCR extraction for Owner Web Dashboard, Owner App,
+    or Driver App claims. Strictly tenant-scoped to current_user.company_id.
+    """
+    if not current_user.company_id:
+        raise HTTPException(status_code=403, detail="User is not associated with a company")
+
+    content = await read_bounded_file(file, MAX_OCR_FILE_SIZE_BYTES)
+    await file.seek(0)
+    object_path = await storage_service.upload_file(
+        file, folder="receipts", company_id=current_user.company_id
+    )
+    signed_url = (
+        storage_service.create_signed_url(
+            object_path, expires_in=86400, expected_company_id=current_user.company_id
+        )
+        or object_path
+    )
+
+    vendor: Optional[str] = None
+    date_str: Optional[str] = None
+    amount: Optional[float] = None
+    category: Optional[str] = None
+    gst_number: Optional[str] = None
+    ocr_available = True
+
+    try:
+        from infrastructure.ocr.provider import get_ocr_provider
+        provider = get_ocr_provider()
+        ocr_result = await provider.extract_text(
+            file_data=content,
+            mime_type=file.content_type or "image/jpeg",
+            document_type="receipt",
+        )
+        text = getattr(ocr_result, "text", "") or ""
+        fields = getattr(ocr_result, "extracted_fields", None) or {}
+        if text.strip().startswith("{") and text.strip().endswith("}"):
+            import json
+            try:
+                parsed = json.loads(text.strip())
+                if isinstance(parsed, dict):
+                    vendor = parsed.get("vendor") or vendor
+                    date_str = parsed.get("date") or date_str
+                    if parsed.get("amount") is not None:
+                        amount = float(parsed["amount"])
+                    gst_number = parsed.get("gst_number") or gst_number
+                    if parsed.get("category"):
+                        category = str(parsed["category"]).upper()
+            except Exception:
+                pass
+        if vendor is None and fields.get("MerchantName"):
+            vendor = str(fields["MerchantName"])
+        if date_str is None and fields.get("TransactionDate"):
+            date_str = str(fields["TransactionDate"])
+        if amount is None and fields.get("Total") is not None:
+            raw_amt = str(fields["Total"]).replace("₹", "").replace("Rs.", "").replace("INR", "").replace(",", "").strip()
+            try:
+                amount = float(raw_amt)
+            except ValueError:
+                pass
+        if gst_number is None and fields.get("MerchantTaxId"):
+            gst_number = str(fields["MerchantTaxId"])
+    except RuntimeError as re:
+        logger.warning(f"Owner OCR provider unavailable ({re}); returning uploaded storage reference")
+        ocr_available = False
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=f"Invalid receipt image: {ve}")
+
+    return {
+        "vendor": vendor,
+        "gst_number": gst_number,
+        "date": date_str,
+        "amount": amount,
+        "category": category,
+        "storage_path": object_path,
+        "receipt_reference": object_path,
+        "signed_url": signed_url,
+        "receipt_url": signed_url,
+        "filename": file.filename,
+        "ocr_available": ocr_available,
+    }
+
+
 @router.post("/expenses/{expense_id}/receipt")
 async def attach_expense_receipt(
     expense_id: int,

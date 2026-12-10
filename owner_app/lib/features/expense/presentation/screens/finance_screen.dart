@@ -20,6 +20,16 @@ class FinanceScreen extends ConsumerStatefulWidget {
 }
 
 class _FinanceScreenState extends ConsumerState<FinanceScreen> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _searchQuery = '';
+  DateTimeRange? _dateRange;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
   static const List<String> _statusFilters = [
     'ALL',
     'SUBMITTED',
@@ -164,6 +174,66 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
                 ),
                 const SizedBox(height: 20),
 
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _searchCtrl,
+                        onChanged: (v) =>
+                            setState(() => _searchQuery = v.trim().toLowerCase()),
+                        decoration: InputDecoration(
+                          hintText: 'Search vehicle, driver, notes...',
+                          prefixIcon: const Icon(Icons.search, size: 20),
+                          suffixIcon: _searchQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.close, size: 18),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() => _searchQuery = '');
+                                  },
+                                )
+                              : null,
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 10),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await showDateRangePicker(
+                          context: context,
+                          firstDate: DateTime(2022),
+                          lastDate: DateTime.now().add(const Duration(days: 1)),
+                          initialDateRange: _dateRange,
+                        );
+                        if (picked != null) {
+                          setState(() => _dateRange = picked);
+                        }
+                      },
+                      icon: Icon(
+                        _dateRange != null
+                            ? Icons.date_range
+                            : Icons.calendar_today_outlined,
+                        size: 16,
+                      ),
+                      label: Text(
+                        _dateRange == null
+                            ? 'Dates'
+                            : '${DateFormat('MM/dd').format(_dateRange!.start)}-${DateFormat('MM/dd').format(_dateRange!.end)}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    if (_dateRange != null)
+                      IconButton(
+                        icon: const Icon(Icons.clear, size: 18),
+                        tooltip: 'Clear Date Filter',
+                        onPressed: () => setState(() => _dateRange = null),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+
                 // Status filter bar
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
@@ -213,45 +283,101 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                if (expenses.isEmpty)
-                  const EmptyStateWidget(
-                    icon: Icons.receipt_long,
-                    title: 'No Expenses Found',
-                    message: 'No expenses match the selected filters.',
-                  ),
+                Builder(builder: (context) {
+                  final filteredExpenses = expenses.where((exp) {
+                    if (_searchQuery.isNotEmpty) {
+                      final hay = [
+                        exp['description'],
+                        exp['title'],
+                        exp['driver_name'],
+                        exp['vehicle_plate'],
+                        exp['category'],
+                      ].where((e) => e != null).join(' ').toLowerCase();
+                      if (!hay.contains(_searchQuery)) return false;
+                    }
+                    if (_dateRange != null) {
+                      final rawDt =
+                          (exp['expense_date'] ?? exp['created_at'])?.toString();
+                      final parsed =
+                          rawDt != null ? DateTime.tryParse(rawDt)?.toLocal() : null;
+                      if (parsed != null) {
+                        final start = DateTime(
+                          _dateRange!.start.year,
+                          _dateRange!.start.month,
+                          _dateRange!.start.day,
+                        );
+                        final end = DateTime(
+                          _dateRange!.end.year,
+                          _dateRange!.end.month,
+                          _dateRange!.end.day,
+                          23,
+                          59,
+                          59,
+                        );
+                        if (parsed.isBefore(start) || parsed.isAfter(end)) {
+                          return false;
+                        }
+                      }
+                    }
+                    return true;
+                  }).toList();
 
-                ...expenses.map((exp) {
-                  final dateStr = (exp['expense_date'] ?? exp['created_at'])?.toString();
-                  final date = dateStr != null ? DateTime.tryParse(dateStr)?.toLocal() ?? DateTime.now() : DateTime.now();
-                  final formattedDate = DateFormat('MMM dd, hh:mm a').format(date);
-                  final cat = (exp['category'] ?? 'MISCELLANEOUS').toString().toUpperCase();
-                  final status = (exp['status'] ?? 'SUBMITTED').toString().toUpperCase();
-                  final payStatus = (exp['payment_status'] ?? '').toString().toUpperCase();
-                  final displayStatus = payStatus == 'PAID' ? 'PAID' : status;
-                  final subtitleParts = [
-                    formattedDate,
-                    if (exp['driver_name'] != null) exp['driver_name'].toString(),
-                    if (exp['vehicle_plate'] != null) exp['vehicle_plate'].toString(),
-                  ];
+                  if (filteredExpenses.isEmpty) {
+                    return const EmptyStateWidget(
+                      icon: Icons.receipt_long,
+                      title: 'No Expenses Found',
+                      message: 'No expenses match the selected filters.',
+                    );
+                  }
 
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 12.0),
-                    child: InkWell(
-                      onTap: () {
-                        Navigator.push(context, MaterialPageRoute(builder: (_) => ExpenseDetailScreen(expense: exp)));
-                      },
-                      child: _buildExpenseItem(
-                        context,
-                        '$cat — ${exp['description'] ?? exp['title'] ?? 'Claim'}',
-                        currencyFormatter.format(exp['amount'] ?? 0),
-                        cat == 'FUEL'
-                            ? Icons.local_gas_station
-                            : (cat == 'REPAIR' || cat == 'MAINTENANCE' ? Icons.build : Icons.receipt_long),
-                        subtitleParts.join(' • '),
-                        statusLabel: displayStatus.replaceAll('_', ' '),
-                        statusColor: _statusColor(displayStatus),
-                      ),
-                    ),
+                  return Column(
+                    children: filteredExpenses.map((exp) {
+                      final dateStr =
+                          (exp['expense_date'] ?? exp['created_at'])?.toString();
+                      final date = dateStr != null
+                          ? DateTime.tryParse(dateStr)?.toLocal() ?? DateTime.now()
+                          : DateTime.now();
+                      final formattedDate =
+                          DateFormat('MMM dd, hh:mm a').format(date);
+                      final cat =
+                          (exp['category'] ?? 'MISCELLANEOUS').toString().toUpperCase();
+                      final status =
+                          (exp['status'] ?? 'SUBMITTED').toString().toUpperCase();
+                      final payStatus =
+                          (exp['payment_status'] ?? '').toString().toUpperCase();
+                      final displayStatus = payStatus == 'PAID' ? 'PAID' : status;
+                      final subtitleParts = [
+                        formattedDate,
+                        if (exp['driver_name'] != null) exp['driver_name'].toString(),
+                        if (exp['vehicle_plate'] != null) exp['vehicle_plate'].toString(),
+                      ];
+
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 12.0),
+                        child: InkWell(
+                          onTap: () {
+                            Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                    builder: (_) =>
+                                        ExpenseDetailScreen(expense: exp)));
+                          },
+                          child: _buildExpenseItem(
+                            context,
+                            '$cat — ${exp['description'] ?? exp['title'] ?? 'Claim'}',
+                            currencyFormatter.format(exp['amount'] ?? 0),
+                            cat == 'FUEL'
+                                ? Icons.local_gas_station
+                                : (cat == 'REPAIR' || cat == 'MAINTENANCE'
+                                    ? Icons.build
+                                    : Icons.receipt_long),
+                            subtitleParts.join(' • '),
+                            statusLabel: displayStatus.replaceAll('_', ' '),
+                            statusColor: _statusColor(displayStatus),
+                          ),
+                        ),
+                      );
+                    }).toList(),
                   );
                 }),
 

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
-import '../../../../core/theme/app_colors.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import '../../../../core/network/api_client.dart';
+import '../../../../core/theme/app_colors.dart';
+import '../../../../core/widgets/vahan_components.dart';
 import '../../data/fleet_repository.dart';
 import '../providers/fleet_provider.dart';
 
@@ -13,190 +15,235 @@ class AddDriverScreen extends ConsumerStatefulWidget {
 }
 
 class _AddDriverScreenState extends ConsumerState<AddDriverScreen> {
-  bool _isScanning = false;
-  bool _showVerification = false;
-  final ImagePicker _picker = ImagePicker();
-
+  final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
   final _licenseController = TextEditingController();
-  final _dobController = TextEditingController();
   final _validUntilController = TextEditingController();
-  final _classController = TextEditingController();
+  final _employeeIdController = TextEditingController();
+
+  bool _isScanning = false;
+  bool _isSaving = false;
+  bool _showForm = false;
 
   @override
   void dispose() {
     _nameController.dispose();
     _phoneController.dispose();
     _licenseController.dispose();
-    _dobController.dispose();
     _validUntilController.dispose();
-    _classController.dispose();
+    _employeeIdController.dispose();
     super.dispose();
   }
 
   Future<void> _processImage(ImageSource source) async {
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(source: source, imageQuality: 85);
+    if (picked == null) return;
+
+    setState(() => _isScanning = true);
     try {
-      final XFile? image = await _picker.pickImage(source: source);
-      if (image == null) return;
-
-      setState(() => _isScanning = true);
-
-      final result = await ref.read(fleetRepositoryProvider).uploadLicenseForOCR(image.path);
-
-      if (mounted) {
-        setState(() {
-          _nameController.text = result['name'] ?? '';
-          _licenseController.text = result['license_number'] ?? '';
-          _dobController.text = result['date_of_birth'] ?? '';
-          _validUntilController.text = result['valid_until'] ?? '';
-          _classController.text = result['vehicle_class'] ?? '';
-          
-          _isScanning = false;
-          _showVerification = true;
-        });
-      }
+      final data =
+          await ref.read(fleetRepositoryProvider).uploadLicenseForOCR(picked.path);
+      if (!mounted) return;
+      _nameController.text = data['name']?.toString() ?? '';
+      _licenseController.text = data['license_number']?.toString() ?? '';
+      _validUntilController.text = data['valid_until']?.toString() ?? '';
+      setState(() => _showForm = true);
     } catch (e) {
       if (mounted) {
-        setState(() => _isScanning = false);
-        
-        String errorMsg = 'Could not read document. Please try a clearer image.';
-        if (e.toString().contains('timeout') || e.toString().contains('Timeout')) {
-          errorMsg = 'Network timeout. Please check your connection.';
-        }
-        
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(errorMsg),
-          backgroundColor: AppColors.statusRed,
-          duration: const Duration(seconds: 5),
-        ));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('DL OCR failed: ${ApiException.fromDio(e).message}. Enter manually.'),
+            backgroundColor: AppColors.warning,
+          ),
+        );
+        setState(() => _showForm = true);
       }
+    } finally {
+      if (mounted) setState(() => _isScanning = false);
     }
   }
 
-  void _submitDriver() async {
+  Future<void> _pickValidUntilDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now().add(const Duration(days: 365)),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2045),
+    );
+    if (picked != null) {
+      _validUntilController.text =
+          '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+    }
+  }
+
+  Future<void> _submitDriver() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (_isSaving) return;
+
+    setState(() => _isSaving = true);
     try {
       await ref.read(fleetRepositoryProvider).addDriver({
-        "name": _nameController.text,
-        "phone_number": _phoneController.text,
-        "license_number": _licenseController.text,
+        'name': _nameController.text.trim(),
+        'phone_number': _phoneController.text.trim(),
+        if (_licenseController.text.trim().isNotEmpty)
+          'license_number': _licenseController.text.trim().toUpperCase(),
+        if (_validUntilController.text.trim().isNotEmpty)
+          'license_valid_until': _validUntilController.text.trim(),
+        if (_employeeIdController.text.trim().isNotEmpty)
+          'employee_id': _employeeIdController.text.trim(),
       });
       ref.invalidate(driversProvider);
       if (mounted) {
-        Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Driver added successfully')));
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Driver added (pending document upload & verification before activation)',
+            ),
+          ),
+        );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error adding driver: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ApiException.fromDio(e).message),
+            backgroundColor: AppColors.error,
+          ),
+        );
       }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: isDark ? AppColors.darkBackground : AppColors.lightBackground,
-      appBar: AppBar(title: Text('Add Driver', style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface))),
-      body: _showVerification ? _buildVerificationForm(isDark) : _buildScanOptions(isDark),
-    );
-  }
-
-  Widget _buildScanOptions(bool isDark) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            InkWell(
-              onTap: _isScanning ? null : () => _processImage(ImageSource.camera),
-              child: Container(
-                padding: const EdgeInsets.all(32),
-                decoration: BoxDecoration(
-                  color: isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.primary, width: 2),
-                ),
-                child: Column(
-                  children: [
-                    _isScanning 
-                        ? const CircularProgressIndicator(color: AppColors.primary) 
-                        : const Icon(Icons.camera_alt, size: 64, color: AppColors.primary),
-                    const SizedBox(height: 16),
-                    Text(
-                      _isScanning ? 'Processing OCR...' : 'Scan License',
-                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface),
+      appBar: AppBar(title: const Text('Add Fleet Driver')),
+      body: _showForm
+          ? Form(
+              key: _formKey,
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: AppColors.info.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    if (!_isScanning)
-                      Text('Scan driver\'s license', style: TextStyle(color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.coolGray)),
+                    child: const Text(
+                      'Policy: Newly registered drivers remain INACTIVE until KYC documents are uploaded and approved.',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  VahanCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextFormField(
+                          controller: _nameController,
+                          decoration:
+                              const InputDecoration(labelText: 'Driver Full Name *'),
+                          validator: (v) => (v == null || v.trim().length < 2)
+                              ? 'Driver name is required'
+                              : null,
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _phoneController,
+                          keyboardType: TextInputType.phone,
+                          decoration: const InputDecoration(
+                            labelText: 'Mobile Number *',
+                            hintText: '+919876543210',
+                          ),
+                          validator: (v) => (v == null || v.trim().length < 10)
+                              ? 'Valid mobile number required'
+                              : null,
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _licenseController,
+                          textCapitalization: TextCapitalization.characters,
+                          decoration: const InputDecoration(
+                            labelText: 'Driving Licence Number',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _validUntilController,
+                          readOnly: true,
+                          onTap: _pickValidUntilDate,
+                          decoration: const InputDecoration(
+                            labelText: 'Licence Expiry Date (YYYY-MM-DD)',
+                            suffixIcon: Icon(Icons.calendar_today_outlined),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _employeeIdController,
+                          decoration: const InputDecoration(
+                            labelText: 'Employee Code (Optional)',
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        ElevatedButton(
+                          onPressed: _isSaving ? null : _submitDriver,
+                          child: _isSaving
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Text('Register Driver'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: _isScanning
+                          ? null
+                          : () => _processImage(ImageSource.camera),
+                      icon: const Icon(Icons.camera_alt_outlined),
+                      label: const Text('Scan Driving Licence'),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _isScanning
+                          ? null
+                          : () => _processImage(ImageSource.gallery),
+                      icon: const Icon(Icons.photo_library_outlined),
+                      label: const Text('Upload Licence from Gallery'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextButton.icon(
+                      onPressed: () => setState(() => _showForm = true),
+                      icon: const Icon(Icons.edit_note_rounded),
+                      label: const Text('Enter Driver Details Manually'),
+                    ),
+                    if (_isScanning) ...[
+                      const SizedBox(height: 20),
+                      const Center(child: CircularProgressIndicator()),
+                    ],
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 24),
-            Text('OR', style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-            const SizedBox(height: 24),
-            TextButton.icon(
-              onPressed: _isScanning ? null : () => _processImage(ImageSource.gallery),
-              icon: Icon(Icons.photo_library, color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface),
-              label: Text('Upload from Gallery', style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-            )
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildVerificationForm(bool isDark) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('Verify Extracted Information', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-          const SizedBox(height: 16),
-          _buildTextField('Name', _nameController, isDark),
-          const SizedBox(height: 12),
-          _buildTextField('Phone Number', _phoneController, isDark),
-          const SizedBox(height: 12),
-          _buildTextField('License Number', _licenseController, isDark),
-          const SizedBox(height: 12),
-          _buildTextField('Date of Birth', _dobController, isDark),
-          const SizedBox(height: 12),
-          _buildTextField('Valid Until', _validUntilController, isDark),
-          const SizedBox(height: 12),
-          _buildTextField('Vehicle Class', _classController, isDark),
-          const SizedBox(height: 32),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-            onPressed: _submitDriver,
-            child: const Text('Confirm & Add Driver', style: TextStyle(fontSize: 16, color: Colors.white)),
-          )
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTextField(String label, TextEditingController controller, bool isDark) {
-    return TextField(
-      controller: controller,
-      style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface),
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: TextStyle(color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant),
-        filled: true,
-        fillColor: isDark ? AppColors.darkInputFill : AppColors.lightInputFill,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-      ),
     );
   }
 }

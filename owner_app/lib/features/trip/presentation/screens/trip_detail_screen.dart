@@ -1,19 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../../../../core/network/api_client.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/polyline_decoder.dart';
-import '../../data/trip_repository.dart';
-import '../../data/trip_intelligence_repository.dart';
+import '../../../../core/widgets/info_row.dart';
+import '../../../../core/widgets/section_header.dart';
+import '../../../../core/widgets/vahan_components.dart';
+import '../../../fleet/presentation/providers/fleet_provider.dart';
 import '../../data/trip_intelligence_models.dart';
-import '../widgets/pre_trip_decision_card.dart';
+import '../../data/trip_intelligence_repository.dart';
+import '../../data/trip_repository.dart';
+import '../providers/trip_provider.dart';
 import '../widgets/live_trip_health_card.dart';
 import '../widgets/post_trip_performance_card.dart';
-import '../../../../core/widgets/glass_card.dart';
-import '../../../../core/widgets/info_row.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../../../core/widgets/section_header.dart';
-import '../../../../core/widgets/status_chip.dart';
+import '../widgets/pre_trip_decision_card.dart';
 
 class TripDetailScreen extends ConsumerStatefulWidget {
   final OwnerTrip trip;
@@ -24,23 +27,26 @@ class TripDetailScreen extends ConsumerStatefulWidget {
   ConsumerState<TripDetailScreen> createState() => _TripDetailScreenState();
 }
 
-class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
-  late final TripIntelligenceRepository _intelRepo;
-  late final OwnerTripRepository _tripRepo;
+class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
+    with SingleTickerProviderStateMixin {
+  late TabController _tabCtrl;
+  late OwnerTrip _trip;
 
   PreTripIntelligenceResponse? _preIntel;
   LiveTripIntelligenceResponse? _liveIntel;
   PostTripIntelligenceResponse? _postIntel;
-  bool _isLoadingIntel = false;
+  bool _loadingIntel = false;
 
-  // Routing and Telemetry state
   Map<String, dynamic>? _activeRoute;
   List<dynamic> _deviations = [];
   List<dynamic> _routeVersions = [];
   List<dynamic> _locationTrail = [];
-  bool _isLoadingRouteData = false;
+  Map<String, dynamic>? _verificationBundle;
+  Map<String, dynamic>? _settlement;
+  bool _loadingExtras = false;
+  bool _busy = false;
+  String? _loadError;
 
-  GoogleMapController? _mapController;
   Set<Marker> _mapMarkers = {};
   Set<Polyline> _mapPolylines = {};
   LatLng? _mapCenter;
@@ -48,810 +54,880 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
   @override
   void initState() {
     super.initState();
-    _intelRepo = ref.read(tripIntelligenceRepositoryProvider);
-    _tripRepo = ref.read(ownerTripRepositoryProvider);
-    _loadIntelligence();
-    _loadRoutingAndTelemetry();
+    _tabCtrl = TabController(length: 4, vsync: this);
+    _trip = widget.trip;
+    _reloadAll();
   }
 
-  Future<void> _loadIntelligence() async {
-    setState(() => _isLoadingIntel = true);
+  @override
+  void dispose() {
+    _tabCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _reloadAll() async {
+    setState(() {
+      _loadingIntel = true;
+      _loadingExtras = true;
+      _loadError = null;
+    });
+
+    final tripRepo = ref.read(ownerTripRepositoryProvider);
+    final intelRepo = ref.read(tripIntelligenceRepositoryProvider);
+
     try {
-      if (widget.trip.status == 'CREATED') {
-        final data = await _intelRepo.getPreTripIntelligenceSnapshot(widget.trip.id);
-        setState(() => _preIntel = data);
-      } else if (widget.trip.status == 'IN_PROGRESS' || widget.trip.status == 'PAUSED') {
-        final data = await _intelRepo.getLiveTripIntelligence(widget.trip.id);
-        setState(() => _liveIntel = data);
-      } else if (widget.trip.status == 'COMPLETED') {
-        final data = await _intelRepo.getTripIntelligence(widget.trip.id);
-        setState(() => _postIntel = data);
+      final freshTrip = await tripRepo.getTripDetail(_trip.id);
+      if (mounted) setState(() => _trip = freshTrip);
+    } catch (_) {}
+
+    // Intelligence fetch
+    try {
+      final st = _trip.status.toUpperCase();
+      if (st == 'CREATED' || st == 'ASSIGNED') {
+        final d = await intelRepo.getPreTripIntelligenceSnapshot(_trip.id);
+        if (mounted) setState(() => _preIntel = d);
+      } else if (st == 'IN_PROGRESS' || st == 'PAUSED' || st == 'DELAYED') {
+        final d = await intelRepo.getLiveTripIntelligence(_trip.id);
+        if (mounted) setState(() => _liveIntel = d);
+      } else if (st == 'COMPLETED') {
+        final d = await intelRepo.getTripIntelligence(_trip.id);
+        if (mounted) setState(() => _postIntel = d);
       }
-    } catch (e) {
-      debugPrint('Failed to load intelligence: $e');
+    } catch (_) {
+      // Optional intelligence snapshot
     } finally {
-      setState(() => _isLoadingIntel = false);
+      if (mounted) setState(() => _loadingIntel = false);
     }
-  }
 
-  Future<void> _loadRoutingAndTelemetry() async {
-    setState(() => _isLoadingRouteData = true);
+    // Route, Deviations, Trail, Verification/POD & Settlement
     try {
-      // Fetch active route, deviations, versions, and telemetry in parallel
-      final activeRouteFuture = _tripRepo.getActiveRoute(widget.trip.id).catchError((_) => <String, dynamic>{});
-      final deviationsFuture = _tripRepo.getDeviations(widget.trip.id).catchError((_) => <dynamic>[]);
-      final versionsFuture = _tripRepo.getRouteVersions(widget.trip.id).catchError((_) => <dynamic>[]);
-      final locationsFuture = widget.trip.driverId != null
-          ? _tripRepo.getDriverLocations(widget.trip.driverId!).catchError((_) => <dynamic>[])
-          : Future.value(<dynamic>[]);
-
       final results = await Future.wait([
-        activeRouteFuture,
-        deviationsFuture,
-        versionsFuture,
-        locationsFuture,
+        tripRepo.getActiveRoute(_trip.id).catchError((_) => <String, dynamic>{}),
+        tripRepo.getDeviations(_trip.id).catchError((_) => <dynamic>[]),
+        tripRepo.getRouteVersions(_trip.id).catchError((_) => <dynamic>[]),
+        _trip.driverId != null
+            ? tripRepo.getDriverLocations(_trip.driverId!)
+            : Future.value(<dynamic>[]),
+        tripRepo
+            .getTripVerification(_trip.id)
+            .catchError((_) => <String, dynamic>{}),
+        tripRepo
+            .getTripSettlement(_trip.id)
+            .catchError((_) => <String, dynamic>{}),
       ]);
-
-      if (mounted) {
-        setState(() {
-          _activeRoute = results[0] as Map<String, dynamic>;
-          _deviations = results[1] as List<dynamic>;
-          _routeVersions = results[2] as List<dynamic>;
-          _locationTrail = results[3] as List<dynamic>;
-          _buildMapElements();
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _activeRoute = results[0] as Map<String, dynamic>;
+        _deviations = results[1] as List<dynamic>;
+        _routeVersions = results[2] as List<dynamic>;
+        _locationTrail = results[3] as List<dynamic>;
+        _verificationBundle = results[4] as Map<String, dynamic>;
+        _settlement = results[5] as Map<String, dynamic>;
+      });
+      _buildMapGeometry();
     } catch (e) {
-      debugPrint('Error loading route telemetry: $e');
+      if (mounted) {
+        setState(() => _loadError = ApiException.fromDio(e).message);
+      }
     } finally {
-      if (mounted) setState(() => _isLoadingRouteData = false);
+      if (mounted) setState(() => _loadingExtras = false);
     }
   }
 
-  void _buildMapElements() {
+  void _buildMapGeometry() {
     final markers = <Marker>{};
     final polylines = <Polyline>{};
+    LatLng? center;
 
-    // 1. Decode Approved Route Polyline
-    final polylineStr = _activeRoute?['route_polyline'] as String? ?? widget.trip.routePolyline;
-    List<LatLng> approvedPoints = [];
-    if (polylineStr != null && polylineStr.isNotEmpty) {
-      try {
-        approvedPoints = decodePolyline(polylineStr);
-        if (approvedPoints.isNotEmpty) {
-          polylines.add(
-            Polyline(
-              polylineId: const PolylineId('approved_route'),
-              points: approvedPoints,
-              color: const Color(0xFF1B5E20), // Dark green corridor
-              width: 5,
-            ),
-          );
-        }
-      } catch (e) {
-        debugPrint('Polyline decode error: $e');
-      }
-    }
-
-    // 2. Decode Actual Recorded GPS Trail
-    final trailPoints = <LatLng>[];
-    for (final loc in _locationTrail) {
-      if (loc['latitude'] != null && loc['longitude'] != null) {
-        trailPoints.add(LatLng((loc['latitude'] as num).toDouble(), (loc['longitude'] as num).toDouble()));
-      }
-    }
-    if (trailPoints.isNotEmpty) {
+    final polyStr =
+        _activeRoute?['polyline']?.toString() ?? _trip.routePolyline ?? '';
+    final decoded = decodePolyline(polyStr);
+    if (decoded.isNotEmpty) {
       polylines.add(
         Polyline(
-          polylineId: const PolylineId('actual_gps_trail'),
-          points: trailPoints,
-          color: Colors.blueAccent,
+          polylineId: const PolylineId('active_route'),
+          points: decoded,
+          color: AppColors.primary,
           width: 4,
         ),
       );
+      center = decoded[decoded.length ~/ 2];
     }
 
-    // 3. Pickup Marker
-    if (widget.trip.originLat != null && widget.trip.originLng != null) {
+    if (_trip.originLat != null && _trip.originLng != null) {
+      final orig = LatLng(_trip.originLat!, _trip.originLng!);
       markers.add(
         Marker(
           markerId: const MarkerId('origin'),
-          position: LatLng(widget.trip.originLat!, widget.trip.originLng!),
+          position: orig,
           icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
-          infoWindow: InfoWindow(title: 'Origin: ${widget.trip.originLocation ?? ""}'),
+          infoWindow: InfoWindow(title: 'Origin: ${_trip.originLocation ?? ''}'),
         ),
       );
-    } else if (approvedPoints.isNotEmpty) {
-      markers.add(
-        Marker(
-          markerId: const MarkerId('origin'),
-          position: approvedPoints.first,
-          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
-          infoWindow: InfoWindow(title: 'Origin: ${widget.trip.originLocation ?? ""}'),
-        ),
-      );
+      center ??= orig;
     }
 
-    // 4. Destination Marker
-    if (widget.trip.destinationLat != null && widget.trip.destinationLng != null) {
+    if (_trip.destinationLat != null && _trip.destinationLng != null) {
+      final dest = LatLng(_trip.destinationLat!, _trip.destinationLng!);
       markers.add(
         Marker(
           markerId: const MarkerId('destination'),
-          position: LatLng(widget.trip.destinationLat!, widget.trip.destinationLng!),
+          position: dest,
           icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
-          infoWindow: InfoWindow(title: 'Destination: ${widget.trip.destinationLocation ?? ""}'),
+          infoWindow:
+              InfoWindow(title: 'Destination: ${_trip.destinationLocation ?? ''}'),
         ),
       );
-    } else if (approvedPoints.isNotEmpty) {
-      markers.add(
-        Marker(
-          markerId: const MarkerId('destination'),
-          position: approvedPoints.last,
-          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
-          infoWindow: InfoWindow(title: 'Destination: ${widget.trip.destinationLocation ?? ""}'),
-        ),
-      );
+      center ??= dest;
     }
 
-    // 5. Current Vehicle Marker
-    if (trailPoints.isNotEmpty) {
+    final trailPts = <LatLng>[];
+    for (final pt in _locationTrail) {
+      if (pt is Map) {
+        final lat = (pt['latitude'] ?? pt['lat']) as num?;
+        final lng = (pt['longitude'] ?? pt['lng']) as num?;
+        if (lat != null && lng != null) {
+          trailPts.add(LatLng(lat.toDouble(), lng.toDouble()));
+        }
+      }
+    }
+    if (trailPts.isNotEmpty) {
+      polylines.add(
+        Polyline(
+          polylineId: const PolylineId('gps_trail'),
+          points: trailPts,
+          color: AppColors.info,
+          width: 4,
+        ),
+      );
       markers.add(
         Marker(
-          markerId: const MarkerId('current_location'),
-          position: trailPoints.last,
+          markerId: const MarkerId('latest_driver_gps'),
+          position: trailPts.last,
           icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
-          infoWindow: const InfoWindow(title: 'Latest Vehicle Location'),
+          infoWindow: const InfoWindow(title: 'Latest Recorded GPS'),
         ),
       );
-      _mapCenter = trailPoints.last;
-    } else if (approvedPoints.isNotEmpty) {
-      _mapCenter = approvedPoints.first;
-    } else {
-      _mapCenter = const LatLng(28.6139, 77.2090); // Default benchmark New Delhi
+      center = trailPts.last;
     }
 
-    // 6. Deviation Incident Markers
-    for (int i = 0; i < _deviations.length; i++) {
-      final dev = _deviations[i];
-      if (dev['detected_latitude'] != null && dev['detected_longitude'] != null) {
-        final dist = dev['distance_from_route_meters'] != null
-            ? '${(dev['distance_from_route_meters'] as num).round()}m'
-            : '';
-        markers.add(
-          Marker(
-            markerId: MarkerId('deviation_${dev['id'] ?? i}'),
-            position: LatLng(
-              (dev['detected_latitude'] as num).toDouble(),
-              (dev['detected_longitude'] as num).toDouble(),
-            ),
-            icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
-            infoWindow: InfoWindow(
-              title: 'Deviation Alert ($dist off route)',
-              snippet: dev['driver_notes'] ?? dev['obstruction_reason'] ?? 'Corridor breach',
-            ),
-          ),
-        );
-      }
-    }
-
-    _mapMarkers = markers;
-    _mapPolylines = polylines;
-  }
-
-  Future<void> _acknowledgeDeviation(int eventId) async {
-    try {
-      await _tripRepo.acknowledgeDeviation(widget.trip.id, eventId);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Deviation incident acknowledged.')),
-        );
-        _loadRoutingAndTelemetry();
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(backgroundColor: Colors.red, content: Text('Error: $e')),
-        );
-      }
+    if (mounted) {
+      setState(() {
+        _mapMarkers = markers;
+        _mapPolylines = polylines;
+        _mapCenter = center;
+      });
     }
   }
 
-  Future<void> _showResolveDialog(int eventId) async {
-    final notesCtrl = TextEditingController(text: 'Operational detour reviewed and cleared');
-    await showDialog(
+  Future<void> _assignDriverVehicle() async {
+    final drivers = await ref.read(driversProvider.future);
+    final vehicles = await ref.read(vehiclesProvider.future);
+    if (!mounted) return;
+
+    int? selectedDriver = _trip.driverId;
+    int? selectedVehicle = _trip.vehicleId;
+
+    final ok = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('Resolve Deviation Incident'),
-        content: TextField(
-          controller: notesCtrl,
-          maxLines: 2,
-          decoration: const InputDecoration(
-            labelText: 'Resolution Notes',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(dialogCtx);
-              try {
-                await _tripRepo.resolveDeviation(
-                  widget.trip.id,
-                  eventId,
-                  resolutionNotes: notesCtrl.text.trim(),
-                );
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Incident marked resolved.')),
-                  );
-                  _loadRoutingAndTelemetry();
-                }
-              } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(backgroundColor: Colors.red, content: Text('Error: $e')),
-                  );
-                }
-              }
-            },
-            child: const Text('Resolve'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _showRecalculateDialog() async {
-    final lastLat = _mapCenter?.latitude ?? 28.6139;
-    final lastLng = _mapCenter?.longitude ?? 77.2090;
-    bool isRecalculating = false;
-
-    await showDialog(
-      context: context,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          title: const Text('Recalculate Route from Current Position'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Assign Vehicle & Driver'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Calculates fresh truck-safe route options from vehicle location (${lastLat.toStringAsFixed(4)}, ${lastLng.toStringAsFixed(4)}) to destination.',
-                style: const TextStyle(fontSize: 13, color: Colors.grey),
+              DropdownButtonFormField<int?>(
+                value: selectedVehicle,
+                decoration: const InputDecoration(labelText: 'Vehicle'),
+                items: vehicles
+                    .where((v) => v.status.toUpperCase() == 'ACTIVE')
+                    .map((v) => DropdownMenuItem<int?>(
+                          value: v.id,
+                          child: Text(v.licensePlate),
+                        ))
+                    .toList(),
+                onChanged: (v) => setDialogState(() => selectedVehicle = v),
               ),
               const SizedBox(height: 12),
-              if (isRecalculating)
-                const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(16.0),
-                    child: CircularProgressIndicator(),
-                  ),
-                ),
+              DropdownButtonFormField<int?>(
+                value: selectedDriver,
+                decoration: const InputDecoration(labelText: 'Driver'),
+                items: drivers
+                    .where((d) => d.status.toUpperCase() == 'ACTIVE')
+                    .map((d) => DropdownMenuItem<int?>(
+                          value: d.id,
+                          child: Text(d.name),
+                        ))
+                    .toList(),
+                onChanged: (v) => setDialogState(() => selectedDriver = v),
+              ),
             ],
           ),
           actions: [
             TextButton(
-              onPressed: isRecalculating ? null : () => Navigator.pop(dialogCtx),
+              onPressed: () => Navigator.of(ctx).pop(false),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1B5E20), foregroundColor: Colors.white),
-              onPressed: isRecalculating
-                  ? null
-                  : () async {
-                      setDlgState(() => isRecalculating = true);
-                      try {
-                        final result = await _tripRepo.recalculateRoute(
-                          widget.trip.id,
-                          currentLat: lastLat,
-                          currentLng: lastLng,
-                          reason: 'Owner initiated re-optimization from vehicle position',
-                        );
-                        if (mounted) {
-                          Navigator.pop(dialogCtx);
-                          final routes = result['routes'] as List<dynamic>? ?? [];
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              backgroundColor: Colors.green,
-                              content: Text('Calculated ${routes.length} detour options. Route updated.'),
-                            ),
-                          );
-                          _loadRoutingAndTelemetry();
-                        }
-                      } catch (e) {
-                        setDlgState(() => isRecalculating = false);
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(backgroundColor: Colors.red, content: Text('Recalculation error: $e')),
-                          );
-                        }
-                      }
-                    },
-              child: const Text('Calculate Alternatives'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Save Assignment'),
             ),
           ],
         ),
       ),
     );
+    if (ok != true) return;
+
+    setState(() => _busy = true);
+    try {
+      await ref.read(ownerTripRepositoryProvider).patchTrip(_trip.id, {
+        if (selectedVehicle != null) 'vehicle_id': selectedVehicle,
+        if (selectedDriver != null) 'driver_id': selectedDriver,
+        if (_trip.status.toUpperCase() == 'CREATED' && selectedDriver != null)
+          'status': 'ASSIGNED',
+      });
+      ref.invalidate(fleetTripsProvider);
+      await _reloadAll();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Assignment synchronized to Driver App')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ApiException.fromDio(e).message),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
-  void _showVersionsDialog() {
-    showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Route Version History', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-            const SizedBox(height: 12),
-            if (_routeVersions.isEmpty)
-              const Text('No previous versions recorded.', style: TextStyle(color: Colors.grey))
-            else
-              Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: _routeVersions.length,
-                  separatorBuilder: (_, __) => const Divider(),
-                  itemBuilder: (_, idx) {
-                    final v = _routeVersions[idx];
-                    final isActive = v['is_active'] == true;
-                    return ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      leading: CircleAvatar(
-                        backgroundColor: isActive ? Colors.green : Colors.grey.shade400,
-                        foregroundColor: Colors.white,
-                        child: Text('V${v['version_number'] ?? idx + 1}'),
-                      ),
-                      title: Text(
-                        '${v['route_type'] ?? "STANDARD"} — ${v['distance_km']} km (${v['duration_hours'] != null ? '${(v['duration_hours'] * 60).round()} min' : ''})',
-                        style: TextStyle(fontWeight: isActive ? FontWeight.bold : FontWeight.normal),
-                      ),
-                      subtitle: Text(
-                        'Status: ${v['status']} | ${v['approval_reason'] ?? "Initial route"}',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      trailing: isActive
-                          ? const Chip(
-                              label: Text('ACTIVE', style: TextStyle(fontSize: 10, color: Colors.white)),
-                              backgroundColor: Colors.green,
-                            )
-                          : null,
-                    );
-                  },
-                ),
-              ),
-          ],
+  Future<void> _transitionStatus(String nextStatus) async {
+    if (nextStatus == 'CANCELLED') {
+      final confirm = await showVahanConfirmDialog(
+        context,
+        title: 'Cancel Trip',
+        message: 'Cancel ${_trip.tripId}? This notifies the assigned driver.',
+        confirmLabel: 'Cancel Trip',
+        confirmColor: AppColors.error,
+      );
+      if (!confirm) return;
+      setState(() => _busy = true);
+      try {
+        await ref.read(ownerTripRepositoryProvider).cancelTrip(_trip.id);
+        ref.invalidate(fleetTripsProvider);
+        await _reloadAll();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(ApiException.fromDio(e).message),
+              backgroundColor: AppColors.error,
+            ),
+          );
+        }
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      return;
+    }
+
+    setState(() => _busy = true);
+    try {
+      await ref
+          .read(ownerTripRepositoryProvider)
+          .updateTripStatus(_trip.id, nextStatus);
+      ref.invalidate(fleetTripsProvider);
+      await _reloadAll();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Trip moved to $nextStatus')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ApiException.fromDio(e).message),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _shareConsigneeLink() async {
+    setState(() => _busy = true);
+    try {
+      final res = await ref
+          .read(ownerTripRepositoryProvider)
+          .generateTrackingLink(_trip.id);
+      final token = res['token']?.toString() ?? '';
+      final url = 'https://fleetgaurd-delta.vercel.app/track/$token';
+      await Clipboard.setData(ClipboardData(text: url));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Live consignee tracking link copied')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ApiException.fromDio(e).message),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _recalculateAndPickRoute() async {
+    final double? lat = _mapCenter?.latitude ?? _trip.originLat;
+    final double? lng = _mapCenter?.longitude ?? _trip.originLng;
+    if (lat == null || lng == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Cannot recalculate route: no GPS or origin coordinates available for this trip.',
+          ),
+          backgroundColor: AppColors.warning,
         ),
-      ),
-    );
+      );
+      return;
+    }
+
+    setState(() => _busy = true);
+    try {
+      final res = await ref.read(ownerTripRepositoryProvider).recalculateRoute(
+            _trip.id,
+            currentLat: lat,
+            currentLng: lng,
+            reason: 'Owner route optimization',
+          );
+      final routes = res['routes'] is List ? res['routes'] as List : const [];
+      if (!mounted) return;
+      if (routes.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No alternative routes returned.')),
+        );
+        return;
+      }
+      final pickedId = await showModalBottomSheet<String>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            shrinkWrap: true,
+            children: [
+              Text(
+                'Select Route to Approve & Push to Driver',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 10),
+              for (final r in routes.whereType<Map>())
+                ListTile(
+                  leading: const Icon(Icons.alt_route_rounded, color: AppColors.primary),
+                  title: Text(r['summary']?.toString() ?? 'Route Option'),
+                  subtitle: Text(
+                    '${r['distance_km'] ?? '?'} km • ${r['duration_hours'] ?? '?'} hrs',
+                  ),
+                  onTap: () => Navigator.of(ctx).pop(r['route_id']?.toString()),
+                ),
+            ],
+          ),
+        ),
+      );
+      if (pickedId != null && pickedId.isNotEmpty) {
+        await ref
+            .read(ownerTripRepositoryProvider)
+            .approveRoute(_trip.id, routeId: pickedId, reason: 'Owner approved');
+        await _reloadAll();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Approved route pushed to Driver App')),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ApiException.fromDio(e).message),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    Color statusColor;
-    switch (widget.trip.status) {
-      case 'COMPLETED':
-        statusColor = AppColors.statusGreen;
-        break;
-      case 'IN_PROGRESS':
-        statusColor = AppColors.statusBlue;
-        break;
-      case 'PAUSED':
-      case 'DELAYED':
-        statusColor = AppColors.statusAmber;
-        break;
-      case 'CANCELLED':
-        statusColor = AppColors.statusRed;
-        break;
-      case 'CREATED':
-      default:
-        statusColor = AppColors.coolGray;
-        break;
-    }
-
-    final routeStatus = _activeRoute?['route_status'] as String? ?? widget.trip.routeStatus ?? 'APPROVED';
-    final hasDeviation = routeStatus == 'DEVIATION_SUSPECTED' || routeStatus == 'DEVIATION_CONFIRMED' || _deviations.isNotEmpty;
-
     return Scaffold(
-      backgroundColor: isDark ? AppColors.darkBackground : AppColors.lightBackground,
       appBar: AppBar(
-        title: Text(widget.trip.tripId, style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-        backgroundColor: isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground,
-        iconTheme: IconThemeData(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface),
-        elevation: 0,
+        title: Text(_trip.tripId),
         actions: [
           IconButton(
-            icon: const Icon(Icons.history),
-            tooltip: 'Route Versions',
-            onPressed: _showVersionsDialog,
+            icon: const Icon(Icons.share_outlined),
+            tooltip: 'Copy Live Tracking Link',
+            onPressed: _busy ? null : _shareConsigneeLink,
           ),
           IconButton(
-            icon: const Icon(Icons.alt_route),
-            tooltip: 'Recalculate Route',
-            onPressed: _showRecalculateDialog,
+            icon: const Icon(Icons.auto_awesome),
+            tooltip: 'Trip Copilot',
+            onPressed: () => context.push(
+              '/copilot?contextType=trip&contextId=${_trip.id}&contextLabel=${Uri.encodeComponent(_trip.tripId)}',
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: _reloadAll,
           ),
         ],
+        bottom: TabBar(
+          controller: _tabCtrl,
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
+          labelColor: AppColors.primary,
+          unselectedLabelColor: AppColors.coolGray,
+          indicatorColor: AppColors.primary,
+          tabs: const [
+            Tab(text: 'Overview'),
+            Tab(text: 'Route & GPS'),
+            Tab(text: 'POD & Verify'),
+            Tab(text: 'Settlement'),
+          ],
+        ),
       ),
-      body: CustomScrollView(
-        slivers: [
-          // --- Interactive Route & Telemetry Map Header ---
-          SliverToBoxAdapter(
-            child: SizedBox(
-              height: 280,
-              child: Stack(
-                children: [
-                  GoogleMap(
-                    initialCameraPosition: CameraPosition(
-                      target: _mapCenter ?? const LatLng(28.6139, 77.2090),
-                      zoom: 10.5,
-                    ),
-                    markers: _mapMarkers,
-                    polylines: _mapPolylines,
-                    myLocationEnabled: false,
-                    myLocationButtonEnabled: false,
-                    zoomControlsEnabled: true,
-                    mapToolbarEnabled: false,
-                    onMapCreated: (controller) {
-                      _mapController = controller;
-                      if (_mapCenter != null) {
-                        _mapController?.animateCamera(CameraUpdate.newLatLng(_mapCenter!));
-                      }
-                    },
-                  ),
-                  if (_isLoadingRouteData)
-                    Container(
-                      color: Colors.black26,
-                      child: const Center(child: CircularProgressIndicator()),
-                    ),
-                  // Top overlay badges
-                  Positioned(
-                    top: 10,
-                    left: 12,
-                    right: 12,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: isDark ? Colors.black87 : Colors.white.withValues(alpha: 0.95),
-                            borderRadius: BorderRadius.circular(20),
-                            boxShadow: [
-                              BoxShadow(color: Colors.black.withValues(alpha: 0.15), blurRadius: 4),
-                            ],
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                hasDeviation ? Icons.warning_amber_rounded : Icons.check_circle,
-                                size: 16,
-                                color: hasDeviation ? Colors.orange : Colors.green,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                routeStatus,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
-                                  color: hasDeviation ? Colors.orange.shade800 : Colors.green.shade800,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF1B5E20),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            'Version ${_activeRoute?['version_number'] ?? widget.trip.approvedRouteVersionId ?? 1}',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Colors.white),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+      body: Column(
+        children: [
+          if (_busy) const LinearProgressIndicator(),
+          if (_loadError != null)
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                _loadError!,
+                style: const TextStyle(color: AppColors.error, fontSize: 12),
               ),
             ),
-          ),
-
-          SliverPadding(
-            padding: const EdgeInsets.all(16.0),
-            sliver: SliverList(
-              delegate: SliverChildListDelegate([
-                // --- Deviation Incident Panel (if deviations exist) ---
-                if (hasDeviation) ...[
-                  GlassCard(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.warning, color: Colors.amber, size: 22),
-                            const SizedBox(width: 8),
-                            const Expanded(
-                              child: Text(
-                                'Route Deviation Incident',
-                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                              ),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _showRecalculateDialog,
-                              icon: const Icon(Icons.refresh, size: 14),
-                              label: const Text('Recalculate', style: TextStyle(fontSize: 12)),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        if (_deviations.isNotEmpty) ...[
-                          for (final dev in _deviations.take(2)) ...[
-                            Container(
-                              margin: const EdgeInsets.only(top: 8),
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: Colors.orange.withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: Colors.orange.withValues(alpha: 0.3)),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Text(
-                                        'Severity: ${dev['severity'] ?? "MEDIUM"}',
-                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                                      ),
-                                      Text(
-                                        dev['distance_from_route_meters'] != null
-                                            ? '${(dev['distance_from_route_meters'] as num).round()} m off corridor'
-                                            : '',
-                                        style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 12),
-                                      ),
-                                    ],
-                                  ),
-                                  if (dev['obstruction_reason'] != null) ...[
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      'Driver Report: ${dev['obstruction_reason']}${dev['driver_notes'] != null ? ' - ${dev['driver_notes']}' : ''}',
-                                      style: const TextStyle(fontSize: 12, color: Colors.black87),
-                                    ),
-                                  ],
-                                  const SizedBox(height: 8),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.end,
-                                    children: [
-                                      if (dev['is_acknowledged'] != true)
-                                        TextButton(
-                                          onPressed: () => _acknowledgeDeviation(dev['id']),
-                                          child: const Text('Acknowledge', style: TextStyle(fontSize: 12)),
-                                        ),
-                                      ElevatedButton(
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: Colors.green,
-                                          foregroundColor: Colors.white,
-                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                        ),
-                                        onPressed: () => _showResolveDialog(dev['id']),
-                                        child: const Text('Resolve', style: TextStyle(fontSize: 12)),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ] else
-                          const Text(
-                            'Vehicle is outside approved corridor buffer. Monitoring real-time telemetry.',
-                            style: TextStyle(fontSize: 12, color: Colors.grey),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                ],
-
-                // --- Route Optimization & Economics Card ---
-                GlassCard(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const SectionHeader(title: 'Route Intelligence & Economics'),
-                      const SizedBox(height: 12),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: [
-                          Column(
-                            children: [
-                              const Text('Planned Distance', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                              const SizedBox(height: 4),
-                              Text(
-                                _activeRoute?['distance_km'] != null
-                                    ? '${_activeRoute!['distance_km']} km'
-                                    : (widget.trip.plannedDistance != null ? '${widget.trip.plannedDistance} km' : '--'),
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                              ),
-                            ],
-                          ),
-                          Column(
-                            children: [
-                              const Text('Est. Duration', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                              const SizedBox(height: 4),
-                              Text(
-                                _activeRoute?['duration_hours'] != null
-                                    ? '${(_activeRoute!['duration_hours'] * 60).round()} min'
-                                    : '--',
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                              ),
-                            ],
-                          ),
-                          Column(
-                            children: [
-                              const Text('Toll Estimate', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                              const SizedBox(height: 4),
-                              Text(
-                                _activeRoute?['toll_cost_estimate'] != null
-                                    ? '₹${_activeRoute!['toll_cost_estimate']}'
-                                    : (widget.trip.routeTollEstimate != null ? '₹${widget.trip.routeTollEstimate}' : 'N/A'),
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.teal),
-                              ),
-                            ],
-                          ),
-                          Column(
-                            children: [
-                              const Text('Fuel Estimate', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                              const SizedBox(height: 4),
-                              Text(
-                                _activeRoute?['fuel_cost_estimate'] != null
-                                    ? '₹${_activeRoute!['fuel_cost_estimate']}'
-                                    : (widget.trip.plannedCost != null ? '₹${widget.trip.plannedCost}' : 'N/A'),
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.indigo),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // --- Existing Decision Cards ---
-                if (widget.trip.status == 'CREATED') ...[
-                  if (_isLoadingIntel)
-                    const Center(child: CircularProgressIndicator())
-                  else if (_preIntel != null)
-                    PreTripDecisionCard(data: _preIntel!),
-                  const SizedBox(height: 16),
-                ],
-                if (widget.trip.status == 'IN_PROGRESS' || widget.trip.status == 'PAUSED') ...[
-                  if (_isLoadingIntel)
-                    const Center(child: CircularProgressIndicator())
-                  else if (_liveIntel != null)
-                    LiveTripHealthCard(data: _liveIntel!),
-                  const SizedBox(height: 16),
-                ],
-                if (widget.trip.status == 'COMPLETED') ...[
-                  if (_isLoadingIntel)
-                    const Center(child: CircularProgressIndicator())
-                  else if (_postIntel != null)
-                    PostTripPerformanceCard(data: _postIntel!),
-                  const SizedBox(height: 16),
-                ],
-
-                // --- Route Info ---
-                GlassCard(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const SectionHeader(title: 'Route Locations'),
-                      const SizedBox(height: 12),
-                      InfoRow(label: 'Origin', value: widget.trip.originLocation ?? 'N/A'),
-                      InfoRow(label: 'Destination', value: widget.trip.destinationLocation ?? 'N/A'),
-                      const SizedBox(height: 12),
-                      const Divider(),
-                      const SizedBox(height: 12),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text('Trip Status', style: TextStyle(color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant)),
-                          StatusChip(label: widget.trip.status.replaceAll('_', ' '), color: statusColor),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // --- Assignments ---
-                GlassCard(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const SectionHeader(title: 'Assignments'),
-                      const SizedBox(height: 12),
-                      InfoRow(label: 'Truck', value: widget.trip.vehicle?['registration_number'] ?? 'Unassigned'),
-                      InfoRow(label: 'Driver', value: widget.trip.driver?['name'] ?? 'Unassigned'),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // --- Schedule ---
-                GlassCard(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const SectionHeader(title: 'Schedule'),
-                      const SizedBox(height: 12),
-                      InfoRow(label: 'Scheduled Start', value: widget.trip.plannedStartTime ?? 'N/A'),
-                      InfoRow(label: 'Actual Start', value: widget.trip.actualStartTime ?? 'N/A'),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // --- Statistics ---
-                GlassCard(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const SectionHeader(title: 'Statistics'),
-                      const SizedBox(height: 12),
-                      InfoRow(label: 'Planned Distance', value: widget.trip.plannedDistance != null ? '${widget.trip.plannedDistance} km' : 'N/A'),
-                      InfoRow(label: 'Actual Distance', value: widget.trip.actualDistance != null ? '${widget.trip.actualDistance} km' : 'N/A'),
-                      InfoRow(label: 'Cargo Weight', value: widget.trip.cargoWeight != null ? '${widget.trip.cargoWeight} kg' : 'N/A'),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // --- Financials ---
-                GlassCard(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const SectionHeader(title: 'Financials'),
-                      const SizedBox(height: 12),
-                      InfoRow(label: 'Revenue', value: widget.trip.revenue != null ? '₹${widget.trip.revenue}' : 'N/A'),
-                      InfoRow(label: 'Planned Cost', value: widget.trip.plannedCost != null ? '₹${widget.trip.plannedCost}' : 'N/A'),
-                      InfoRow(label: 'Planned Fuel', value: widget.trip.plannedFuelLiters != null ? '${widget.trip.plannedFuelLiters} L' : 'N/A'),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 80),
-              ]),
+          Expanded(
+            child: TabBarView(
+              controller: _tabCtrl,
+              children: [
+                _buildOverviewTab(),
+                _buildRouteGpsTab(),
+                _buildPodTab(),
+                _buildSettlementTab(),
+              ],
             ),
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () {
-          context.push('/copilot?contextType=trip&contextId=${widget.trip.tripId}&contextLabel=${widget.trip.tripId}');
-        },
-        backgroundColor: AppColors.info,
-        icon: const Icon(Icons.auto_awesome, color: Colors.white),
-        label: const Text('Ask Copilot', style: TextStyle(color: Colors.white)),
+    );
+  }
+
+  Widget _buildOverviewTab() {
+    final statusUp = _trip.status.toUpperCase();
+    final isTerminal = statusUp == 'COMPLETED' || statusUp == 'CANCELLED';
+    final plate = _trip.vehicle?['registration_number']?.toString() ??
+        _trip.vehicle?['license_plate']?.toString() ??
+        'Unassigned';
+    final driverName = _trip.driver?['name']?.toString() ?? 'Unassigned';
+
+    return RefreshIndicator(
+      onRefresh: _reloadAll,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
+        children: [
+          VahanCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${_trip.originLocation ?? 'Origin'} → ${_trip.destinationLocation ?? 'Dest'}',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    VahanStatusBadge.semantic(_trip.status),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                InfoRow(label: 'Assigned Vehicle', value: plate),
+                InfoRow(label: 'Assigned Driver', value: driverName),
+                InfoRow(label: 'Customer', value: _trip.customerName ?? '—'),
+                InfoRow(
+                  label: 'Cargo',
+                  value:
+                      '${_trip.cargoCategory ?? 'GENERAL'}${_trip.cargoWeight != null ? ' • ${_trip.cargoWeight} T' : ''}',
+                ),
+                InfoRow(
+                  label: 'Planned Distance',
+                  value: _trip.plannedDistance != null
+                      ? '${_trip.plannedDistance} km'
+                      : (_trip.routeDistanceKm != null ? '${_trip.routeDistanceKm} km' : '—'),
+                ),
+                if (_trip.instructions != null && _trip.instructions!.isNotEmpty)
+                  InfoRow(label: 'Instructions', value: _trip.instructions!),
+                if (!isTerminal) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _busy ? null : _assignDriverVehicle,
+                        icon: const Icon(Icons.assignment_ind_outlined, size: 16),
+                        label: const Text('Assign / Reassign'),
+                      ),
+                      if (statusUp == 'CREATED' && _trip.driverId != null)
+                        ElevatedButton(
+                          onPressed:
+                              _busy ? null : () => _transitionStatus('ASSIGNED'),
+                          child: const Text('Dispatch to Driver'),
+                        ),
+                      if (statusUp == 'IN_PROGRESS')
+                        OutlinedButton(
+                          onPressed:
+                              _busy ? null : () => _transitionStatus('PAUSED'),
+                          child: const Text('Pause'),
+                        ),
+                      if (statusUp == 'PAUSED')
+                        ElevatedButton(
+                          onPressed:
+                              _busy ? null : () => _transitionStatus('IN_PROGRESS'),
+                          child: const Text('Resume'),
+                        ),
+                      OutlinedButton(
+                        onPressed:
+                            _busy ? null : () => _transitionStatus('CANCELLED'),
+                        child: const Text('Cancel Trip',
+                            style: TextStyle(color: AppColors.error)),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (_loadingIntel)
+            const Center(child: CircularProgressIndicator())
+          else if (_preIntel != null)
+            PreTripDecisionCard(data: _preIntel!)
+          else if (_liveIntel != null)
+            LiveTripHealthCard(data: _liveIntel!)
+          else if (_postIntel != null)
+            PostTripPerformanceCard(data: _postIntel!),
+        ],
       ),
+    );
+  }
+
+  Widget _buildRouteGpsTab() {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
+      children: [
+        if (_mapCenter != null)
+          VahanCard(
+            padding: EdgeInsets.zero,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(AppRadii.lg),
+              child: SizedBox(
+                height: 240,
+                child: GoogleMap(
+                  initialCameraPosition:
+                      CameraPosition(target: _mapCenter!, zoom: 9),
+                  markers: _mapMarkers,
+                  polylines: _mapPolylines,
+                  myLocationButtonEnabled: false,
+                ),
+              ),
+            ),
+          )
+        else
+          VahanCard(
+            child: Row(
+              children: [
+                const Icon(Icons.gps_off_rounded, color: AppColors.warning),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'No GPS trail or geocoded route polyline recorded yet for this trip.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _busy ? null : _recalculateAndPickRoute,
+                icon: const Icon(Icons.alt_route_rounded, size: 16),
+                label: const Text('Optimize / Recalculate Route'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        SectionHeader(title: 'Route Deviations (${_deviations.length})'),
+        const SizedBox(height: 8),
+        if (_deviations.isEmpty)
+          const VahanCard(child: Text('No route deviation incidents recorded.'))
+        else
+          for (final dev in _deviations.whereType<Map>())
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: VahanCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          dev['severity']?.toString() ?? 'DEVIATION',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        VahanStatusBadge.semantic(
+                          dev['status']?.toString() ?? 'OPEN',
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      dev['driver_explanation_notes']?.toString() ??
+                          dev['reason']?.toString() ??
+                          'Route deviation detected',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    if ((dev['status'] ?? '').toString().toUpperCase() !=
+                        'RESOLVED') ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          OutlinedButton(
+                            onPressed: _busy
+                                ? null
+                                : () async {
+                                    final eid =
+                                        (dev['event_id'] ?? dev['id']).toString();
+                                    await ref
+                                        .read(ownerTripRepositoryProvider)
+                                        .acknowledgeDeviation(_trip.id, eid);
+                                    await _reloadAll();
+                                  },
+                            child: const Text('Acknowledge'),
+                          ),
+                          const SizedBox(width: 8),
+                          ElevatedButton(
+                            onPressed: _busy
+                                ? null
+                                : () async {
+                                    final notes = await showVahanReasonDialog(
+                                      context,
+                                      title: 'Resolve Deviation',
+                                      label: 'Manager Resolution Notes *',
+                                      confirmLabel: 'Resolve',
+                                      confirmColor: AppColors.primary,
+                                    );
+                                    if (notes == null) return;
+                                    final eid =
+                                        (dev['event_id'] ?? dev['id']).toString();
+                                    await ref
+                                        .read(ownerTripRepositoryProvider)
+                                        .resolveDeviation(
+                                          _trip.id,
+                                          eid,
+                                          managerNotes: notes,
+                                        );
+                                    await _reloadAll();
+                                  },
+                            child: const Text('Resolve'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+        const SizedBox(height: 12),
+        Text(
+          'Recorded GPS Trail Points: ${_locationTrail.length} • Route Versions: ${_routeVersions.length}',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPodTab() {
+    if (_loadingExtras) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final pod = _verificationBundle?['pod'] is Map
+        ? Map<String, dynamic>.from(_verificationBundle!['pod'] as Map)
+        : null;
+    final readiness = _verificationBundle?['settlement_readiness'] is Map
+        ? Map<String, dynamic>.from(
+            _verificationBundle!['settlement_readiness'] as Map)
+        : null;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
+      children: [
+        if (readiness != null) ...[
+          VahanCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Trip Verification & Settlement Readiness',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    VahanStatusBadge.semantic(
+                      readiness['ready'] == true ? 'READY' : 'PENDING',
+                    ),
+                  ],
+                ),
+                if (readiness['missing_items'] is List &&
+                    (readiness['missing_items'] as List).isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Missing: ${(readiness['missing_items'] as List).join(', ')}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
+        if (pod == null)
+          const VahanCard(
+            child: Padding(
+              padding: EdgeInsets.all(12),
+              child: Text('No Proof of Delivery (POD) submitted by driver yet.'),
+            ),
+          )
+        else
+          VahanCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SectionHeader(title: 'Proof of Delivery'),
+                const SizedBox(height: 10),
+                InfoRow(
+                  label: 'Receiver Name',
+                  value: pod['receiver_name']?.toString() ?? '—',
+                ),
+                InfoRow(
+                  label: 'Driver Remarks',
+                  value: pod['remarks']?.toString() ?? '—',
+                ),
+                InfoRow(
+                  label: 'Delivery Photos',
+                  value: pod['photos'] is List
+                      ? '${(pod['photos'] as List).length} attached'
+                      : '0',
+                ),
+                if (pod['signature_url'] != null &&
+                    pod['signature_url'].toString().startsWith('http')) ...[
+                  const SizedBox(height: 12),
+                  const Text('Receiver Signature',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.network(
+                      pod['signature_url'].toString(),
+                      height: 140,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSettlementTab() {
+    if (_loadingExtras) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_settlement == null || _settlement!.isEmpty) {
+      return const Center(child: Text('Settlement summary unavailable.'));
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
+      children: [
+        VahanCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SectionHeader(title: 'Trip Financial Settlement'),
+              const SizedBox(height: 10),
+              InfoRow(
+                label: 'Contracted Revenue',
+                value: '₹${_settlement!['revenue'] ?? _trip.revenue ?? 0}',
+              ),
+              InfoRow(
+                label: 'Customer Received',
+                value: '₹${_settlement!['customer_received_total'] ?? 0}',
+              ),
+              InfoRow(
+                label: 'Customer Receivable Balance',
+                value: '₹${_settlement!['customer_receivable_balance'] ?? 0}',
+              ),
+              const Divider(),
+              InfoRow(
+                label: 'Approved Expenses',
+                value: '₹${_settlement!['approved_expenses_total'] ?? 0}',
+              ),
+              InfoRow(
+                label: 'Pending Expenses',
+                value: '₹${_settlement!['pending_expenses_total'] ?? 0}',
+              ),
+              InfoRow(
+                label: 'Driver Advances Disbursed',
+                value: '₹${_settlement!['advance_disbursed_total'] ?? 0}',
+              ),
+              InfoRow(
+                label: 'Net Driver Payable',
+                value: '₹${_settlement!['net_driver_payable'] ?? 0}',
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        ElevatedButton.icon(
+          onPressed: () => context.push('/payments'),
+          icon: const Icon(Icons.payments_outlined),
+          label: const Text('Open Payments & Settlements'),
+        ),
+      ],
     );
   }
 }

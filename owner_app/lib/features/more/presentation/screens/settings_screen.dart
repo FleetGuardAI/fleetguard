@@ -1,81 +1,162 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../../../core/theme/app_colors.dart';
-import '../../../../core/providers/settings_provider.dart';
 import 'package:fleetguard_owner/l10n/app_localizations.dart';
+import '../../../../core/config/app_config.dart';
+import '../../../../core/network/api_client.dart';
+import '../../../../core/providers/settings_provider.dart';
+import '../../../../core/storage/offline_cache_service.dart';
+import '../../../../core/theme/app_colors.dart';
+import '../../../../core/widgets/vahan_components.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final settings = ref.watch(settingsProvider);
     final loc = AppLocalizations.of(context)!;
+    final pendingSync = ref.watch(pendingSyncCountProvider);
 
     return Scaffold(
-      backgroundColor: isDark ? AppColors.darkBackground : AppColors.lightBackground,
-      appBar: AppBar(
-        title: Text(loc.settings, style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-        backgroundColor: isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground,
-        iconTheme: IconThemeData(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface),
-      ),
+      appBar: AppBar(title: Text(loc.settings)),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          _buildSectionHeader(loc.theme, isDark),
-          _buildCard(
-            isDark,
+          _sectionHeader(loc.theme),
+          VahanCard(
+            padding: const EdgeInsets.symmetric(vertical: 4),
             child: Column(
               children: [
                 RadioListTile<ThemeMode>(
-                  title: Text(loc.system, style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
+                  title: Text(loc.system),
                   value: ThemeMode.system,
                   groupValue: settings.themeMode,
                   onChanged: (mode) {
-                    if (mode != null) ref.read(settingsProvider.notifier).setThemeMode(mode);
+                    if (mode != null) {
+                      ref.read(settingsProvider.notifier).setThemeMode(mode);
+                    }
                   },
                 ),
                 RadioListTile<ThemeMode>(
-                  title: Text(loc.light, style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
+                  title: Text(loc.light),
                   value: ThemeMode.light,
                   groupValue: settings.themeMode,
                   onChanged: (mode) {
-                    if (mode != null) ref.read(settingsProvider.notifier).setThemeMode(mode);
+                    if (mode != null) {
+                      ref.read(settingsProvider.notifier).setThemeMode(mode);
+                    }
                   },
                 ),
                 RadioListTile<ThemeMode>(
-                  title: Text(loc.dark, style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
+                  title: Text(loc.dark),
                   value: ThemeMode.dark,
                   groupValue: settings.themeMode,
                   onChanged: (mode) {
-                    if (mode != null) ref.read(settingsProvider.notifier).setThemeMode(mode);
+                    if (mode != null) {
+                      ref.read(settingsProvider.notifier).setThemeMode(mode);
+                    }
                   },
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 24),
-          _buildSectionHeader(loc.language, isDark),
-          _buildCard(
-            isDark,
+          const SizedBox(height: 20),
+          _sectionHeader(loc.language),
+          VahanCard(
+            padding: const EdgeInsets.symmetric(vertical: 4),
             child: Column(
               children: [
                 RadioListTile<String>(
-                  title: Text('English', style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
+                  title: const Text('English'),
                   value: 'en',
                   groupValue: settings.locale.languageCode,
                   onChanged: (code) {
-                    if (code != null) ref.read(settingsProvider.notifier).setLocale(Locale(code));
+                    if (code != null) {
+                      ref
+                          .read(settingsProvider.notifier)
+                          .setLocale(Locale(code));
+                    }
                   },
                 ),
                 RadioListTile<String>(
-                  title: Text('हिंदी (Hindi)', style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
+                  title: const Text('हिंदी (Hindi)'),
                   value: 'hi',
                   groupValue: settings.locale.languageCode,
                   onChanged: (code) {
-                    if (code != null) ref.read(settingsProvider.notifier).setLocale(Locale(code));
+                    if (code != null) {
+                      ref
+                          .read(settingsProvider.notifier)
+                          .setLocale(Locale(code));
+                    }
                   },
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+          _sectionHeader('OFFLINE CACHE & SYNC'),
+          VahanCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Pending Queued Actions: $pendingSync',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Backend API: ${AppConfig.normalizedApiBaseUrl}',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          await ref
+                              .read(apiClientProvider)
+                              .flushPendingActions();
+                          final list = await ref
+                              .read(offlineCacheServiceProvider)
+                              .getPendingActions();
+                          ref.read(pendingSyncCountProvider.notifier).state =
+                              list.length;
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text('Sync check complete.')),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.sync_rounded, size: 16),
+                        label: const Text('Sync Queue'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.statusRed,
+                        ),
+                        onPressed: () async {
+                          await ref
+                              .read(offlineCacheServiceProvider)
+                              .clearAllCaches();
+                          ref.read(pendingSyncCountProvider.notifier).state = 0;
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text('Offline snapshots cleared.')),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.delete_sweep_outlined, size: 16),
+                        label: const Text('Clear Cache'),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -85,30 +166,18 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  Widget _buildSectionHeader(String title, bool isDark) {
+  Widget _sectionHeader(String title) {
     return Padding(
-      padding: const EdgeInsets.only(left: 8, bottom: 8),
+      padding: const EdgeInsets.only(left: 4, bottom: 8),
       child: Text(
         title.toUpperCase(),
-        style: TextStyle(
-          color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.lightOnSurfaceVariant,
-          fontWeight: FontWeight.bold,
-          letterSpacing: 1.2,
+        style: const TextStyle(
+          color: Colors.grey,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1.0,
           fontSize: 12,
         ),
       ),
-    );
-  }
-
-  Widget _buildCard(bool isDark, {required Widget child}) {
-    return Card(
-      color: isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground,
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: isDark ? AppColors.darkBorder : AppColors.lightBorder),
-      ),
-      child: child,
     );
   }
 }

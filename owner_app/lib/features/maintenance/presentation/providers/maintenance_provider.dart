@@ -16,3 +16,7 @@ final maintenanceSchedulesProvider = FutureProvider.autoDispose<List<Map<String,
 final breakdownTicketsProvider = FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
   return ref.watch(ownerMaintenanceRepositoryProvider).listBreakdowns();
 });
+
+final sparePartsInventoryProvider = FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
+  return ref.watch(ownerMaintenanceRepositoryProvider).listInventory();
+});

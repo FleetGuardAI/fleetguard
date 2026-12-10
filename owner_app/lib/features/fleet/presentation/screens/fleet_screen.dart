@@ -1,490 +1,908 @@
 import 'package:flutter/material.dart';
-import 'dart:async';
-import '../../../../core/theme/app_theme.dart';
-import '../../../../core/theme/app_colors.dart';
-import 'package:go_router/go_router.dart';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../providers/fleet_provider.dart';
-import '../../data/fleet_repository.dart';
-import 'vehicle_detail_screen.dart';
-import 'driver_detail_screen.dart';
+import 'package:go_router/go_router.dart';
+import '../../../../core/network/api_client.dart';
+import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/empty_state_widget.dart';
-import '../../../../core/widgets/glass_card.dart';
-import '../../../../core/widgets/glass_text_field.dart';
-import '../../../../core/widgets/status_chip.dart';
-import '../../../../core/widgets/skeleton_loader.dart';
 import '../../../../core/widgets/error_state_widget.dart';
+import '../../../../core/widgets/skeleton_loader.dart';
+import '../../../../core/widgets/vahan_components.dart';
+import '../../../documents/presentation/providers/documents_provider.dart';
+import '../../data/fleet_repository.dart';
+import '../providers/fleet_provider.dart';
+import 'driver_detail_screen.dart';
+import 'vehicle_detail_screen.dart';
 
 class FleetScreen extends ConsumerStatefulWidget {
-  const FleetScreen({super.key});
+  final int initialTab;
+  const FleetScreen({super.key, this.initialTab = 0});
 
   @override
   ConsumerState<FleetScreen> createState() => _FleetScreenState();
 }
 
-class _FleetScreenState extends ConsumerState<FleetScreen> with SingleTickerProviderStateMixin {
-
+class _FleetScreenState extends ConsumerState<FleetScreen>
+    with SingleTickerProviderStateMixin {
   late TabController _tabController;
-  final TextEditingController _truckSearchController = TextEditingController();
-  final TextEditingController _driverSearchController = TextEditingController();
-  final TextEditingController _hardwareSearchController = TextEditingController();
-  Timer? _truckDebounce;
-  Timer? _driverDebounce;
-  Timer? _hardwareDebounce;
-
+  final _vehicleSearchCtrl = TextEditingController();
+  final _driverSearchCtrl = TextEditingController();
+  final _hardwareSearchCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(
+      length: 5,
+      vsync: this,
+      initialIndex: widget.initialTab.clamp(0, 4),
+    );
+    _tabController.addListener(() {
+      if (mounted) setState(() {});
+    });
   }
 
-@override
+  @override
   void dispose() {
     _tabController.dispose();
-    _truckSearchController.dispose();
-    _driverSearchController.dispose();
-    _hardwareSearchController.dispose();
-    _truckDebounce?.cancel();
-    _driverDebounce?.cancel();
-    _hardwareDebounce?.cancel();
+    _vehicleSearchCtrl.dispose();
+    _driverSearchCtrl.dispose();
+    _hardwareSearchCtrl.dispose();
     super.dispose();
   }
 
-  String _selectedTruckStatus = 'ALL';
-  String _selectedDriverStatus = 'ALL';
-  String _selectedHardwareStatus = 'ALL';
-
-  void _showFilterBottomSheet() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final int currentTab = _tabController.index;
-    
-    String title = 'Filter Trucks';
-    List<String> options = ['ALL', 'ACTIVE', 'IN_SHOP', 'IDLE', 'OUT_OF_SERVICE'];
-    String currentSelection = _selectedTruckStatus;
-    
-    if (currentTab == 1) {
-      title = 'Filter Drivers';
-      options = ['ALL', 'ACTIVE', 'ON_LEAVE', 'OFF_DUTY'];
-      currentSelection = _selectedDriverStatus;
-    } else if (currentTab == 2) {
-      title = 'Filter Hardware';
-      options = ['ALL', 'INSTALLED', 'UNINSTALLED'];
-      currentSelection = _selectedHardwareStatus;
-    }
-
+  void _showFleetFilterSheet() {
+    final currentStatus = ref.read(vehicleStatusProvider);
     showModalBottomSheet(
       context: context,
-      backgroundColor: isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
-      builder: (context) {
-        return Padding(
-          padding: const EdgeInsets.all(16.0),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-              const SizedBox(height: 16),
+              Text(
+                'Filter Vehicles by Status',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 12),
               Wrap(
-                spacing: 8.0,
-                runSpacing: 8.0,
-                children: options.map((status) {
-                  final isSelected = currentSelection == status;
+                spacing: 8,
+                children: ['ALL', 'ACTIVE', 'MAINTENANCE', 'INACTIVE'].map((s) {
+                  final selected = currentStatus == s;
                   return ChoiceChip(
-                    label: Text(status.replaceAll('_', ' ')),
-                    selected: isSelected,
-                    onSelected: (selected) {
-                      if (selected) {
-                        if (currentTab == 0) {
-                          ref.read(vehicleStatusProvider.notifier).state = status;
-                        } else if (currentTab == 1) {
-                          setState(() => _selectedDriverStatus = status);
-                        } else if (currentTab == 2) {
-                          setState(() => _selectedHardwareStatus = status);
-                        }
-                        Navigator.pop(context);
-                      }
+                    label: Text(s),
+                    selected: selected,
+                    selectedColor: AppColors.mutedGreen,
+                    onSelected: (_) {
+                      ref.read(vehicleStatusProvider.notifier).state = s;
+                      Navigator.of(ctx).pop();
                     },
-                    selectedColor: AppColors.primary.withValues(alpha: 0.2),
-                    labelStyle: TextStyle(color: isSelected ? AppColors.primary : (isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
                   );
                 }).toList(),
               ),
-              const SizedBox(height: 24),
             ],
           ),
-        );
-      },
+        ),
+      ),
     );
+  }
+
+  void _showAddMenu() {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              title: Text(
+                'Add Fleet Resource',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.local_shipping_outlined, color: AppColors.primary),
+              title: const Text('Register New Vehicle'),
+              subtitle: const Text('Scan RC or enter specs manually'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                context.push('/fleet/add-truck');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.person_add_alt_1_outlined, color: AppColors.info),
+              title: const Text('Add Driver Manually / Scan DL'),
+              subtitle: const Text('Starts pending verification until KYC approval'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                context.push('/fleet/add-driver');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.qr_code_2_rounded, color: AppColors.primaryVibrant),
+              title: const Text('Generate Driver Onboarding QR'),
+              subtitle: const Text('Share secure invite link or QR code'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                context.push('/fleet/invite-driver');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.memory_rounded, color: AppColors.charcoalMuted),
+              title: const Text('Register GPS Hardware Asset'),
+              subtitle: const Text('Link telematics device to a vehicle'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                context.push('/fleet/add-device');
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showHardwareActions(HardwareAsset asset) {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${asset.model} (${asset.businessId})',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Status: ${asset.connectionStatus} • Operational: ${asset.operationalStatus}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 16),
+              ListTile(
+                leading: const Icon(Icons.wifi_tethering_rounded, color: AppColors.primary),
+                title: const Text('Test Live Device Connection'),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  try {
+                    final res = await ref
+                        .read(fleetRepositoryProvider)
+                        .testHardwareConnection(asset.id);
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            res['message']?.toString() ?? 'Connection test completed',
+                          ),
+                        ),
+                      );
+                    }
+                    ref.invalidate(hardwareAssetsProvider);
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(ApiException.fromDio(e).message),
+                          backgroundColor: AppColors.error,
+                        ),
+                      );
+                    }
+                  }
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.link_rounded, color: AppColors.info),
+                title: const Text('Reassign Vehicle'),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  await _reassignHardwareVehicle(asset);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.link_off_rounded, color: AppColors.error),
+                title: const Text('Disconnect Device'),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  final ok = await showVahanConfirmDialog(
+                    context,
+                    title: 'Disconnect Hardware Asset',
+                    message:
+                        'Mark ${asset.businessId} disconnected and stop telemetry ingestion?',
+                    confirmLabel: 'Disconnect',
+                    confirmColor: AppColors.error,
+                  );
+                  if (!ok) return;
+                  try {
+                    await ref
+                        .read(fleetRepositoryProvider)
+                        .disconnectHardwareAsset(asset.id);
+                    ref.invalidate(hardwareAssetsProvider);
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(ApiException.fromDio(e).message),
+                          backgroundColor: AppColors.error,
+                        ),
+                      );
+                    }
+                  }
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _reassignHardwareVehicle(HardwareAsset asset) async {
+    final vehicles = await ref.read(vehiclesProvider.future);
+    if (!mounted) return;
+    final picked = await showModalBottomSheet<Vehicle>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(
+              title: Text(
+                'Select Target Vehicle',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            for (final v in vehicles)
+              ListTile(
+                title: Text(v.licensePlate),
+                subtitle: Text('${v.make} ${v.model}'),
+                onTap: () => Navigator.of(ctx).pop(v),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    try {
+      await ref
+          .read(fleetRepositoryProvider)
+          .reassignHardwareAsset(asset.id, picked.id);
+      ref.invalidate(hardwareAssetsProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Device assigned to ${picked.licensePlate}')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ApiException.fromDio(e).message),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final transfersAsync = ref.watch(fleetTransfersProvider);
+
     return Scaffold(
-      backgroundColor: isDark ? AppColors.darkBackground : AppColors.lightBackground,
       appBar: AppBar(
-        title: const Text('Fleet'),
+        title: const Text('Fleet Directory'),
         actions: [
           IconButton(
-            icon: Icon(Icons.filter_list, color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface),
-            onPressed: _showFilterBottomSheet,
+            icon: const Icon(Icons.qr_code_2_rounded),
+            tooltip: 'Driver Onboarding QR',
+            onPressed: () => context.push('/fleet/invite-driver'),
           ),
-          TextButton.icon(
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded),
             onPressed: () {
-              if (_tabController.index == 0) {
-                context.push('/fleet/add-truck');
-              } else if (_tabController.index == 1) {
-                context.push('/fleet/invite-driver'); 
-              } else {
-                context.push('/fleet/add-device');
-              }
+              ref.invalidate(vehiclesProvider);
+              ref.invalidate(driversProvider);
+              ref.invalidate(hardwareAssetsProvider);
+              ref.invalidate(fleetTransfersProvider);
+              ref.invalidate(ownerDocumentsListProvider);
             },
-            icon: const Icon(Icons.add, color: AppColors.primary),
-            label: const Text('Add', style: TextStyle(color: AppColors.primary)),
           ),
-          const SizedBox(width: 8),
         ],
         bottom: TabBar(
           controller: _tabController,
-          labelColor: isDark ? AppColors.darkOnSurface : AppColors.primary,
-          unselectedLabelColor: isDark ? AppColors.darkOnSurfaceVariant : AppColors.coolGray,
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
+          labelColor: AppColors.primary,
+          unselectedLabelColor: AppColors.coolGray,
           indicatorColor: AppColors.primary,
           tabs: const [
-            Tab(text: 'TRUCKS'),
-            Tab(text: 'DRIVERS'),
-            Tab(text: 'HARDWARE'),
+            Tab(text: 'Vehicles'),
+            Tab(text: 'Drivers'),
+            Tab(text: 'Hardware'),
+            Tab(text: 'Vehicle Docs'),
+            Tab(text: 'Driver Docs'),
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tabController,
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _showAddMenu,
+        backgroundColor: AppColors.primary,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add_rounded),
+        label: const Text('Add Fleet'),
+      ),
+      body: Column(
         children: [
-          _buildTrucksList(),
-          _buildDriversList(),
-          _buildHardwareList(),
+          if (transfersAsync.valueOrNull != null &&
+              transfersAsync.valueOrNull!
+                  .where((t) => (t['status'] ?? '').toString().toUpperCase() == 'PENDING')
+                  .isNotEmpty)
+            _buildPendingTransferBanner(
+              transfersAsync.valueOrNull!
+                  .where((t) => (t['status'] ?? '').toString().toUpperCase() == 'PENDING')
+                  .toList(),
+            ),
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                _buildVehiclesTab(),
+                _buildDriversTab(),
+                _buildHardwareTab(),
+                _buildScopedDocsTab('VEHICLE'),
+                _buildScopedDocsTab('DRIVER'),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildHardwareList() {
-    final hardwareAsync = ref.watch(hardwareAssetsProvider);
-    return hardwareAsync.when(
-      data: (allAssets) {
-        final search = ref.watch(hardwareSearchProvider).toLowerCase();
-        final filteredAssets = allAssets.where((a) {
-          final matchesStatus = _selectedHardwareStatus == 'ALL' || a.installationStatus.toUpperCase() == _selectedHardwareStatus;
-          final matchesSearch = a.model.toLowerCase().contains(search) || a.businessId.toLowerCase().contains(search);
-          return matchesStatus && matchesSearch;
-        }).toList();
-
-        if (filteredAssets.isEmpty) {
-          return EmptyStateWidget(
-            icon: Icons.memory,
-            title: 'No Hardware Found',
-            message: _selectedHardwareStatus == 'ALL'
-                ? 'You have not added any hardware devices.'
-                : 'No hardware devices found with status "$_selectedHardwareStatus".',
-          );
-        }
-        return ListView(
-          padding: const EdgeInsets.all(16.0),
-          children: [
-            _buildSearchBar(
-              hint: 'Search hardware...',
-              controller: _hardwareSearchController,
-              onSearchChanged: (value) {
-                if (_hardwareDebounce?.isActive ?? false) _hardwareDebounce!.cancel();
-                _hardwareDebounce = Timer(const Duration(milliseconds: 500), () {
-                  ref.read(hardwareSearchProvider.notifier).state = value;
-                });
-              },
-            ),
-            const SizedBox(height: 16),
-            ...filteredAssets.map((a) => Padding(
-              padding: const EdgeInsets.only(bottom: 12.0),
-              child: _buildHardwareCard(a),
-            )),
-          ],
-        );
-      },
-      loading: () => ListView.separated(
-        padding: const EdgeInsets.all(16.0),
-        itemCount: 4,
-        separatorBuilder: (_, __) => const SizedBox(height: 12),
-        itemBuilder: (_, __) => const SkeletonLoader(height: 80, borderRadius: 12),
+  Widget _buildPendingTransferBanner(List<Map<String, dynamic>> pending) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.info.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.info.withValues(alpha: 0.3)),
       ),
-      error: (e, st) => ErrorStateWidget(
-        message: 'Failed to load hardware.',
-        onRetry: () => ref.refresh(hardwareAssetsProvider),
+      child: Row(
+        children: [
+          const Icon(Icons.swap_horiz_rounded, color: AppColors.info, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '${pending.length} driver fleet transfer request(s) awaiting decision',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: AppColors.info,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => _showTransfersSheet(pending),
+            child: const Text('Review'),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildHardwareCard(HardwareAsset asset) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final isInstalled = asset.installationStatus.toLowerCase() == 'installed';
-    return InkWell(
-      onTap: () {},
-      child: GlassCard(
-        
-        padding: const EdgeInsets.all(16),
-        child: Row(
+  void _showTransfersSheet(List<Map<String, dynamic>> pending) {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          shrinkWrap: true,
           children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: isDark ? AppColors.darkBackground : AppColors.lightBackground,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.memory, color: AppColors.primary),
+            Text(
+              'Fleet Transfer Requests',
+              style: Theme.of(context).textTheme.titleMedium,
             ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(asset.model, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-                  Text(asset.businessId, style: TextStyle(color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.coolGray, fontSize: 14)),
-                ],
-              ),
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(asset.operationalStatus, style: TextStyle(fontWeight: FontWeight.w500, color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-                const SizedBox(height: 4),
-                StatusChip(
-                  label: asset.installationStatus,
-                  color: isInstalled ? AppColors.statusGreen : AppColors.statusAmber,
+            const SizedBox(height: 12),
+            for (final tr in pending)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: VahanCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        tr['driver_name']?.toString() ?? 'Driver #${tr['driver_id']}',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        tr['driver_phone']?.toString() ?? '',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton(
+                              onPressed: () async {
+                                Navigator.of(ctx).pop();
+                                try {
+                                  await ref
+                                      .read(fleetRepositoryProvider)
+                                      .decideFleetTransfer(
+                                        (tr['id'] as num).toInt(),
+                                        true,
+                                      );
+                                  ref.invalidate(fleetTransfersProvider);
+                                  ref.invalidate(driversProvider);
+                                } catch (e) {
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(ApiException.fromDio(e).message),
+                                        backgroundColor: AppColors.error,
+                                      ),
+                                    );
+                                  }
+                                }
+                              },
+                              child: const Text('Approve'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () async {
+                                Navigator.of(ctx).pop();
+                                final reason = await showVahanReasonDialog(
+                                  context,
+                                  title: 'Reject Fleet Transfer',
+                                  label: 'Reason (min 3 chars) *',
+                                );
+                                if (reason == null) return;
+                                try {
+                                  await ref
+                                      .read(fleetRepositoryProvider)
+                                      .decideFleetTransfer(
+                                        (tr['id'] as num).toInt(),
+                                        false,
+                                        reason: reason,
+                                      );
+                                  ref.invalidate(fleetTransfersProvider);
+                                } catch (e) {
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(ApiException.fromDio(e).message),
+                                        backgroundColor: AppColors.error,
+                                      ),
+                                    );
+                                  }
+                                }
+                              },
+                              child: const Text('Reject',
+                                  style: TextStyle(color: AppColors.error)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            )
+              ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildTrucksList() {
+  Widget _buildVehiclesTab() {
     final vehiclesAsync = ref.watch(vehiclesProvider);
-    final status = ref.watch(vehicleStatusProvider);
-    return vehiclesAsync.when(
-      data: (vehicles) {
-        if (vehicles.isEmpty) {
-          return EmptyStateWidget(
-            icon: Icons.local_shipping,
-            title: 'No Trucks Found',
-            message: status == 'ALL'
-                ? 'Your fleet has no trucks registered.'
-                : 'No trucks found with status "$status".',
-          );
-        }
-        return ListView(
-          padding: const EdgeInsets.all(16.0),
-          children: [
-            _buildSearchBar(
-              hint: 'Search truck...',
-              controller: _truckSearchController,
-              onSearchChanged: (value) {
-                if (_truckDebounce?.isActive ?? false) _truckDebounce!.cancel();
-                _truckDebounce = Timer(const Duration(milliseconds: 500), () {
-                  ref.read(vehicleSearchProvider.notifier).state = value;
-                });
-              },
+    final selectedStatus = ref.watch(vehicleStatusProvider);
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: VahanSearchFilterBar(
+            controller: _vehicleSearchCtrl,
+            hintText: 'Search registration, make, model...',
+            onChanged: (v) => ref.read(vehicleSearchProvider.notifier).state = v,
+            onClear: () => ref.read(vehicleSearchProvider.notifier).state = '',
+            trailingFilterButton: IconButton.outlined(
+              icon: Icon(
+                Icons.tune_rounded,
+                color: selectedStatus != 'ALL' ? AppColors.primary : null,
+              ),
+              onPressed: _showFleetFilterSheet,
+              tooltip: 'Filter Status',
             ),
-            const SizedBox(height: 16),
-            ...vehicles.map((v) => Padding(
-              padding: const EdgeInsets.only(bottom: 12.0),
-              child: _buildTruckCard(v.licensePlate, '${v.make} ${v.model}', v.status, 'Healthy', AppColors.primary, () {
-                Navigator.push(context, MaterialPageRoute(builder: (_) => VehicleDetailScreen(vehicle: v)));
-              }),
-            )),
-          ],
-        );
-      },
-      loading: () => ListView.separated(
-        padding: const EdgeInsets.all(16.0),
-        itemCount: 4,
-        separatorBuilder: (_, __) => const SizedBox(height: 12),
-        itemBuilder: (_, __) => const SkeletonLoader(height: 80, borderRadius: 12),
-      ),
-      error: (e, st) => ErrorStateWidget(
-        message: 'Failed to load trucks.',
-        onRetry: () => ref.refresh(vehiclesProvider),
-      ),
+          ),
+        ),
+        Expanded(
+          child: vehiclesAsync.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.all(16),
+              child: SkeletonLoader(height: 220),
+            ),
+            error: (e, _) => ErrorStateWidget(
+              message: e.toString(),
+              onRetry: () => ref.invalidate(vehiclesProvider),
+            ),
+            data: (vehicles) {
+              if (vehicles.isEmpty) {
+                return EmptyStateWidget(
+                  title: 'No vehicles found',
+                  message: _vehicleSearchCtrl.text.isNotEmpty || selectedStatus != 'ALL'
+                      ? 'Clear your search or status filter.'
+                      : 'Add your first fleet vehicle to begin.',
+                  icon: Icons.local_shipping_outlined,
+                );
+              }
+              return RefreshIndicator(
+                onRefresh: () async => ref.invalidate(vehiclesProvider),
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+                  itemCount: vehicles.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 10),
+                  itemBuilder: (_, idx) {
+                    final v = vehicles[idx];
+                    return VahanCard(
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => VehicleDetailScreen(vehicle: v),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                v.licensePlate,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 16,
+                                ),
+                              ),
+                              VahanStatusBadge.semantic(v.status),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${v.make} ${v.model}${v.year != null ? ' • ${v.year}' : ''}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              VahanStatusBadge.semantic(
+                                'GPS: ${v.telemetryStatus ?? 'UNAVAILABLE'}',
+                              ),
+                              VahanStatusBadge.semantic(v.complianceSummary),
+                              if (v.assignedDriverName != null)
+                                VahanStatusBadge(
+                                  label: v.assignedDriverName!,
+                                  color: AppColors.info,
+                                  icon: Icons.person_outline,
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _buildDriversList() {
+  Widget _buildDriversTab() {
     final driversAsync = ref.watch(driversProvider);
-    return driversAsync.when(
-      data: (allDrivers) {
-        final search = ref.watch(driverSearchProvider).toLowerCase();
-        final drivers = _selectedDriverStatus == 'ALL' 
-            ? allDrivers 
-            : allDrivers.where((d) => d.status.toUpperCase() == _selectedDriverStatus).toList();
-        
-        final filteredDrivers = drivers.where((d) {
-          return d.name.toLowerCase().contains(search) || d.phoneNumber.toLowerCase().contains(search);
-        }).toList();
+    final query = ref.watch(driverSearchProvider).trim().toLowerCase();
 
-        if (filteredDrivers.isEmpty) {
-          return EmptyStateWidget(
-            icon: Icons.person_off,
-            title: 'No Drivers Found',
-            message: _selectedDriverStatus == 'ALL'
-                ? 'Your fleet has no drivers added.'
-                : 'No drivers found with status "$_selectedDriverStatus".',
-          );
-        }
-        return ListView(
-          padding: const EdgeInsets.all(16.0),
-          children: [
-            _buildSearchBar(
-              hint: 'Search driver...',
-              controller: _driverSearchController,
-              onSearchChanged: (value) {
-                if (_driverDebounce?.isActive ?? false) _driverDebounce!.cancel();
-                _driverDebounce = Timer(const Duration(milliseconds: 500), () {
-                  ref.read(driverSearchProvider.notifier).state = value;
-                });
-              },
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: VahanSearchFilterBar(
+            controller: _driverSearchCtrl,
+            hintText: 'Search driver name or phone...',
+            onChanged: (v) => ref.read(driverSearchProvider.notifier).state = v,
+            onClear: () => ref.read(driverSearchProvider.notifier).state = '',
+          ),
+        ),
+        Expanded(
+          child: driversAsync.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.all(16),
+              child: SkeletonLoader(height: 220),
             ),
-            const SizedBox(height: 16),
-            ...filteredDrivers.map((d) => Padding(
-              padding: const EdgeInsets.only(bottom: 12.0),
-              child: _buildDriverCard(d.name, d.phoneNumber, d.status, 'Good', AppColors.primary, () {
-                Navigator.push(context, MaterialPageRoute(builder: (_) => DriverDetailScreen(driver: d)));
-              }),
-            )),
+            error: (e, _) => ErrorStateWidget(
+              message: e.toString(),
+              onRetry: () => ref.invalidate(driversProvider),
+            ),
+            data: (drivers) {
+              final filtered = query.isEmpty
+                  ? drivers
+                  : drivers
+                      .where((d) =>
+                          d.name.toLowerCase().contains(query) ||
+                          d.phoneNumber.toLowerCase().contains(query))
+                      .toList();
+              if (filtered.isEmpty) {
+                return const EmptyStateWidget(
+                  title: 'No drivers found',
+                  message: 'Invite a driver via QR or add one manually.',
+                  icon: Icons.person_off_outlined,
+                );
+              }
+              return RefreshIndicator(
+                onRefresh: () async => ref.invalidate(driversProvider),
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+                  itemCount: filtered.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 10),
+                  itemBuilder: (_, idx) {
+                    final d = filtered[idx];
+                    return VahanCard(
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => DriverDetailScreen(driver: d),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            backgroundColor: AppColors.mutedGreen,
+                            child: Text(
+                              d.name.isNotEmpty ? d.name[0].toUpperCase() : 'D',
+                              style: const TextStyle(
+                                color: AppColors.primary,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  d.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                                Text(
+                                  '${d.phoneNumber}${d.assignedVehicle != null ? ' • ${d.assignedVehicle}' : ''}',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  children: [
+                                    VahanStatusBadge.semantic(d.status),
+                                    VahanStatusBadge.semantic(
+                                      'KYC: ${d.verificationStatus}',
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.chevron_right_rounded),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHardwareTab() {
+    final assetsAsync = ref.watch(hardwareAssetsProvider);
+    final query = ref.watch(hardwareSearchProvider).trim().toLowerCase();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: VahanSearchFilterBar(
+            controller: _hardwareSearchCtrl,
+            hintText: 'Search device ID or model...',
+            onChanged: (v) => ref.read(hardwareSearchProvider.notifier).state = v,
+            onClear: () => ref.read(hardwareSearchProvider.notifier).state = '',
+          ),
+        ),
+        Expanded(
+          child: assetsAsync.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.all(16),
+              child: SkeletonLoader(height: 200),
+            ),
+            error: (e, _) => ErrorStateWidget(
+              message: e.toString(),
+              onRetry: () => ref.invalidate(hardwareAssetsProvider),
+            ),
+            data: (assets) {
+              final filtered = query.isEmpty
+                  ? assets
+                  : assets
+                      .where((a) =>
+                          a.businessId.toLowerCase().contains(query) ||
+                          a.model.toLowerCase().contains(query))
+                      .toList();
+              if (filtered.isEmpty) {
+                return const EmptyStateWidget(
+                  title: 'No GPS hardware registered',
+                  message: 'Register a telematics device to track vehicles live.',
+                  icon: Icons.sensors_off_rounded,
+                );
+              }
+              return RefreshIndicator(
+                onRefresh: () async => ref.invalidate(hardwareAssetsProvider),
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+                  itemCount: filtered.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 10),
+                  itemBuilder: (_, idx) {
+                    final a = filtered[idx];
+                    return VahanCard(
+                      onTap: () => _showHardwareActions(a),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: AppColors.mutedGreen,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Icon(
+                              Icons.gps_fixed_rounded,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  a.model,
+                                  style: const TextStyle(fontWeight: FontWeight.w700),
+                                ),
+                                Text(
+                                  'ID: ${a.businessId}${a.currentVehicleId != null ? ' • Vehicle #${a.currentVehicleId}' : ' • Unassigned'}',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 4),
+                                VahanStatusBadge.semantic(a.connectionStatus),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.more_vert_rounded),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildScopedDocsTab(String targetType) {
+    final docsAsync = ref.watch(ownerDocumentsListProvider);
+
+    return docsAsync.when(
+      loading: () => const Padding(
+        padding: EdgeInsets.all(16),
+        child: SkeletonLoader(height: 200),
+      ),
+      error: (e, _) => ErrorStateWidget(
+        message: e.toString(),
+        onRetry: () => ref.invalidate(ownerDocumentsListProvider),
+      ),
+      data: (docs) {
+        final scoped = docs
+            .where((d) =>
+                (d['target_type'] ?? '').toString().toUpperCase() == targetType)
+            .toList();
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    '${scoped.length} $targetType Document(s)',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(0, 38),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    onPressed: () => context.push('/documents'),
+                    icon: const Icon(Icons.folder_open_rounded, size: 16),
+                    label: const Text('Open Document Center'),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: scoped.isEmpty
+                  ? EmptyStateWidget(
+                      title: 'No $targetType documents uploaded',
+                      message: 'Upload and verify mandatory compliance documents.',
+                      icon: Icons.description_outlined,
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
+                      itemCount: scoped.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (_, idx) {
+                        final doc = scoped[idx];
+                        return VahanCard(
+                          onTap: () => context.push('/documents'),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.article_outlined, color: AppColors.primary),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      doc['name']?.toString() ??
+                                          doc['category']?.toString() ??
+                                          'Document',
+                                      style: const TextStyle(fontWeight: FontWeight.w700),
+                                    ),
+                                    Text(
+                                      'Expiry: ${doc['expiry_date'] ?? 'Not specified'}',
+                                      style: Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              VahanStatusBadge.semantic(
+                                (doc['expiry_status'] ??
+                                        doc['verification_status'] ??
+                                        'PENDING')
+                                    .toString(),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
           ],
         );
       },
-      loading: () => ListView.separated(
-        padding: const EdgeInsets.all(16.0),
-        itemCount: 4,
-        separatorBuilder: (_, __) => const SizedBox(height: 12),
-        itemBuilder: (_, __) => const SkeletonLoader(height: 80, borderRadius: 12),
-      ),
-      error: (e, st) => ErrorStateWidget(
-        message: 'Failed to load drivers.',
-        onRetry: () => ref.refresh(driversProvider),
-      ),
-    );
-  }
-
-Widget _buildSearchBar({
-    required String hint, 
-    required TextEditingController controller, 
-    required void Function(String) onSearchChanged,
-  }) {
-    return GlassTextField(
-      
-      controller: controller,
-      hintText: hint,
-      prefixIcon: Icons.search,
-      onChanged: onSearchChanged,
-      onClear: () {
-        controller.clear();
-        onSearchChanged('');
-      },
-    );
-  }
-
-  Widget _buildTruckCard(String plate, String driver, String status, String health, Color healthColor, [VoidCallback? onTap]) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color statusColor = status.toUpperCase() == 'ACTIVE' ? AppColors.statusGreen : AppColors.statusAmber;
-
-    return InkWell(
-      onTap: onTap,
-      child: GlassCard(
-        
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            const Text('🚛', style: TextStyle(fontSize: 32)),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(plate, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-                  Text(driver, style: TextStyle(color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.coolGray, fontSize: 14)),
-                ],
-              ),
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                StatusChip(
-                  label: status,
-                  color: statusColor,
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Icon(Icons.circle, size: 8, color: healthColor),
-                    const SizedBox(width: 4),
-                    Text(health, style: TextStyle(color: healthColor, fontSize: 12)),
-                  ],
-                ),
-              ],
-            )
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDriverCard(String name, String plate, String status, String health, Color healthColor, [VoidCallback? onTap]) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color statusColor = status.toUpperCase() == 'ACTIVE' ? AppColors.statusGreen : AppColors.statusAmber;
-
-    return InkWell(
-      onTap: onTap,
-      child: GlassCard(
-        
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            CircleAvatar(
-              backgroundColor: isDark ? AppColors.darkBackground : AppColors.lightBackground,
-              child: Icon(Icons.person, color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.coolGray),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(name, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-                  Text(plate, style: TextStyle(color: isDark ? AppColors.darkOnSurfaceVariant : AppColors.coolGray, fontSize: 14)),
-                ],
-              ),
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                StatusChip(
-                  label: status,
-                  color: statusColor,
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Icon(Icons.circle, size: 8, color: healthColor),
-                    const SizedBox(width: 4),
-                    Text(health, style: TextStyle(color: healthColor, fontSize: 12)),
-                  ],
-                ),
-              ],
-            )
-          ],
-        ),
-      ),
     );
   }
 }

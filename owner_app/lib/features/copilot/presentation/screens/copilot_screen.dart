@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/network/api_client.dart';
-import '../../../../core/widgets/glass_card.dart';
 
 final copilotMessagesProvider = StateNotifierProvider.autoDispose<CopilotMessagesNotifier, List<Map<String, dynamic>>>((ref) {
   return CopilotMessagesNotifier(ref);

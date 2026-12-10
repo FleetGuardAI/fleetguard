@@ -1,43 +1,56 @@
-import 'dart:convert';
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
+import '../../../../core/services/owner_realtime_service.dart';
 import '../../data/tracking_repository.dart';
-import '../../../../core/storage/secure_storage.dart';
 
-final fleetLocationsProvider = StreamProvider.autoDispose<List<LiveDriverLocation>>((ref) async* {
+/// Shared live fleet location stream powered by REST + OwnerRealtimeService WS events.
+/// Eliminates duplicate WebSocket connections and respects foreground lifecycle.
+final fleetLocationsProvider =
+    StreamProvider.autoDispose<List<LiveDriverLocation>>((ref) async* {
   final repository = ref.watch(trackingRepositoryProvider);
-  
-  // Yield initial value via REST
+  final realtime = ref.watch(ownerRealtimeServiceProvider);
+
   final initialLocations = await repository.getFleetLiveLocations();
   yield initialLocations;
-  
-  final token = await SecureStorage.getAccessToken();
-  final companyId = await SecureStorage.getCompanyId();
-  if (token == null || companyId == null) return;
-  
-  // Build WebSocket URL from the same env var used by the HTTP client
-  const baseUrl = String.fromEnvironment(
-    'API_BASE_URL',
-    defaultValue: 'https://fleetguard-hpip.onrender.com',
-  );
-  final wsUrl = baseUrl.replaceFirst('https', 'wss').replaceFirst('http', 'ws')
-      + '/api/v1/ws/fleet/$companyId?token=$token';
-  
-  final channel = WebSocketChannel.connect(Uri.parse(wsUrl));
-  
-  ref.onDispose(() => channel.sink.close());
-  
-  // Keep local map to update on WS events
-  final locationsMap = {for (var loc in initialLocations) loc.driverId: loc};
-  
-  await for (final message in channel.stream) {
-    try {
-      final data = json.decode(message);
-      if (data['type'] == 'location_update') {
-        final updatedLoc = LiveDriverLocation.fromJson(data);
+
+  final locationsMap = <int, LiveDriverLocation>{
+    for (final loc in initialLocations) loc.driverId: loc,
+  };
+
+  final controller = StreamController<List<LiveDriverLocation>>();
+
+  final wsSub = realtime.events.listen((msg) {
+    final type = (msg['event'] ?? msg['type'] ?? '').toString().toLowerCase();
+    if (type == 'location_update') {
+      final updatedLoc = LiveDriverLocation.fromJson(msg);
+      if (updatedLoc.driverId > 0) {
         locationsMap[updatedLoc.driverId] = updatedLoc;
-        yield locationsMap.values.toList();
+        controller.add(locationsMap.values.toList());
+      }
+    }
+  });
+
+  // Fallback periodic refresh ONLY while app is foregrounded
+  final pollTimer = Timer.periodic(const Duration(seconds: 25), (_) async {
+    if (!ref.read(ownerAppForegroundProvider)) return;
+    try {
+      final fresh = await repository.getFleetLiveLocations();
+      for (final loc in fresh) {
+        locationsMap[loc.driverId] = loc;
+      }
+      if (!controller.isClosed) {
+        controller.add(locationsMap.values.toList());
       }
     } catch (_) {}
+  });
+
+  ref.onDispose(() {
+    wsSub.cancel();
+    pollTimer.cancel();
+    controller.close();
+  });
+
+  await for (final list in controller.stream) {
+    yield list;
   }
 });

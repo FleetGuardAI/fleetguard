@@ -197,12 +197,12 @@ class FleetExpenseRepository {
         ),
       });
       final response = await _dio.post(
-        '/api/v1/driver-app/expenses/ocr',
+        '/api/v1/expenses/receipt/ocr',
         data: formData,
       );
-      return Map<String, dynamic>.from(response.data);
+      return Map<String, dynamic>.from(response.data as Map);
     } catch (e) {
-      throw Exception('Failed to process receipt OCR: $e');
+      throw ApiException.fromDio(e);
     }
   }
 
