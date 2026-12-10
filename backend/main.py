@@ -275,6 +275,7 @@ from routers.notifications import router as notifications_router
 from routers.location import router as location_router
 from routers.route_intelligence import router as route_intelligence_router
 from routers.telematics import router as telematics_router
+from routers.ulip import router as ulip_router
 from routers.iam_domain import router as iam_domain_router
 from routers.audit_center import router as audit_center_router
 from routers.analytics import router as analytics_router
@@ -288,6 +289,7 @@ from routers.driver_trips import router as driver_trips_router
 from routers.driver_expenses import router as driver_expenses_router
 from routers.driver_inspection import router as driver_inspection_router
 from routers.driver_pod import router as driver_pod_router
+from routers.driver_submissions import router as driver_submissions_router
 from routers.driver_emergency import router as driver_emergency_router
 from routers.driver_wallet import router as driver_wallet_router
 from routers.ws_driver import router as ws_driver_router
@@ -595,6 +597,7 @@ app.include_router(notifications_router)
 app.include_router(location_router, prefix="/api")
 app.include_router(route_intelligence_router)
 app.include_router(telematics_router)
+app.include_router(ulip_router)
 
 
 # Mount Driver Mobile App Routers
@@ -605,6 +608,7 @@ app.include_router(driver_trips_router)
 app.include_router(driver_expenses_router)
 app.include_router(driver_inspection_router)
 app.include_router(driver_pod_router)
+app.include_router(driver_submissions_router)
 app.include_router(driver_emergency_router)
 app.include_router(driver_wallet_router)
 app.include_router(ws_driver_router)

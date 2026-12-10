@@ -16,12 +16,14 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
 
-from fastapi import APIRouter, Depends, Query, HTTPException, status, Response
+from fastapi import APIRouter, Depends, Header, Query, HTTPException, status, Response
 from pydantic import BaseModel
 from sqlalchemy import select, and_, or_, func, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
+from models.document import Document
+from models.evidence import Evidence, EvidenceStatus, EvidenceType
 from models.fuel_log import FuelLog
 from models.vehicle_domain import Vehicle
 from models.fuel_domain import FuelTransaction, FuelTransactionType, FuelState, FuelSource, FuelStateReliability
@@ -309,6 +311,7 @@ async def list_fuel_transactions_with_details(
 @router.post("/transactions", response_model=FuelTransactionResponse, status_code=201)
 async def create_fuel_transaction(
     payload: FuelTransactionCreate,
+    idempotency_header: Optional[str] = Header(None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(*_FUEL_ADMIN_ROLES))
 ) -> FuelTransactionResponse:
@@ -317,6 +320,45 @@ async def create_fuel_transaction(
     Creates an approved expense (single financial truth), updates vehicle odometer,
     and updates the vehicle's fuel state.
     """
+    idem_key = (idempotency_header or payload.idempotency_key or "").strip() or None
+    if idem_key:
+        existing_exp = (
+            await db.execute(
+                select(Expense).where(
+                    Expense.company_id == current_user.company_id,
+                    Expense.idempotency_key == idem_key,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_exp is not None:
+            existing_tx = (
+                await db.execute(
+                    select(FuelTransaction).where(
+                        FuelTransaction.company_id == current_user.company_id,
+                        FuelTransaction.expense_id == existing_exp.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_tx is not None:
+                return FuelTransactionResponse.model_validate(existing_tx)
+
+    staged_doc: Optional[Document] = None
+    if payload.receipt_document_id:
+        try:
+            doc_uuid = uuid.UUID(str(payload.receipt_document_id).strip())
+        except (ValueError, TypeError):
+            raise HTTPException(400, "Invalid receipt_document_id format")
+        staged_doc = (
+            await db.execute(
+                select(Document).where(
+                    Document.id == doc_uuid,
+                    Document.company_id == current_user.company_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if staged_doc is None:
+            raise HTTPException(404, "Receipt document not found")
+
     vehicle = await db.get(Vehicle, payload.vehicle_id)
     if not vehicle or vehicle.company_id != current_user.company_id:
         raise HTTPException(404, f"Vehicle {payload.vehicle_id} not found")
@@ -337,6 +379,24 @@ async def create_fuel_transaction(
     total_cost = round(payload.quantity_liters * payload.price_per_liter, 2)
     occurred_at = payload.occurred_at or datetime.now(timezone.utc)
     business_id = f"EXP-{str(uuid.uuid4())[:8].upper()}"
+    receipt_ref = payload.receipt_url or (staged_doc.storage_path if staged_doc else None)
+
+    event_payload = {
+        "vehicle_id": vehicle.id,
+        "driver_id": driver_id,
+        "trip_id": payload.trip_id,
+        "liters": payload.quantity_liters,
+        "price_per_liter": payload.price_per_liter,
+        "total_cost": total_cost,
+        "fuel_type": payload.fuel_type or "DIESEL",
+        "station": payload.station,
+        "odometer_km": payload.odometer,
+        "expense_business_id": business_id,
+    }
+    if staged_doc is not None:
+        event_payload["receipt_document_id"] = str(staged_doc.id)
+    if payload.receipt_sha256:
+        event_payload["receipt_sha256"] = payload.receipt_sha256
 
     # 0. Emit immutable OperationalEvent inside the same transaction
     op_event = await OperationalEventRepository(db).record_in_transaction(
@@ -348,20 +408,34 @@ async def create_fuel_transaction(
         capture_method=CaptureMethod.MANUAL_ENTRY,
         verification_status=OESVerificationStatus.VERIFIED,
         created_by=f"user_{current_user.id}",
-        payload={
-            "vehicle_id": vehicle.id,
-            "driver_id": driver_id,
-            "trip_id": payload.trip_id,
-            "liters": payload.quantity_liters,
-            "price_per_liter": payload.price_per_liter,
-            "total_cost": total_cost,
-            "fuel_type": payload.fuel_type or "DIESEL",
-            "station": payload.station,
-            "odometer_km": payload.odometer,
-            "expense_business_id": business_id,
-        },
+        payload=event_payload,
         notes=payload.description,
     )
+
+    if staged_doc is not None:
+        staged_doc.target_type = "fuel_expense"
+        staged_doc.target_id = business_id
+        db.add(
+            Evidence(
+                event_id=op_event.id,
+                evidence_type=EvidenceType.RECEIPT_DOCUMENT,
+                source="COPILOT_RECEIPT_EXTRACT",
+                status=EvidenceStatus.COMPLETED,
+                summary=f"Fuel receipt ({staged_doc.original_filename})",
+                raw_data={
+                    "document_id": str(staged_doc.id),
+                    "path": staged_doc.storage_path,
+                    "receipt_sha256": payload.receipt_sha256,
+                },
+            )
+        )
+
+    expense_meta = None
+    if staged_doc is not None or payload.receipt_sha256:
+        expense_meta = {
+            "receipt_document_id": str(staged_doc.id) if staged_doc else payload.receipt_document_id,
+            "receipt_sha256": payload.receipt_sha256,
+        }
 
     # 1. Single Financial Source of Truth: Create APPROVED Expense
     expense = Expense(
@@ -373,7 +447,7 @@ async def create_fuel_transaction(
         status=ExpenseStatus.APPROVED,
         expense_date=occurred_at,
         description=payload.description or f"Refuel at {payload.station or 'Fuel Station'}",
-        receipt_reference=payload.receipt_url,
+        receipt_reference=receipt_ref,
         vehicle_id=payload.vehicle_id,
         driver_id=driver_id,
         trip_id=payload.trip_id,
@@ -382,9 +456,11 @@ async def create_fuel_transaction(
         price_per_liter=payload.price_per_liter,
         fuel_station=payload.station,
         odometer=payload.odometer,
+        expense_metadata=expense_meta,
         origin_type="manual_fuel_entry",
         origin_id=str(current_user.id),
         operational_event_id=op_event.id,
+        idempotency_key=idem_key,
     )
     db.add(expense)
     await db.flush()
@@ -408,7 +484,7 @@ async def create_fuel_transaction(
         total_cost=total_cost,
         odometer=payload.odometer,
         station=payload.station,
-        receipt_url=payload.receipt_url,
+        receipt_url=receipt_ref,
         origin_type="MANUAL_ENTRY",
         origin_id=str(current_user.id),
         operational_event_id=op_event.id,

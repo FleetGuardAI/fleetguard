@@ -265,6 +265,47 @@ async function request(endpoint, options = {}) {
   }
 }
 
+async function uploadCopilotMultipart(path, formData) {
+  const url = `${API_BASE}${path}`;
+  const executeFetch = () =>
+    fetch(url, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        ...getCsrfHeaders('POST'),
+      },
+      body: formData,
+    });
+
+  let response = await executeFetch();
+  captureCsrfFromResponse(response);
+  if (response.status === 401) {
+    const refreshed = await refreshSessionCookie();
+    if (refreshed) {
+      response = await executeFetch();
+      captureCsrfFromResponse(response);
+    } else {
+      redirectToExpiredLogin();
+      throw new ApiError('Your session has expired. Please log in again.', {
+        status: 401,
+        statusText: response.statusText,
+      });
+    }
+  }
+
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new ApiError(getApiErrorMessage(errorData, response.status), {
+      status: response.status,
+      statusText: response.statusText,
+      data: errorData,
+      detail: errorData.detail,
+    });
+  }
+
+  return await response.json();
+}
+
 const api = {
   // Generic methods
   get: (url, options = {}) => request(url, { ...options, method: 'GET' }),
@@ -346,6 +387,8 @@ const api = {
         method: 'DELETE',
       }),
     chat: (data) => request('/v1/copilot/chat', { method: 'POST', body: JSON.stringify(data) }),
+    extractReceipt: (formData) => uploadCopilotMultipart('/v1/copilot/receipts/extract', formData),
+    transcribeVoice: (formData) => uploadCopilotMultipart('/v1/copilot/voice/transcribe', formData),
     chatStream: async (data, { signal, onEvent } = {}) => {
       const url = `${API_BASE}/v1/copilot/chat/stream`;
       const validSignal = resolveAbortSignal(signal);
@@ -470,7 +513,12 @@ const api = {
       const query = new URLSearchParams(params).toString();
       return request(`/fuel/transactions${query ? `?${query}` : ''}`);
     },
-    createTransaction: (data) => request('/fuel/transactions', { method: 'POST', body: JSON.stringify(data) }),
+    createTransaction: (data, options = {}) =>
+      request('/fuel/transactions', {
+        method: 'POST',
+        body: JSON.stringify(data),
+        ...options,
+      }),
     getChartData: (truckId, hours = 24) => request(`/fuel/chart/${truckId}?hours=${hours}`),
     getAlerts: (params = {}) => {
       const query = new URLSearchParams(params).toString();

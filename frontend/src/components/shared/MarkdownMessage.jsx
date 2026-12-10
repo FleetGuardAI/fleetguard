@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { cn } from '@/utils/cn';
 import CitationChip from '@/components/shared/CitationChip';
+import ReceiptDraftCard from '@/components/ReceiptDraftCard';
 
 /**
  * MarkdownMessage
@@ -22,6 +23,7 @@ export default function MarkdownMessage({
   content,
   suppressTables = false,
   citationsByRef = {},
+  expenseDrafts = [],
   onSelectCitation,
   className = '',
 }) {
@@ -36,10 +38,12 @@ export default function MarkdownMessage({
     });
   }, [content, citationsByRef]);
 
-  if (!content) return null;
+  const drafts = Array.isArray(expenseDrafts) ? expenseDrafts : [];
+  if (!content && drafts.length === 0) return null;
 
   return (
     <div className={cn("markdown-content text-sm leading-relaxed text-content space-y-2", className)}>
+      {content && (
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -146,6 +150,14 @@ export default function MarkdownMessage({
       >
         {processedContent}
       </ReactMarkdown>
+      )}
+      {drafts.map((draft, idx) => (
+        <ReceiptDraftCard
+          key={draft?.draft_id || idx}
+          draft={draft}
+          onSelectCitation={onSelectCitation}
+        />
+      ))}
     </div>
   );
 }

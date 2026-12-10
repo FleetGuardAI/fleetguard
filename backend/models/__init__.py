@@ -97,6 +97,8 @@ from models.support_domain import SupportTicket, SupportTicketMessage, SupportTi
 # --- Copilot History & Memory ---
 from models.conversation import Conversation, ConversationMessage
 from models.operational_memory import FindingResolution
+from models.approval_queue import CopilotApprovalQueueItem
+from models.ulip import ULIPVerificationRecord, FastagTollTransaction
 from models.analytics_reports import (
     SavedReportConfig,
     ScheduledReport,
@@ -109,6 +111,9 @@ __all__ = [
     "Conversation",
     "ConversationMessage",
     "FindingResolution",
+    "CopilotApprovalQueueItem",
+    "ULIPVerificationRecord",
+    "FastagTollTransaction",
     # Auth
     "Company",
     "CompanyIntelligenceConfig",

@@ -8,6 +8,7 @@ export function useCopilotConversation() {
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
+  const [isUploadingReceipt, setIsUploadingReceipt] = useState(false);
   const [streamStatus, setStreamStatus] = useState(null);
   const [error, setError] = useState(null);
   const [totalConversations, setTotalConversations] = useState(0);
@@ -350,6 +351,64 @@ export function useCopilotConversation() {
     }
   }, [startNewChat]);
 
+  // Upload a fuel receipt image and extract an editable draft card
+  const uploadReceipt = useCallback(async (file, context = null) => {
+    if (!file || typeof api?.copilot?.extractReceipt !== 'function') return null;
+
+    const userMsg = {
+      id: `user-receipt-${Date.now()}`,
+      role: 'user',
+      content: { text: `Uploaded fuel receipt: ${file.name || 'receipt'}` },
+      timestamp: new Date(),
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setIsUploadingReceipt(true);
+    setStreamStatus('Extracting fuel receipt details...');
+    setError(null);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      if (activeConversationId) {
+        formData.append('conversation_id', activeConversationId);
+      }
+      if (context?.entity_type === 'vehicle' && context?.entity_id) {
+        formData.append('vehicle_id', String(context.entity_id));
+      }
+
+      const draft = await api.copilot.extractReceipt(formData);
+      const aiMsg = {
+        id: `assistant-receipt-${Date.now()}`,
+        role: 'assistant',
+        content: {
+          text: 'Extracted fuel receipt details below. Review the fields and click **Log Fuel Expense** to confirm.',
+        },
+        metadata: {
+          expense_drafts: [draft],
+        },
+        timestamp: new Date(),
+      };
+      setMessages((prev) => [...prev, aiMsg]);
+      return draft;
+    } catch (err) {
+      const errMsg = err?.message || 'Failed to extract receipt details.';
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err-receipt-${Date.now()}`,
+          role: 'assistant',
+          content: { text: `Error: ${errMsg}` },
+          timestamp: new Date(),
+        },
+      ]);
+      setError(errMsg);
+      return null;
+    } finally {
+      setStreamStatus(null);
+      setIsUploadingReceipt(false);
+    }
+  }, [activeConversationId]);
+
   return {
     conversations,
     activeConversationId,
@@ -357,6 +416,7 @@ export function useCopilotConversation() {
     isLoading,
     isLoadingHistory,
     isTyping,
+    isUploadingReceipt,
     streamStatus,
     error,
     totalConversations,
@@ -364,6 +424,7 @@ export function useCopilotConversation() {
     selectConversation,
     startNewChat,
     sendMessage,
+    uploadReceipt,
     stopStreaming,
     deleteConversation,
     clearAllConversations,

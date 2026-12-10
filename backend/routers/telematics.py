@@ -8,13 +8,16 @@ import logging
 from typing import Annotated, Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Security, Request, status, Query
 from fastapi.security import APIKeyHeader
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Settings, settings as global_settings
 from database import get_db
+from models.vehicle_domain import Vehicle
 from schemas.telematics import NormalizedHardwareEvent, TelematicsBatchResponse
 from services.location_service import LocationService
 from services.traccar_service import TraccarService
+from services.watchtower_service import WatchtowerService
 from infrastructure.gps.registry import create_default_registry
 
 logger = logging.getLogger("fleetguard.tracking.telematics")
@@ -30,6 +33,36 @@ webhook_header = APIKeyHeader(name="X-Telematics-Secret", auto_error=False)
 def _get_settings(request: Request) -> Settings:
     app_state = getattr(getattr(request, "app", None), "state", None)
     return getattr(app_state, "settings", global_settings) if app_state else global_settings
+
+
+async def _run_watchtower_post_commit(db: AsyncSession, batch_result: Any) -> None:
+    try:
+        items = batch_result.get("items") if isinstance(batch_result, dict) else getattr(batch_result, "items", None)
+        if not items:
+            return
+        vids = {
+            int(it["vehicle_id"])
+            for it in items
+            if isinstance(it, dict) and it.get("status") == "accepted" and it.get("vehicle_id") is not None
+        }
+        if not vids:
+            return
+        rows = (
+            await db.execute(select(Vehicle.id, Vehicle.company_id).where(Vehicle.id.in_(vids)))
+        ).all()
+        vids_by_company: Dict[int, List[int]] = {}
+        for vid, cid in rows:
+            if cid is not None:
+                vids_by_company.setdefault(int(cid), []).append(int(vid))
+        for cid, company_vids in vids_by_company.items():
+            wt = WatchtowerService(db=db, company_id=cid)
+            for vid in company_vids:
+                await wt.evaluate_and_dispatch(
+                    rules=["STATIONARY_FUEL_DROP", "UNLOADING_DETENTION"],
+                    vehicle_id=vid,
+                )
+    except Exception as exc:
+        logger.debug("Post-commit Watchtower hook skipped: %s", exc)
 
 
 def verify_telematics_secret(
@@ -91,6 +124,7 @@ async def process_hardware_telematics(
     )
     
     await db.commit()
+    await _run_watchtower_post_commit(db, result)
     return result
 
 
@@ -130,6 +164,7 @@ async def process_traccar_webhook(
         allow_registration_only=allow_reg
     )
     await db.commit()
+    await _run_watchtower_post_commit(db, result)
     return result
 
 
@@ -188,4 +223,5 @@ async def process_direct_protocol_report(
         allow_registration_only=allow_reg
     )
     await db.commit()
+    await _run_watchtower_post_commit(db, result)
     return result

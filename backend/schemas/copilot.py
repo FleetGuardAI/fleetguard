@@ -203,3 +203,43 @@ class FindingResolutionListResponse(BaseModel):
 class DeleteFindingResolutionResponse(BaseModel):
     success: bool = True
     finding_key: str
+
+
+class ReceiptExtractionResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    vehicle_reg_raw: Optional[str] = Field(None, max_length=64)
+    amount_inr: Optional[float] = Field(None, gt=0, lt=500000)
+    liters: Optional[float] = Field(None, gt=0, lt=2000)
+    rate_per_liter: Optional[float] = Field(None, gt=0, lt=500)
+    occurred_at: Optional[datetime] = None
+    pump_name: Optional[str] = Field(None, max_length=120)
+    odometer_km: Optional[int] = Field(None, ge=0)
+    low_confidence_fields: List[str] = Field(default_factory=list)
+
+
+class ReceiptDraftPayload(BaseModel):
+    draft_id: str
+    receipt_document_id: Optional[str] = None
+    receipt_sha256: Optional[str] = None
+    preview_url: Optional[str] = None
+    vehicle_reg_raw: Optional[str] = None
+    amount_inr: Optional[float] = None
+    liters: Optional[float] = None
+    rate_per_liter: Optional[float] = None
+    occurred_at: Optional[datetime] = None
+    pump_name: Optional[str] = None
+    odometer_km: Optional[int] = None
+    low_confidence_fields: List[str] = Field(default_factory=list)
+    matched_vehicle_id: Optional[int] = None
+    matched_vehicle_reg: Optional[str] = None
+    warnings: List[str] = Field(default_factory=list)
+    duplicate_warnings: List[str] = Field(default_factory=list)
+    status: Literal["DRAFT", "LOGGED", "DISCARDED"] = "DRAFT"
+    conversation_id: Optional[str] = None
+
+
+class VoiceTranscribeResponse(BaseModel):
+    transcript: str
+    detected_language: str
+    duration_sec: Optional[float] = None

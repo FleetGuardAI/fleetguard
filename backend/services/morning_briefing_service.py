@@ -9,15 +9,21 @@ DocumentExpiryService with zero LLM cost and zero duplicate business logic.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.approval_queue import CopilotApprovalQueueItem
+from models.driver_domain import Driver
 from models.maintenance_domain import MaintenanceRecord, MaintenanceStatus
+from models.operational_event import OperationalEvent
+from models.ulip import ULIPVerificationRecord
+from models.vehicle_domain import Vehicle
 from schemas.copilot import BriefingItem, MorningBriefingResponse
 from schemas.fleet_intelligence import (
+    CitationPointer,
     EvidenceGroundedFinding,
     FindingCategory,
     FindingSeverity,
@@ -367,6 +373,158 @@ class MorningBriefingService:
             )
         return items
 
+    async def _collect_ulip_compliance_items(self) -> List[BriefingItem]:
+        now = datetime.now(timezone.utc)
+        cutoff = now + timedelta(days=15)
+        rows = (
+            await self.session.execute(
+                select(ULIPVerificationRecord)
+                .where(ULIPVerificationRecord.company_id == self.company_id)
+                .order_by(ULIPVerificationRecord.fetched_at.desc())
+            )
+        ).scalars().all()
+
+        latest_by_target: Dict[tuple[str, str, int], ULIPVerificationRecord] = {}
+        for r in rows:
+            key = (r.source, r.entity_type, r.entity_id)
+            if key not in latest_by_target:
+                latest_by_target[key] = r
+
+        flagged = []
+        for rec in latest_by_target.values():
+            st = (rec.status or "").upper()
+            if st not in ("EXPIRED", "EXPIRING_SOON"):
+                continue
+            exp_dt = rec.expires_at
+            if exp_dt is not None and exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if st == "EXPIRING_SOON" and exp_dt is not None and exp_dt > cutoff:
+                continue
+            flagged.append((rec, exp_dt))
+
+        if not flagged:
+            return []
+
+        veh_ids = {rec.entity_id for rec, _ in flagged if rec.entity_type == "vehicle"}
+        drv_ids = {rec.entity_id for rec, _ in flagged if rec.entity_type == "driver"}
+        ev_ids = {rec.operational_event_id for rec, _ in flagged if rec.operational_event_id}
+
+        veh_names: Dict[int, str] = {}
+        if veh_ids:
+            v_rows = (
+                await self.session.execute(
+                    select(Vehicle.id, Vehicle.registration_number).where(
+                        Vehicle.company_id == self.company_id,
+                        Vehicle.id.in_(veh_ids),
+                    )
+                )
+            ).all()
+            veh_names = {int(vid): reg for vid, reg in v_rows}
+
+        drv_names: Dict[int, str] = {}
+        if drv_ids:
+            d_rows = (
+                await self.session.execute(
+                    select(Driver.id, Driver.name).where(
+                        Driver.company_id == self.company_id,
+                        Driver.id.in_(drv_ids),
+                    )
+                )
+            ).all()
+            drv_names = {int(did): name for did, name in d_rows}
+
+        events_by_id: Dict[Any, Any] = {}
+        if ev_ids:
+            ev_rows = (
+                await self.session.execute(
+                    select(
+                        OperationalEvent.id,
+                        OperationalEvent.event_type,
+                        OperationalEvent.occurred_at,
+                        OperationalEvent.verification_status,
+                    ).where(
+                        OperationalEvent.company_id == self.company_id,
+                        OperationalEvent.id.in_(ev_ids),
+                    )
+                )
+            ).all()
+            events_by_id = {r.id: r for r in ev_rows}
+
+        items: List[BriefingItem] = []
+        for rec, exp_dt in flagged:
+            if exp_dt is not None:
+                days_int = (exp_dt.date() - now.date()).days
+                expiry_iso = exp_dt.date().isoformat()
+            else:
+                days_int = -1 if rec.status == "EXPIRED" else 7
+                expiry_iso = "expired" if days_int < 0 else "within 15 days"
+
+            if rec.status == "EXPIRED" or days_int < 0:
+                severity = "critical"
+                status_phrase = (
+                    f"expired {abs(days_int)} day{'s' if abs(days_int) != 1 else ''} ago"
+                    if exp_dt is not None
+                    else "is expired"
+                )
+                time_boost = min(abs(days_int) * 15.0, 200.0)
+            elif days_int == 0:
+                severity = "critical"
+                status_phrase = "expires today"
+                time_boost = 150.0
+            elif days_int <= 2:
+                severity = "high"
+                status_phrase = f"expires in {days_int} day{'s' if days_int != 1 else ''}"
+                time_boost = float((15 - days_int) * 15.0)
+            else:
+                severity = "medium"
+                status_phrase = f"expires in {days_int} days"
+                time_boost = float(max(0, 15 - days_int) * 10.0)
+
+            urgency_score = round(_SEVERITY_WEIGHT[severity] + time_boost, 2)
+            subject = (
+                veh_names.get(rec.entity_id, f"Vehicle #{rec.entity_id}")
+                if rec.entity_type == "vehicle"
+                else drv_names.get(rec.entity_id, f"Driver #{rec.entity_id}")
+            )
+            citations: List[CitationPointer] = []
+            ev = events_by_id.get(rec.operational_event_id)
+            if ev is not None:
+                citations.append(
+                    CitationPointer(
+                        event_id=str(ev.id),
+                        event_type=str(
+                            ev.event_type.value if hasattr(ev.event_type, "value") else ev.event_type
+                        ),
+                        occurred_at=ev.occurred_at,
+                        verification_status=str(
+                            ev.verification_status.value
+                            if hasattr(ev.verification_status, "value")
+                            else ev.verification_status
+                        ),
+                        label=f"{rec.source} · {subject}"[:48],
+                    )
+                )
+
+            items.append(
+                BriefingItem(
+                    id=f"document:ulip:{rec.source}:{rec.entity_type}:{rec.entity_id}",
+                    domain="document",
+                    severity=severity,
+                    estimated_inr_impact=None,
+                    urgency_score=urgency_score,
+                    title=f"ULIP {rec.source} Compliance: {subject}",
+                    summary=f"{subject} {rec.source} compliance {status_phrase} (due {expiry_iso}).",
+                    entity_type="vehicle" if rec.entity_type == "vehicle" else "driver",
+                    entity_id=str(rec.entity_id),
+                    citations=citations,
+                    suggested_copilot_prompt=(
+                        f"Check ULIP {rec.source} compliance and toll history for {subject}"
+                    ),
+                    action_handoff="/dashboard/documents",
+                )
+            )
+        return items
+
     async def generate_briefing(self, limit: int = 5) -> MorningBriefingResponse:
         engine = FleetIntelligenceEngine(self.uow, self.company_id)
 
@@ -382,6 +540,7 @@ class MorningBriefingService:
         all_items.extend(await self._normalize_maintenance_items(maint_res.findings))
         all_items.extend(self._normalize_trip_items(trip_res.findings))
         all_items.extend(self._normalize_document_items(docs))
+        all_items.extend(await self._collect_ulip_compliance_items())
 
         res_by_key = await fetch_resolutions_by_keys(
             session=self.session,
@@ -434,3 +593,82 @@ class MorningBriefingService:
             headline=_build_headline(total_exceptions, total_inr_at_risk),
             items=top_items,
         )
+
+    async def count_pending_approvals(self) -> int:
+        stmt = select(func.count(CopilotApprovalQueueItem.id)).where(
+            CopilotApprovalQueueItem.company_id == self.company_id,
+            CopilotApprovalQueueItem.status == "PENDING",
+        )
+        return int((await self.session.execute(stmt)).scalar_one() or 0)
+
+    @staticmethod
+    def build_audio_script(
+        briefing: MorningBriefingResponse,
+        pending_approvals_count: int,
+        lang: Literal["hinglish", "en"] = "hinglish",
+    ) -> str:
+        """
+        Deterministically builds a concise (~60-75 word) spoken morning briefing
+        strictly from verified MorningBriefingResponse items and pending queue count.
+        Zero LLM generation — never invents rupee figures or vehicle plates.
+        """
+        pending = max(0, int(pending_approvals_count or 0))
+        top_items = list(briefing.items[:3])
+        total = int(briefing.total_exceptions or len(top_items))
+
+        def _compact_item_phrase(item: BriefingItem, max_words: int = 12) -> str:
+            raw = " ".join((item.summary or item.title or "").strip().split()).rstrip(".")
+            words = raw.split()
+            if len(words) > max_words:
+                raw = " ".join(words[:max_words]).rstrip(",;:")
+            if item.estimated_inr_impact and item.estimated_inr_impact > 0:
+                inr_str = _format_inr(item.estimated_inr_impact)
+                if inr_str and inr_str not in raw and "₹" not in raw:
+                    raw = f"{raw} ({inr_str})"
+            return raw
+
+        if lang == "en":
+            if total == 0 and pending == 0:
+                return (
+                    "Good morning. All fleet operations look nominal today with no urgent "
+                    "alerts or pending approvals."
+                )
+            parts: List[str] = []
+            if total > 0:
+                noun = "update" if total == 1 else "updates"
+                parts.append(f"Good morning. You have {total} priority fleet {noun} today.")
+            else:
+                parts.append("Good morning. There are no urgent fleet exceptions today.")
+
+            ordinals_en = ("First", "Second", "Third")
+            for idx, item in enumerate(top_items):
+                parts.append(f"{ordinals_en[idx]}: {_compact_item_phrase(item)}.")
+
+            if pending == 1:
+                parts.append("1 driver bill is pending approval.")
+            elif pending > 1:
+                parts.append(f"{pending} driver bills are pending approval.")
+            return " ".join(parts)
+
+        # Default: Hinglish
+        if total == 0 and pending == 0:
+            return (
+                "Good morning. Aaj aapke fleet mein sab kuch normal hai. "
+                "Koi urgent alert ya pending driver bill nahi hai."
+            )
+
+        parts = []
+        if total > 0:
+            parts.append(f"Good morning. Aaj aapke fleet mein {total} zaroori updates hain.")
+        else:
+            parts.append("Good morning. Aaj aapke fleet mein koi urgent alert nahi hai.")
+
+        ordinals_hi = ("Pehla", "Doosra", "Teesra")
+        for idx, item in enumerate(top_items):
+            parts.append(f"{ordinals_hi[idx]}: {_compact_item_phrase(item)}.")
+
+        if pending == 1:
+            parts.append("Saath hi 1 driver bill approval ke liye pending hai.")
+        elif pending > 1:
+            parts.append(f"Saath hi {pending} driver bills approval ke liye pending hain.")
+        return " ".join(parts)
