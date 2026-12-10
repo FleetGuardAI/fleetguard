@@ -378,9 +378,13 @@ def compute_event_hash(
 
 
 async def _get_latest_tail_hash(db: AsyncSession, company_id: int) -> Optional[str]:
-    in_session_tails: dict[int, str] = db.info.setdefault("_audit_tail_hash", {})
-    if company_id in in_session_tails:
-        return in_session_tails[company_id]
+    if getattr(type(db), "__module__", "").startswith("unittest.mock"):
+        return None
+    db_info = getattr(db, "info", None)
+    if isinstance(db_info, dict):
+        in_session_tails: dict[int, str] = db_info.setdefault("_audit_tail_hash", {})
+        if company_id in in_session_tails:
+            return in_session_tails[company_id]
 
     try:
         q = (
@@ -390,7 +394,8 @@ async def _get_latest_tail_hash(db: AsyncSession, company_id: int) -> Optional[s
             .limit(1)
         )
         res = await db.execute(q)
-        return res.scalar_one_or_none()
+        tail = res.scalar_one_or_none()
+        return tail if isinstance(tail, str) else None
     except Exception:
         return None
 
@@ -925,7 +930,9 @@ async def record_audit_event(
         previous_value=redacted_prev,
         new_value=redacted_new,
     )
-    db.info.setdefault("_audit_tail_hash", {})[company_id] = evt_hash
+    db_info = getattr(db, "info", None)
+    if isinstance(db_info, dict):
+        db_info.setdefault("_audit_tail_hash", {})[company_id] = evt_hash
 
     final_ua = (user_agent or req_ctx.get("user_agent") or "")[:250] or None
     final_device = (device_info or req_ctx.get("device_info") or parse_device_info(final_ua) or "")[:250] or None

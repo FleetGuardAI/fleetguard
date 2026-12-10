@@ -47,8 +47,7 @@ describe('10 Core Regression Scenarios (User Prompt Verification)', () => {
 
   beforeEach(() => {
     originalFetch = global.fetch;
-    localStorage.setItem('fleetguard_token', 'test-token');
-    localStorage.setItem('fleetguard_token_type', 'Bearer');
+    localStorage.clear();
   });
 
   afterEach(() => {
@@ -72,7 +71,8 @@ describe('10 Core Regression Scenarios (User Prompt Verification)', () => {
     const trips = await getDriverTrips(74);
     expect(trips).toEqual([{ id: 41, trip_id: 'TRP-112543B4' }]);
     expect(capturedConfig.signal).toBeUndefined();
-    expect(capturedConfig.headers.Authorization).toBe('Bearer test-token');
+    expect(capturedConfig.credentials).toBe('include');
+    expect(capturedConfig.headers.Authorization).toBeUndefined();
   });
 
   // 2. Fetch with a valid AbortController.signal

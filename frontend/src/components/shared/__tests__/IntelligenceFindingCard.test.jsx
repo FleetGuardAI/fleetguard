@@ -1,8 +1,17 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import IntelligenceFindingCard from '../IntelligenceFindingCard';
+import api from '@/api/client';
+
+vi.mock('@/api/client', () => ({
+  default: {
+    copilot: {
+      saveFindingResolution: vi.fn(),
+    },
+  },
+}));
 
 describe('IntelligenceFindingCard Component', () => {
   it('renders null when finding is not provided', () => {
@@ -72,5 +81,110 @@ describe('IntelligenceFindingCard Component', () => {
     const btn = screen.getByText('View in Fleetguard Trips');
     expect(btn).toBeInTheDocument();
     fireEvent.click(btn);
+  });
+
+  it('renders clickable citation chips when finding.citations is present and falls back to evidence_records otherwise', () => {
+    const onSelectCitation = vi.fn();
+    const citationsByRef = {
+      E1: {
+        ref: 'E1',
+        event_id: 'evt-111',
+        event_type: 'FUEL_DRAINED',
+        verification_status: 'VERIFIED',
+        label: 'Sensor drop',
+      },
+    };
+
+    const findingWithCitations = {
+      finding_id: 'FIND-FUEL-1',
+      category: 'FUEL_EFFICIENCY',
+      severity: 'HIGH',
+      title: 'Fuel Drop Alert',
+      summary: 'Sudden drop detected.',
+      evidence_records: ['Fallback string that should be suppressed'],
+      citations: [
+        {
+          event_id: 'evt-111',
+          event_type: 'FUEL_DRAINED',
+          occurred_at: '2026-12-01T10:00:00Z',
+          verification_status: 'VERIFIED',
+          label: 'Sensor drop',
+        },
+      ],
+      recommended_action: 'Inspect tank.',
+    };
+
+    render(
+      <MemoryRouter>
+        <IntelligenceFindingCard
+          finding={findingWithCitations}
+          citationsByRef={citationsByRef}
+          onSelectCitation={onSelectCitation}
+        />
+      </MemoryRouter>
+    );
+
+    const chip = screen.getByRole('button', { name: /Inspect citation E1/i });
+    expect(chip).toBeInTheDocument();
+    expect(chip).toHaveTextContent('E1');
+    expect(chip).toHaveTextContent('Sensor drop');
+    expect(screen.queryByText(/Fallback string that should be suppressed/)).toBeNull();
+
+    fireEvent.click(chip);
+    expect(onSelectCitation).toHaveBeenCalledTimes(1);
+    expect(onSelectCitation).toHaveBeenCalledWith(expect.objectContaining({ ref: 'E1', event_id: 'evt-111' }));
+  });
+
+  it('renders Follow-up Due badge and saves snooze + explanation via Snooze / Explain popover', async () => {
+    api.copilot.saveFindingResolution.mockResolvedValue({
+      id: 'res-99',
+      status: 'SNOOZED',
+    });
+
+    const findingWithFollowUp = {
+      finding_id: 'FIND-FUEL-SPEND-SURGE',
+      finding_key: 'fuel:11:FIND-FUEL-SPEND-SURGE',
+      category: 'FUEL_EFFICIENCY',
+      severity: 'HIGH',
+      title: 'Fuel Spend Surge',
+      summary: 'Fuel spend rose +65%.',
+      entity_type: 'VEHICLE',
+      entity_id: '11',
+      follow_up_due: true,
+      prior_resolution: {
+        status: 'SNOOZED',
+        reason_note: '<untrusted_fleet_data source="resolution_note">\nDriver explained: AC repair\n</untrusted_fleet_data>',
+      },
+      recommended_action: 'Audit fuel fills.',
+    };
+
+    render(
+      <MemoryRouter>
+        <IntelligenceFindingCard finding={findingWithFollowUp} />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText('Follow-up Due')).toBeInTheDocument();
+    expect(screen.getByText(/Driver explained: AC repair/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Snooze or explain finding/i }));
+    fireEvent.change(screen.getByLabelText('Resolution explanation note'), {
+      target: { value: 'Driver explained: AC repair' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Snooze 7 days/i }));
+
+    await waitFor(() => {
+      expect(api.copilot.saveFindingResolution).toHaveBeenCalledWith({
+        finding_key: 'fuel:11:FIND-FUEL-SPEND-SURGE',
+        domain: 'fuel',
+        entity_type: 'VEHICLE',
+        entity_id: '11',
+        status: 'SNOOZED',
+        reason_note: 'Driver explained: AC repair',
+        snooze_days: 7,
+      });
+    });
+
+    expect(screen.getByText('SNOOZED')).toBeInTheDocument();
   });
 });

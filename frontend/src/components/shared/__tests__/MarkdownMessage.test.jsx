@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
-import { describe, it, expect } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
 import MarkdownMessage from '../MarkdownMessage';
 
 describe('MarkdownMessage Component', () => {
@@ -71,5 +71,43 @@ describe('MarkdownMessage Component', () => {
 
     expect(screen.getByText('get_vehicle_location')).toBeInTheDocument();
     expect(screen.getByText(/{"status": "ok"}/)).toBeInTheDocument();
+  });
+
+  it('renders clickable [E1] chip for verified refs, leaves [E99] as plain text, and blocks javascript: URLs', () => {
+    const onSelectCitation = vi.fn();
+    const citationsByRef = {
+      E1: {
+        ref: 'E1',
+        event_id: 'evt-uuid-001',
+        event_type: 'FUEL_FILLED',
+        occurred_at: '2026-12-01T10:00:00Z',
+        verification_status: 'VERIFIED',
+        label: 'Diesel refill',
+      },
+    };
+    const markdown = `Fuel spike logged [E1] vs unverified [E99] and [Bad Link](javascript:alert('XSS')).`;
+
+    render(
+      <MarkdownMessage
+        content={markdown}
+        citationsByRef={citationsByRef}
+        onSelectCitation={onSelectCitation}
+      />
+    );
+
+    const chipBtn = screen.getByRole('button', { name: /Inspect citation E1/i });
+    expect(chipBtn).toBeInTheDocument();
+    expect(chipBtn).toHaveTextContent('E1');
+    fireEvent.click(chipBtn);
+    expect(onSelectCitation).toHaveBeenCalledTimes(1);
+    expect(onSelectCitation).toHaveBeenCalledWith(citationsByRef.E1);
+
+    // Unverified [E99] remains plain text, not a button or link
+    expect(screen.getByText(/\[E99\]/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /E99/i })).toBeNull();
+
+    // Unsafe javascript: URL remains blocked
+    expect(screen.queryByRole('link', { name: 'Bad Link' })).toBeNull();
+    expect(screen.getByText('Bad Link')).toBeInTheDocument();
   });
 });

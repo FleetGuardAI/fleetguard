@@ -5,7 +5,8 @@ Pydantic models for chat requests/responses, conversations, messages, and pagina
 
 from datetime import datetime
 from typing import Optional, Dict, Any, List, Literal
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from schemas.fleet_intelligence import CitationPointer
 
 
 class CopilotContext(BaseModel):
@@ -132,3 +133,73 @@ class ConversationDetailResponse(BaseModel):
 class DeleteConversationResponse(BaseModel):
     success: bool = True
     message: str
+
+
+class BriefingItem(BaseModel):
+    id: str
+    domain: Literal["fuel", "maintenance", "trip", "document"]
+    severity: Literal["critical", "high", "medium"]
+    estimated_inr_impact: Optional[float] = None
+    urgency_score: float
+    title: str
+    summary: str
+    entity_type: Optional[str] = None
+    entity_id: Optional[str] = None
+    citations: List[CitationPointer] = Field(default_factory=list)
+    suggested_copilot_prompt: str
+    action_handoff: str
+    follow_up_due: bool = False
+    prior_resolution: Optional[Dict[str, Any]] = None
+    resolution_context: Optional[Dict[str, Any]] = None
+
+
+class MorningBriefingResponse(BaseModel):
+    generated_at: datetime
+    total_exceptions: int
+    total_estimated_inr_at_risk: float
+    suppressed_count: int = 0
+    headline: str
+    items: List[BriefingItem] = Field(default_factory=list)
+
+
+class FindingResolutionUpsertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    finding_key: str = Field(..., min_length=1, max_length=160)
+    domain: Literal["fuel", "maintenance", "trip", "document"]
+    entity_type: Optional[str] = Field(None, max_length=32)
+    entity_id: Optional[str] = Field(None, max_length=64)
+    status: Literal["ACKNOWLEDGED", "SNOOZED", "RESOLVED"]
+    reason_note: Optional[str] = Field(None, max_length=500)
+    snooze_days: Optional[int] = Field(None, ge=1, le=90)
+
+    @model_validator(mode="after")
+    def _validate_snooze_days(self) -> "FindingResolutionUpsertRequest":
+        if self.status == "SNOOZED" and self.snooze_days is None:
+            raise ValueError("snooze_days (1-90) is required when status is SNOOZED.")
+        return self
+
+
+class FindingResolutionOut(BaseModel):
+    id: str
+    company_id: int
+    finding_key: str
+    domain: str
+    entity_type: Optional[str] = None
+    entity_id: Optional[str] = None
+    status: Literal["ACKNOWLEDGED", "SNOOZED", "RESOLVED"]
+    reason_note: Optional[str] = None
+    snooze_until: Optional[datetime] = None
+    created_by: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class FindingResolutionListResponse(BaseModel):
+    items: List[FindingResolutionOut] = Field(default_factory=list)
+    total_count: int = 0
+
+
+class DeleteFindingResolutionResponse(BaseModel):
+    success: bool = True
+    finding_key: str

@@ -1,29 +1,72 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import api from './api';
+
+export interface AdminUser {
+  id: number;
+  full_name: string;
+  email: string;
+  role?: { id: number; name: string } | null;
+}
 
 interface AuthContextType {
-  token: string | null;
-  login: (token: string) => void;
-  logout: () => void;
+  user: AdminUser | null;
+  isAuthenticated: boolean;
+  isLoading: boolean;
+  login: () => Promise<boolean>;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(localStorage.getItem('admin_token'));
+  const [user, setUser] = useState<AdminUser | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  const login = (newToken: string) => {
-    localStorage.setItem('admin_token', newToken);
-    setToken(newToken);
-  };
+  const bootstrapSession = useCallback(async (): Promise<boolean> => {
+    try {
+      const response = await api.get<AdminUser>('/auth/me');
+      setUser(response.data);
+      return true;
+    } catch {
+      setUser(null);
+      return false;
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
 
-  const logout = () => {
+  useEffect(() => {
     localStorage.removeItem('admin_token');
-    setToken(null);
-  };
+    void bootstrapSession();
+  }, [bootstrapSession]);
+
+  const login = useCallback(async (): Promise<boolean> => {
+    setIsLoading(true);
+    return await bootstrapSession();
+  }, [bootstrapSession]);
+
+  const logout = useCallback(async (): Promise<void> => {
+    try {
+      await api.post('/auth/logout');
+    } catch {
+      // ignore backend logout failures on stale cookies
+    } finally {
+      localStorage.removeItem('admin_token');
+      setUser(null);
+    }
+  }, []);
 
   return (
-    <AuthContext.Provider value={{ token, login, logout }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        isAuthenticated: user !== null,
+        isLoading,
+        login,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

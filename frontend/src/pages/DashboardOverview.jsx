@@ -18,6 +18,7 @@ import { getLiveTracking } from '@/api/telematicsApi';
 import { FleetMap } from './dashboard-ai/FleetMap';
 import { OperationsEngine } from '@/components/dashboard/OperationsEngine';
 import { useFleetWebSocket } from '@/hooks/useFleetWebSocket';
+import MorningBriefCard from '@/components/MorningBriefCard';
 // ── KPI Icon Map ──
 const kpiIcons = {
   Truck: Truck,
@@ -282,6 +283,9 @@ export default function DashboardOverview() {
             </div>
           </div>
         </div>
+
+        {/* Proactive Morning Briefing */}
+        <MorningBriefCard dismissible limit={5} />
 
         {/* KPIs */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6">

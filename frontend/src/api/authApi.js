@@ -1,9 +1,13 @@
 /**
  * the vahan Authentication API Service
- * Integrates with FastAPI backend security layer.
+ * Integrates with FastAPI backend HttpOnly cookie + double-submit CSRF layer.
  */
 
+import { clearLegacyAuthStorage, getCsrfHeaders, refreshSessionCookie } from './client';
+
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
+
+let cachedUserProfile = null;
 
 function formatApiError(detail, fallbackMessage) {
   if (!detail) return fallbackMessage;
@@ -24,73 +28,48 @@ function getAuthStorage(rememberMe = true) {
   return rememberMe ? localStorage : sessionStorage;
 }
 
-function getTokenBundle() {
-  const localToken = localStorage.getItem('fleetguard_token');
-  if (localToken) {
-    return {
-      token: localToken,
-      tokenType: localStorage.getItem('fleetguard_token_type') || 'bearer',
-      rememberMe: true,
-    };
-  }
-
-  const sessionToken = sessionStorage.getItem('fleetguard_token');
-  if (sessionToken) {
-    return {
-      token: sessionToken,
-      tokenType: sessionStorage.getItem('fleetguard_token_type') || 'bearer',
-      rememberMe: false,
-    };
-  }
-
-  return null;
-}
-
-function persistAuth(accessToken, tokenType = 'bearer', rememberMe = true) {
-  const storage = getAuthStorage(rememberMe);
-  storage.setItem('fleetguard_token', accessToken);
-  storage.setItem('fleetguard_token_type', tokenType);
-}
-
 function notifyAuthChanged() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('fleetguard:auth-changed'));
   }
 }
 
-export function persistSessionToken(accessToken, tokenType = 'bearer', rememberMe = true) {
-  clearAuth();
-  persistAuth(accessToken, tokenType, rememberMe);
+export function persistSessionToken() {
+  notifyAuthChanged();
 }
 
 function persistUser(user, rememberMe = true) {
-  const storage = getAuthStorage(rememberMe);
-  storage.setItem('fleetguard_user', JSON.stringify(user));
+  cachedUserProfile = user;
+  try {
+    const storage = getAuthStorage(rememberMe);
+    storage.setItem('fleetguard_user', JSON.stringify(user));
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
   notifyAuthChanged();
 }
 
 function getCachedUser() {
-  const local = localStorage.getItem('fleetguard_user');
-  if (local) return JSON.parse(local);
-
-  const session = sessionStorage.getItem('fleetguard_user');
-  return session ? JSON.parse(session) : null;
+  if (cachedUserProfile) return cachedUserProfile;
+  try {
+    const local = localStorage.getItem('fleetguard_user');
+    if (local) return JSON.parse(local);
+    const session = sessionStorage.getItem('fleetguard_user');
+    return session ? JSON.parse(session) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function clearAuth() {
-  localStorage.removeItem('fleetguard_token');
-  localStorage.removeItem('fleetguard_token_type');
-  localStorage.removeItem('fleetguard_user');
-
-  sessionStorage.removeItem('fleetguard_token');
-  sessionStorage.removeItem('fleetguard_token_type');
-  sessionStorage.removeItem('fleetguard_user');
+  cachedUserProfile = null;
+  clearLegacyAuthStorage();
   notifyAuthChanged();
 }
 
 /**
  * Log in a user using email OR mobile number.
- * Stashes `fleetguard_token` and the mapped `fleetguard_user` in localStorage on success.
+ * Server sets HttpOnly auth cookies and readable fg_csrf_token cookie.
  *
  * @param {string} identifier - User's email address or mobile number
  * @param {string} password - User's plain password
@@ -101,7 +80,7 @@ export function clearAuth() {
 export async function login(identifier, password, options = {}) {
   const { rememberMe = true } = options;
   const isEmail = identifier.includes('@');
-  
+
   const payload = {
     password,
     email: isEmail ? identifier : null,
@@ -112,8 +91,10 @@ export async function login(identifier, password, options = {}) {
 
   const response = await fetch(`${API_BASE}/v1/auth/login`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      'X-Client-Type': 'web',
     },
     body: JSON.stringify(payload),
   });
@@ -123,11 +104,9 @@ export async function login(identifier, password, options = {}) {
     throw new Error(errorData.detail || 'Invalid credentials.');
   }
 
-  const { access_token, token_type } = await response.json();
   clearAuth();
-  persistAuth(access_token, token_type || 'bearer', rememberMe);
 
-  // Retrieve details of the authenticated user
+  // Retrieve details of the authenticated user via HttpOnly session cookie
   const user = await getCurrentUser(rememberMe);
   if (!user) {
     throw new Error('Access denied: this portal is for Fleet Owners and Staff. Drivers must use the VAHAN Driver App.');
@@ -138,7 +117,7 @@ export async function login(identifier, password, options = {}) {
 
 /**
  * Register a company and primary admin account.
- * Mirrors backend CompanyRegistrationRequest and stores token + user on success.
+ * Mirrors backend CompanyRegistrationRequest; server sets HttpOnly cookies on success.
  *
  * @param {{ company_name: string, owner_name: string, mobile_number: string, email?: string, password: string, confirm_password: string }} payload
  * @param {object} [options]
@@ -149,8 +128,10 @@ export async function registerCompany(payload, options = {}) {
   const { rememberMe = true } = options;
   const response = await fetch(`${API_BASE}/v1/auth/register`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      'X-Client-Type': 'web',
     },
     body: JSON.stringify(payload),
   });
@@ -161,12 +142,7 @@ export async function registerCompany(payload, options = {}) {
   }
 
   const data = await response.json();
-  const token = data.token || {};
-
-  if (token.access_token) {
-    clearAuth();
-    persistAuth(token.access_token, token.token_type || 'bearer', rememberMe);
-  }
+  clearAuth();
 
   const user = mapAuthUser({
     user: data.user,
@@ -182,11 +158,12 @@ export async function registerCompany(payload, options = {}) {
  * Request password reset token by email or mobile identifier.
  *
  * @param {string} identifier
- * @returns {Promise<{ message: string, reset_token?: string, expires_at?: string }>} 
+ * @returns {Promise<{ message: string, reset_token?: string, expires_at?: string }>}
  */
 export async function requestPasswordReset(identifier) {
   const response = await fetch(`${API_BASE}/v1/auth/forgot-password/request`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
     },
@@ -212,6 +189,7 @@ export async function requestPasswordReset(identifier) {
 export async function resetPassword(payload) {
   const response = await fetch(`${API_BASE}/v1/auth/forgot-password/reset`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
     },
@@ -228,32 +206,26 @@ export async function resetPassword(payload) {
 
 /**
  * Log out of the system.
- * Clears the access token and user cache.
+ * Revokes server session and clears HttpOnly + CSRF cookies.
  */
 export async function logout() {
-  const tokenBundle = getTokenBundle();
-  if (tokenBundle) {
-    const { token, tokenType } = tokenBundle;
-    try {
-      await fetch(`${API_BASE}/v1/auth/logout`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `${tokenType} ${token}`,
-        },
-      });
-    } catch (e) {
-      console.warn("Failed to logout from backend:", e);
-    }
+  try {
+    await fetch(`${API_BASE}/v1/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        ...getCsrfHeaders('POST'),
+      },
+    });
+  } catch (e) {
+    console.warn("Failed to logout from backend:", e);
   }
-  
+
   clearAuth();
-  
-  // Clear any cached data
-  sessionStorage.clear();
-  // We do not clear entirely localStorage here in case there are other non-auth prefs,
-  // but clearing auth token effectively clears private data.
-  // Optional: clear specific keys or localStorage.clear()
-  
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.clear();
+  }
+
   return { success: true };
 }
 
@@ -286,27 +258,28 @@ function mapAuthUser(data) {
 }
 
 /**
- * Fetch profile details of the active user session.
- * Re-validates the token with /api/v1/auth/me and updates cached info.
+ * Bootstrap or validate active user session via HttpOnly cookie + silent refresh fallback.
  *
  * @returns {Promise<object | null>} Mapped user profile object or null
  */
 export async function getCurrentUser(preferredRememberMe = true) {
-  const tokenBundle = getTokenBundle();
-  if (!tokenBundle) return null;
-
-  const { token, tokenType, rememberMe } = tokenBundle;
-
   try {
-    const response = await fetch(`${API_BASE}/v1/auth/me`, {
+    let response = await fetch(`${API_BASE}/v1/auth/me`, {
       method: 'GET',
-      headers: {
-        'Authorization': `${tokenType} ${token}`,
-      },
+      credentials: 'include',
     });
 
+    if (response.status === 401) {
+      const refreshed = await refreshSessionCookie();
+      if (refreshed) {
+        response = await fetch(`${API_BASE}/v1/auth/me`, {
+          method: 'GET',
+          credentials: 'include',
+        });
+      }
+    }
+
     if (!response.ok) {
-      // Clean up invalid or expired session
       clearAuth();
       return null;
     }
@@ -319,7 +292,7 @@ export async function getCurrentUser(preferredRememberMe = true) {
       return null;
     }
 
-    persistUser(user, rememberMe ?? preferredRememberMe);
+    persistUser(user, preferredRememberMe);
     return user;
   } catch (err) {
     console.warn('[the vahan Auth] Failed to restore session from server:', err.message);
@@ -329,24 +302,29 @@ export async function getCurrentUser(preferredRememberMe = true) {
 
 /**
  * Update the details of the company for the active session.
- * 
+ *
  * @param {{ company_name?: string, owner_name?: string, mobile_number?: string, email?: string }} payload
  * @returns {Promise<{ success: boolean, user: object }>}
  */
 export async function updateCompany(payload) {
-  const tokenBundle = getTokenBundle();
-  if (!tokenBundle) throw new Error('No active session.');
+  const runPatch = () =>
+    fetch(`${API_BASE}/v1/auth/company`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getCsrfHeaders('PATCH'),
+      },
+      body: JSON.stringify(payload),
+    });
 
-  const { token, tokenType, rememberMe } = tokenBundle;
-
-  const response = await fetch(`${API_BASE}/v1/auth/company`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `${tokenType} ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
+  let response = await runPatch();
+  if (response.status === 401) {
+    const refreshed = await refreshSessionCookie();
+    if (refreshed) {
+      response = await runPatch();
+    }
+  }
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({ detail: 'Failed to update company profile.' }));
@@ -356,7 +334,7 @@ export async function updateCompany(payload) {
   const data = await response.json();
   const user = mapAuthUser(data);
 
-  persistUser(user, rememberMe);
+  persistUser(user, true);
   return { success: true, user };
 }
 
@@ -368,17 +346,22 @@ export function getStoredUser() {
  * Generate a short-lived QR token for Owner App pairing.
  */
 export async function generateOwnerQR() {
-  const tokenBundle = getTokenBundle();
-  if (!tokenBundle) throw new Error('No active session.');
+  const runPost = () =>
+    fetch(`${API_BASE}/v1/auth/owner-qr/generate`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        ...getCsrfHeaders('POST'),
+      },
+    });
 
-  const { token, tokenType } = tokenBundle;
-
-  const response = await fetch(`${API_BASE}/v1/auth/owner-qr/generate`, {
-    method: 'POST',
-    headers: {
-      'Authorization': `${tokenType} ${token}`,
-    },
-  });
+  let response = await runPost();
+  if (response.status === 401) {
+    const refreshed = await refreshSessionCookie();
+    if (refreshed) {
+      response = await runPost();
+    }
+  }
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({ detail: 'Failed to generate QR token.' }));
@@ -394,6 +377,7 @@ export async function generateOwnerQR() {
 export async function requestOtp(identifier) {
   const response = await fetch(`${API_BASE}/v1/auth/request-otp`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
     },
@@ -409,20 +393,22 @@ export async function requestOtp(identifier) {
 }
 
 /**
- * Verify an OTP and receive an access token, storing it like a password login.
+ * Verify an OTP and establish an HttpOnly cookie session.
  */
 export async function verifyOtp(identifier, req_id, code, options = {}) {
   const { rememberMe = true, msg91Token = null } = options;
   const response = await fetch(`${API_BASE}/v1/auth/verify-otp`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      'X-Client-Type': 'web',
     },
-    body: JSON.stringify({ 
-      identifier, 
-      req_id: req_id || null, 
-      code: code || null, 
-      msg91_token: msg91Token 
+    body: JSON.stringify({
+      identifier,
+      req_id: req_id || null,
+      code: code || null,
+      msg91_token: msg91Token,
     }),
   });
 
@@ -431,9 +417,7 @@ export async function verifyOtp(identifier, req_id, code, options = {}) {
     throw new Error(errorData.detail || 'Invalid or expired OTP.');
   }
 
-  const { access_token, token_type } = await response.json();
   clearAuth();
-  persistAuth(access_token, token_type || 'bearer', rememberMe);
 
   const user = await getCurrentUser(rememberMe);
   if (!user) {
@@ -449,6 +433,7 @@ export async function verifyOtp(identifier, req_id, code, options = {}) {
 export async function resendOtp(req_id, channel = 'SMS') {
   const response = await fetch(`${API_BASE}/v1/auth/resend-otp`, {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
     },

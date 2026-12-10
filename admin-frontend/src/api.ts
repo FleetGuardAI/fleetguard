@@ -20,17 +20,36 @@ function resolveAdminBaseUrl(): string {
     : "http://localhost:8000/api/v1/admin";
 }
 
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+export function getCookieValue(name: string): string | null {
+  if (typeof document === "undefined" || !document.cookie) return null;
+  const prefix = `${name}=`;
+  const parts = document.cookie.split(";");
+  for (let i = 0; i < parts.length; i += 1) {
+    const trimmed = parts[i].trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
 const api = axios.create({
   baseURL: resolveAdminBaseUrl(),
+  withCredentials: true,
   headers: {
     "Content-Type": "application/json",
   },
 });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('admin_token');
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
+  const method = (config.method || "GET").toUpperCase();
+  if (MUTATING_METHODS.has(method)) {
+    const csrfToken = getCookieValue("fg_csrf_token");
+    if (csrfToken) {
+      config.headers["X-CSRF-Token"] = csrfToken;
+    }
   }
   return config;
 });

@@ -178,7 +178,7 @@ async def test_driver_cannot_approve_expense(client: TestClient, batch3_test_fix
         headers={"Authorization": f"Bearer {fix['driver_token']}"},
     )
     assert resp.status_code == 403
-    assert "permission" in resp.json()["detail"].lower()
+    assert "restricted to the Driver App" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -193,7 +193,7 @@ async def test_driver_cannot_reject_expense(client: TestClient, batch3_test_fixt
         json={"rejection_reason": "Rogue rejection attempt"},
     )
     assert resp.status_code == 403
-    assert "permission" in resp.json()["detail"].lower()
+    assert "restricted to the Driver App" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -345,7 +345,7 @@ async def test_driver_cannot_patch_company(client: TestClient, batch3_test_fixtu
         json={"company_name": "Rogue Driver Fleet Takeover"},
     )
     assert resp.status_code == 403
-    assert "permission" in resp.json()["detail"].lower()
+    assert "restricted to the Driver App" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio

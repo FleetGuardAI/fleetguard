@@ -19,7 +19,17 @@ from services.evidence_service import (
 )
 from repositories.evidence_repository import EvidenceNotFoundError
 from routers.auth import get_current_user
-from models.user import User
+from services.auth_service import requires_role
+from models.user import User, UserRole
+
+_EVIDENCE_READ_ROLES = (
+    UserRole.COMPANY_ADMIN,
+    UserRole.FLEET_MANAGER,
+    UserRole.DISPATCHER,
+    UserRole.ACCOUNTANT,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
+)
 
 # The router is specifically prefixed with /events/{event_id}/evidence
 # to semantically link evidence to an event.
@@ -66,7 +76,7 @@ async def add_evidence(
 async def list_evidence(
     event_id: uuid.UUID,
     service: EvidenceService = Depends(get_evidence_service),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_EVIDENCE_READ_ROLES)),
 ):
     """
     Retrieve all evidence attached to a specific Operational Event.
@@ -115,7 +125,7 @@ async def get_evidence_url(
     event_id: uuid.UUID,
     evidence_id: uuid.UUID,
     service: EvidenceService = Depends(get_evidence_service),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_EVIDENCE_READ_ROLES)),
 ):
     """
     Retrieve a short-lived signed URL for an evidence document.

@@ -1,4 +1,4 @@
-import api from './client';
+import api, { uploadAuthenticatedFormData } from './client';
 
 /**
  * Fetch documents from the backend Document API with optional filters.
@@ -125,42 +125,7 @@ export async function uploadDocument(file, metadata = {}) {
   if (metadata.target_id) formData.append('target_id', String(metadata.target_id));
   if (metadata.target_type) formData.append('target_type', metadata.target_type.toUpperCase());
   
-  const rawApiUrl = (import.meta.env.VITE_API_URL || '/api').trim();
-  const trimmedBase = rawApiUrl.replace(/\/+$/, '');
-  const API_BASE = (trimmedBase && !trimmedBase.endsWith('/api'))
-    ? `${trimmedBase}/api`
-    : (trimmedBase || '/api');
-
-  const localToken = localStorage.getItem('fleetguard_token');
-  const sessionToken = sessionStorage.getItem('fleetguard_token');
-  const token = localToken || sessionToken;
-  const tokenType = localToken
-    ? localStorage.getItem('fleetguard_token_type') || 'bearer'
-    : sessionStorage.getItem('fleetguard_token_type') || 'bearer';
-  
-  const headers = {};
-  if (token) {
-    headers['Authorization'] = `${tokenType} ${token}`;
-  }
-
-  const response = await fetch(`${API_BASE}/v1/documents`, {
-    method: 'POST',
-    headers,
-    body: formData,
-  });
-
-  if (!response.ok) {
-    let errorMsg = `Upload failed with status ${response.status}`;
-    try {
-      const errorData = await response.json();
-      errorMsg = errorData.detail || errorData.message || errorMsg;
-    } catch {
-      // ignore
-    }
-    throw new Error(errorMsg);
-  }
-
-  return await response.json();
+  return await uploadAuthenticatedFormData('/v1/documents', formData, 'Upload failed');
 }
 
 /**

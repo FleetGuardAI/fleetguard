@@ -82,7 +82,7 @@ async def test_driver_role_cannot_create_driver():
             "status": "ACTIVE",
         })
         assert resp.status_code == 403
-        assert "Only fleet managers or administrators" in resp.json()["detail"]
+        assert "restricted to the Driver App" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio

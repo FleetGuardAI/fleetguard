@@ -1,0 +1,93 @@
+name: PostgreSQL RLS CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  postgres-rls:
+    name: PostgreSQL 16 RLS Verification
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fleetguard_migrator
+          POSTGRES_PASSWORD: migrator_ci_password
+          POSTGRES_DB: fleetguard_rls_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fleetguard_migrator -d fleetguard_rls_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio cryptography
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql-client
+          fi
+
+      - name: Configure ephemeral secrets and RLS database URLs
+        run: |
+          OTP_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
+          ADMIN_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
+          APP_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
+          FIELD_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
+          echo "::add-mask::$OTP_KEY"
+          echo "::add-mask::$ADMIN_KEY"
+          echo "::add-mask::$APP_KEY"
+          echo "::add-mask::$FIELD_KEY"
+          echo "OTP_RECIPIENT_FINGERPRINT_KEY=$OTP_KEY" >> "$GITHUB_ENV"
+          echo "ADMIN_JWT_SECRET=$ADMIN_KEY" >> "$GITHUB_ENV"
+          echo "SECRET_KEY=$APP_KEY" >> "$GITHUB_ENV"
+          echo "FIELD_ENCRYPTION_KEY=$FIELD_KEY" >> "$GITHUB_ENV"
+          echo "RLS_OWNER_SYNC_URL=postgresql://fleetguard_migrator:migrator_ci_password@localhost:5432/fleetguard_rls_test" >> "$GITHUB_ENV"
+          echo "RLS_OWNER_DATABASE_URL=postgresql+asyncpg://fleetguard_migrator:migrator_ci_password@localhost:5432/fleetguard_rls_test" >> "$GITHUB_ENV"
+          echo "RLS_APP_DATABASE_URL=postgresql+asyncpg://fleetguard_app:app_ci_password@localhost:5432/fleetguard_rls_test" >> "$GITHUB_ENV"
+
+      - name: Run Alembic migrations as owner/migrator role
+        env:
+          DATABASE_URL: postgresql+asyncpg://fleetguard_migrator:migrator_ci_password@localhost:5432/fleetguard_rls_test
+        run: python -m alembic upgrade head
+
+      - name: Apply non-owner fleetguard_app role setup
+        run: |
+          psql "$RLS_OWNER_SYNC_URL" -v ON_ERROR_STOP=1 -f scripts/setup_rls_role.sql
+          psql "$RLS_OWNER_SYNC_URL" -v ON_ERROR_STOP=1 -c "ALTER ROLE fleetguard_app WITH PASSWORD 'app_ci_password';"
+
+      - name: Verify fleetguard_app lacks SUPERUSER and BYPASSRLS
+        run: |
+          ROLE_FLAGS=$(psql "$RLS_OWNER_SYNC_URL" -v ON_ERROR_STOP=1 -tAc "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'fleetguard_app';")
+          echo "fleetguard_app flags (rolsuper|rolbypassrls): $ROLE_FLAGS"
+          test "$ROLE_FLAGS" = "f|f"
+
+      - name: Run PostgreSQL RLS integration suite (0 skips allowed)
+        env:
+          REQUIRE_POSTGRES_RLS: "1"
+        run: |
+          python -m pytest tests/security/test_postgres_rls.py -m postgres_rls --strict-markers --junitxml=junit-postgres-rls.xml -v
+          python -c "import xml.etree.ElementTree as ET; root = ET.parse('junit-postgres-rls.xml').getroot(); suite = root.find('testsuite') if root.tag == 'testsuites' else root; tests = int(suite.attrib['tests']); skipped = int(suite.attrib.get('skipped', 0)); failures = int(suite.attrib.get('failures', 0)); errors = int(suite.attrib.get('errors', 0)); print(f'postgres_rls summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}'); assert tests >= 5 and skipped == 0 and failures == 0 and errors == 0, 'postgres_rls suite had skips or failures'"

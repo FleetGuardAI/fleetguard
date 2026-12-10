@@ -372,8 +372,8 @@ async def test_12_purchase_expense_not_duplicated_on_installation(db_session, se
     await svc.install_tyre("SN-P-INST-01", {"vehicle_id": 401, "position": "FL"}, "EVT-PI-2", 301)
 
     # Verify no additional expense created
-    all_expenses = await uow.repositories.expense.search_expenses(company_id=301)
-    tyre_expenses = [e for e in all_expenses if "SN-P-INST-01" in e.business_id]
+    all_rows, _ = await uow.repositories.expense.search_expenses_with_details(company_id=301)
+    tyre_expenses = [e for e, _, _ in all_rows if "SN-P-INST-01" in e.business_id]
     assert len(tyre_expenses) == 1
     assert tyre_expenses[0].business_id == "EXP-TYRE-PURCHASE-SN-P-INST-01"
 
@@ -504,8 +504,8 @@ async def test_17_inventory_valuation_does_not_change_locked_financial_totals(db
     assert val["total_active_acquisition_value"] == 30000.0
 
     # Check canonical Expense ledger: approved expenses remain strictly 8,000 (5k + 3k)
-    all_approved = await uow.repositories.expense.search_expenses(status=ExpenseStatus.APPROVED, company_id=301)
-    total_approved = sum(e.amount for e in all_approved)
+    all_approved_rows, _ = await uow.repositories.expense.search_expenses_with_details(status=ExpenseStatus.APPROVED, company_id=301)
+    total_approved = sum(e.amount for e, _, _ in all_approved_rows)
     assert total_approved == 8000.0
 
 

@@ -5,8 +5,10 @@ Represents the business state and history of fuel in the fleet.
 
 from datetime import datetime
 import enum
+import uuid
 
 from sqlalchemy import Integer, Float, String, DateTime, Enum, ForeignKey
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 from typing import TYPE_CHECKING, Optional
@@ -123,6 +125,13 @@ class FuelTransaction(Base):
     # Traceability
     origin_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     origin_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    operational_event_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("operational_events.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="Link to originating OperationalEvent in OES",
+    )
 
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True,

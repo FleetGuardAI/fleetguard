@@ -1276,8 +1276,8 @@ async def test_scenario_k_dispatcher_hardening_and_retry_idempotency(db_session)
     await expense_svc.apply_verified_event(fuel_event)
     await db_session.commit()
 
-    all_fuel_expenses = await uow.repositories.expense.search_expenses(company_id=company_id)
-    matching_fuel = [e for e in all_fuel_expenses if e.business_id == fuel_expense_id]
+    all_fuel_rows, _ = await uow.repositories.expense.search_expenses_with_details(company_id=company_id)
+    matching_fuel = [e for e, _, _ in all_fuel_rows if e.business_id == fuel_expense_id]
     assert len(matching_fuel) == 1
     assert matching_fuel[0].amount == 4800.0
 
@@ -1309,8 +1309,8 @@ async def test_scenario_k_dispatcher_hardening_and_retry_idempotency(db_session)
     await expense_svc.apply_verified_event(mnt_event)
     await db_session.commit()
 
-    all_expenses_after = await uow.repositories.expense.search_expenses(company_id=company_id)
-    matching_mnt = [e for e in all_expenses_after if e.business_id == mnt_expense_id]
+    all_rows_after, _ = await uow.repositories.expense.search_expenses_with_details(company_id=company_id)
+    matching_mnt = [e for e, _, _ in all_rows_after if e.business_id == mnt_expense_id]
     assert len(matching_mnt) == 1
     assert matching_mnt[0].amount == 12500.0
 

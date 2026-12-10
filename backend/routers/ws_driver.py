@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
+from config import settings
 from models.user import User, UserRole
 from models.auth_session import AuthSession
 from models.driver_domain import Driver
@@ -94,10 +95,11 @@ owner_ws_manager = OwnerConnectionManager()
 
 def extract_ws_token(websocket: WebSocket, token_query: Optional[str]) -> Optional[str]:
     """
-    FG-SEC-001: Extract authentication token prioritizing secure headers over query strings.
+    FG-SEC-001: Extract authentication token prioritizing secure headers/cookies over query strings.
     1. Authorization header: 'Bearer <token>'
     2. Sec-WebSocket-Protocol: 'bearer, <token>' or '<token>'
-    3. Query parameter: '?token=<token>' (fallback for standard browser WebSocket API)
+    3. HttpOnly auth cookie
+    4. Query parameter: '?token=<token>' (fallback)
     """
     auth_header = websocket.headers.get("authorization")
     if auth_header and auth_header.startswith("Bearer "):
@@ -109,6 +111,10 @@ def extract_ws_token(websocket: WebSocket, token_query: Optional[str]) -> Option
         for p in parts:
             if p.lower() != "bearer" and len(p) > 20:
                 return p
+
+    cookie_token = websocket.cookies.get(settings.AUTH_COOKIE_NAME)
+    if cookie_token and str(cookie_token).strip():
+        return str(cookie_token).strip()
 
     if token_query and str(token_query).strip():
         return token_query.strip()

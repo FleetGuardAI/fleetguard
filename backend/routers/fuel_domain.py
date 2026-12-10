@@ -4,7 +4,7 @@ Provides Read-Only REST APIs for the Fuel Business Domain.
 (Write operations are processed asynchronously via Operational Events).
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -27,6 +27,7 @@ security_bearer = HTTPBearer(auto_error=False)
 
 
 async def get_fuel_caller(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
     db: AsyncSession = Depends(get_db),
 ) -> Union[AdminUser, User]:
@@ -71,7 +72,7 @@ async def get_fuel_caller(
         pass  # Not an admin token; proceed to user verification
 
     # 2. Standard tenant User authentication (verified against SECRET_KEY and auth_sessions)
-    user = await get_current_user(token=token, db=db)
+    user = await get_current_user(request=request, token=token, db=db)
     if user.role == UserRole.DRIVER or getattr(user, "user_type", None) == "DRIVER":
         raise HTTPException(status_code=403, detail="Drivers cannot access fleet fuel monitoring APIs.")
     return user

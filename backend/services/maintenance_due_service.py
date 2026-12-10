@@ -117,6 +117,8 @@ class MaintenanceDueService:
             else:
                 statuses.append("NOT_DUE")
 
+        if not statuses:
+            return "UNKNOWN"
         if "OVERDUE" in statuses:
             return "OVERDUE"
         if "DUE" in statuses:

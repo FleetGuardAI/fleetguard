@@ -747,7 +747,8 @@ async def test_scenario_15_trip_completion_triggers_finalization(db_session, set
         res = client.post(f"/api/v1/driver-app/trips/{trip.id}/complete", params={"actual_distance": 175.5})
         assert res.status_code == 200
         assert res.json()["status"] == "COMPLETED"
-        assert res.json()["actual_distance"] == 175.5
+        # Client-supplied actual_distance is intentionally ignored; computed asynchronously by telemetry finalization
+        assert res.json()["actual_distance"] is None
 
     await db_session.refresh(trip)
     assert trip.status == TripStatus.COMPLETED

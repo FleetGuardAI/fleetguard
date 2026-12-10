@@ -1,7 +1,9 @@
-from fastapi import APIRouter, Depends, status, HTTPException, Request
+from typing import Optional
+from fastapi import APIRouter, Depends, status, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import timedelta
 
+from config import settings
 from database import get_db
 from schemas.admin_domain import AdminLogin, Token, AdminUserResponse
 from services.admin_auth_service import (
@@ -13,6 +15,12 @@ from services.admin_auth_service import (
     oauth2_scheme,
 )
 from models.admin_domain import AdminUser
+from utils.auth_cookies import (
+    clear_auth_cookies,
+    extract_bearer_or_cookie_token,
+    is_web_client_request,
+    set_auth_cookies,
+)
 from utils.rate_limiter import limiter
 
 router = APIRouter(prefix="/api/v1/admin/auth", tags=["Admin Auth"])
@@ -21,11 +29,11 @@ router = APIRouter(prefix="/api/v1/admin/auth", tags=["Admin Auth"])
 @limiter.limit("5/minute")
 async def login(
     request: Request,
+    response: Response,
     payload: AdminLogin,
     db: AsyncSession = Depends(get_db)
 ):
     import logging
-    import traceback
     logger = logging.getLogger("fleetguard")
     admin = await authenticate_admin(payload.email, payload.password, db)
     logger.info(f"Admin authenticated: {admin.id}, role_id={admin.role_id}")
@@ -43,7 +51,10 @@ async def login(
         data={"admin_id": str(admin.id), "role": role_value},
         expires_delta=access_token_expires
     )
+    set_auth_cookies(response, access_token=access_token, remember_me=False)
     logger.info("Token created successfully")
+    if is_web_client_request(request):
+        return {"access_token": None, "token_type": "bearer"}
     return {"access_token": access_token, "token_type": "bearer"}
 
 @router.get("/me", response_model=AdminUserResponse, summary="Get Current Admin")
@@ -52,8 +63,13 @@ async def get_me(current_admin: AdminUser = Depends(get_current_admin)):
 
 @router.post("/logout", summary="Admin Logout")
 async def logout(
-    token: str = Depends(oauth2_scheme),
+    request: Request,
+    response: Response,
+    token: Optional[str] = Depends(oauth2_scheme),
     current_admin: AdminUser = Depends(get_current_admin),
 ):
-    revoke_admin_token(token)
+    resolved_token = extract_bearer_or_cookie_token(request, token, settings.AUTH_COOKIE_NAME)
+    if resolved_token:
+        revoke_admin_token(resolved_token)
+    clear_auth_cookies(response)
     return {"message": "Admin session revoked successfully"}

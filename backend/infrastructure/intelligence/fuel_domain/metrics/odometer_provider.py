@@ -44,12 +44,34 @@ class OdometerFuelProvider(BaseFuelMetricProvider):
                 reason="ODOMETER_PROVIDER_ONLY_SUPPORTS_TRUCK_ENTITY"
             )
             
-        # 1. Query FUEL_FILLED events for this vehicle within the period
-        events = await uow.repositories.operational_event.list_events_by_entity(
+        # 1. Query FUEL_FILLED events for this vehicle within the period.
+        # Canonical FUEL_FILLED events use str(vehicle.id) as entity_id; legacy events used registration_number.
+        events = list(await uow.repositories.operational_event.list_events_by_entity(
             entity_type=EntityType.VEHICLE,
             entity_id=entity_id,
             limit=500
-        )
+        ))
+        vehicle_repo = getattr(uow.repositories, "vehicle", None)
+        if vehicle_repo is not None:
+            vehicle = (
+                await vehicle_repo.get_vehicle_by_id(int(entity_id))
+                if entity_id.isdigit()
+                else await vehicle_repo.get_vehicle_by_registration(entity_id)
+            )
+            if vehicle and isinstance(getattr(vehicle, "id", None), int):
+                alt_id = (
+                    getattr(vehicle, "registration_number", None)
+                    if entity_id.isdigit()
+                    else str(vehicle.id)
+                )
+                if alt_id and isinstance(alt_id, str) and alt_id != entity_id:
+                    alt_events = await uow.repositories.operational_event.list_events_by_entity(
+                        entity_type=EntityType.VEHICLE,
+                        entity_id=alt_id,
+                        limit=500,
+                    )
+                    seen_ids = {str(e.id) for e in events}
+                    events.extend(e for e in alt_events if str(e.id) not in seen_ids)
         
         # Filter for FUEL_FILLED events strictly within period_start and period_end
         fuel_events = [

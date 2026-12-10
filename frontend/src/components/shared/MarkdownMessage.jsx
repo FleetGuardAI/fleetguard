@@ -1,21 +1,41 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { cn } from '@/utils/cn';
+import CitationChip from '@/components/shared/CitationChip';
 
 /**
  * MarkdownMessage
  * Renders assistant messages formatted in GitHub-Flavored Markdown.
  * Safe by default: raw HTML execution is disabled to prevent XSS.
  * Supports headings, bold/italic, ordered/unordered lists, code blocks,
- * blockquotes, and responsive styled tables.
+ * blockquotes, responsive styled tables, and verified inline [E#] citations.
  *
  * @param {string} content - Markdown text content
  * @param {boolean} suppressTables - When true, suppresses redundant markdown tables
  *                                   when structured interactive cards are already displayed.
+ * @param {object} citationsByRef - Map of verified citation ref (e.g. "E1") -> citation metadata
+ * @param {Function} onSelectCitation - Callback invoked when a citation chip is clicked
  * @param {string} className - Optional container styling
  */
-export default function MarkdownMessage({ content, suppressTables = false, className = '' }) {
+export default function MarkdownMessage({
+  content,
+  suppressTables = false,
+  citationsByRef = {},
+  onSelectCitation,
+  className = '',
+}) {
+  const processedContent = useMemo(() => {
+    if (!content) return '';
+    if (!citationsByRef || Object.keys(citationsByRef).length === 0) {
+      return content;
+    }
+    return content.replace(/\[E(\d+)\](?!\()/g, (match, num) => {
+      const ref = `E${num}`;
+      return citationsByRef[ref] ? `[${ref}](#citation-${ref})` : match;
+    });
+  }, [content, citationsByRef]);
+
   if (!content) return null;
 
   return (
@@ -97,6 +117,20 @@ export default function MarkdownMessage({ content, suppressTables = false, class
             <hr className="my-3 border-border/60" {...props} />
           ),
           a: ({ node, href, children, ...props }) => {
+            if (href && href.startsWith('#citation-')) {
+              const ref = href.slice('#citation-'.length);
+              const citation = citationsByRef?.[ref];
+              if (citation) {
+                return (
+                  <CitationChip
+                    citation={citation}
+                    variant="inline"
+                    onClick={onSelectCitation}
+                  />
+                );
+              }
+              return <span>{children}</span>;
+            }
             const rawHref = (href || '').trim().toLowerCase();
             const isUnsafe = rawHref.startsWith('javascript:') || rawHref.startsWith('data:') || rawHref.startsWith('vbscript:');
             if (isUnsafe) {
@@ -110,7 +144,7 @@ export default function MarkdownMessage({ content, suppressTables = false, class
           }
         }}
       >
-        {content}
+        {processedContent}
       </ReactMarkdown>
     </div>
   );

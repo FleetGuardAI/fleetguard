@@ -8,7 +8,7 @@ os.environ["SECRET_KEY"] = "production_audit_test_secret_key_12345"
 
 import unittest
 from unittest.mock import AsyncMock, patch, MagicMock
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -101,11 +101,12 @@ class TestUnassignedHardwareTelemetry(unittest.IsolatedAsyncioTestCase):
         mock_scalar_result.scalars.return_value.all.return_value = [mock_asset]
         mock_db.execute.return_value = mock_scalar_result
 
+        ts = datetime.now(timezone.utc) - timedelta(minutes=10)
         telemetry_event = NormalizedHardwareEvent(
             device_imei="860123456789012",
             latitude=19.0760,
             longitude=72.8777,
-            timestamp=datetime(2026, 11, 22, 18, 30, tzinfo=timezone.utc),
+            timestamp=ts,
             speed=45.5,
             heading=180.0,
             ignition_status=True,
@@ -132,7 +133,7 @@ class TestUnassignedHardwareTelemetry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_asset.last_known_heading, 180.0)
         self.assertEqual(mock_asset.last_known_ignition, True)
         self.assertEqual(mock_asset.last_known_battery, 94.5)
-        self.assertEqual(mock_asset.last_communication_at, datetime(2026, 11, 22, 18, 30, tzinfo=timezone.utc))
+        self.assertEqual(mock_asset.last_communication_at, ts)
 
         # 3. Assert NO VehicleLocation was added to DB
         for call in mock_db.add.call_args_list:
@@ -193,7 +194,7 @@ class TestAlembicLinearGraph(unittest.TestCase):
 
         heads = script.get_heads()
         self.assertEqual(len(heads), 1, f"Expected 1 head, got {heads}")
-        self.assertEqual(heads[0], "a2b3c4d5e6f7")
+        self.assertEqual(heads[0], "b1c2d3e4f5a6")
 
 
 if __name__ == "__main__":

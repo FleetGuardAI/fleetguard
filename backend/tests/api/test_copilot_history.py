@@ -37,7 +37,7 @@ def mock_openai(monkeypatch):
         def __init__(self, *args, **kwargs):
             pass
 
-        async def chat(self, messages, tools=None, temperature=0.0):
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
             # Check if this is a summarization request
             if any("summarize" in (m.content or "").lower() for m in messages):
                 return LLMResponse(
@@ -406,7 +406,7 @@ async def test_user_message_preserved_when_llm_fails(monkeypatch, auth_company_a
     MUST already be saved to the database so it is not lost.
     """
     class CrashingProvider:
-        async def chat(self, messages, tools=None, temperature=0.0):
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
             raise RuntimeError("Upstream provider 503 Service Unavailable")
 
     monkeypatch.setattr("services.copilot_service.OpenAIProvider", CrashingProvider)
@@ -472,7 +472,7 @@ async def test_long_conversation_summarization_and_bounded_context(monkeypatch, 
     received_context_sizes = []
 
     class CapturingLLM:
-        async def chat(self, messages, tools=None, temperature=0.0):
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
             # Record how many messages were sent in this prompt
             received_context_sizes.append(len(messages))
 
@@ -535,7 +535,7 @@ async def test_summarization_failure_graceful_fallback(monkeypatch, auth_company
     It must fall back gracefully to the bounded recent message window.
     """
     class CrashingSummaryLLM:
-        async def chat(self, messages, tools=None, temperature=0.0):
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
             # If prompt asks for summary, raise error
             if any("summarize" in (m.content or "").lower() for m in messages):
                 raise RuntimeError("Summarization model overloaded")
@@ -701,4 +701,62 @@ async def test_expired_or_invalid_proposal_fails_honestly(db_session):
     assert "permission denied" in result["error"].lower()
     assert "read-only" in result.get("detail", "").lower()
     assert result.get("verified") is not True
+
+
+@pytest.mark.asyncio
+async def test_summarization_forwards_max_summary_tokens(monkeypatch, auth_company_a, db_session):
+    """
+    Verify _summarize_older_messages() forwards max_tokens=settings.COPILOT_MAX_SUMMARY_TOKENS
+    to the LLM provider instead of relying solely on prompt length instructions.
+    """
+    from config import settings
+    from repositories.conversation_repository import ConversationRepository
+
+    summary_max_tokens_seen = []
+
+    class MaxTokensInspectingLLM:
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
+            if any("summarize" in (m.content or "").lower() for m in messages):
+                summary_max_tokens_seen.append(max_tokens)
+                return LLMResponse(
+                    message=LLMMessage(role="assistant", content="- Concise summary"),
+                    finish_reason="stop",
+                )
+            return LLMResponse(
+                message=LLMMessage(role="assistant", content="Ok"),
+                finish_reason="stop",
+            )
+
+    monkeypatch.setattr("services.copilot_service.OpenAIProvider", MaxTokensInspectingLLM)
+
+    class _TestUoW:
+        def __init__(self, s):
+            self.session = s
+            self.repositories = ConversationRepository(s)  # unused directly
+
+    from infrastructure.uow import AbstractUnitOfWork, RepositoryRegistry
+
+    class _RealUoW(AbstractUnitOfWork):
+        def __init__(self, s):
+            self._session = s
+            self.session = s
+            self.repositories = RepositoryRegistry(s)
+
+        async def commit(self):
+            await self._session.commit()
+
+        async def rollback(self):
+            await self._session.rollback()
+
+    service = CopilotService(uow=_RealUoW(db_session), company_id=MOCK_COMPANY_A, user_id=MOCK_USER_A_ID)
+    older_msgs = [
+        type("Msg", (), {"role": "user", "content": "Where is truck MH12?"})(),
+        type("Msg", (), {"role": "assistant", "content": "Checking location."})(),
+    ]
+    summary = await service._summarize_older_messages(None, older_msgs)
+    assert summary == "- Concise summary"
+    assert summary_max_tokens_seen == [settings.COPILOT_MAX_SUMMARY_TOKENS]
+    assert settings.COPILOT_MAX_SUMMARY_TOKENS == 250
+    assert settings.COPILOT_MAX_CONTEXT_TOKENS == 12000
+    assert settings.COPILOT_MAX_CONTEXT_MESSAGES == 24
 

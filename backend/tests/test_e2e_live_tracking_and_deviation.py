@@ -496,6 +496,7 @@ async def test_gps_coordinate_validation_and_future_timestamp_handling(db_sessio
     future_ts = (now + timedelta(days=5)).isoformat()
     valid_ts = now.isoformat()
 
+    # Schema enforces valid WGS84 bounds on LocationPoint (FG hardening)
     with pytest.raises(ValidationError):
         LocationPoint(
             latitude=120.0,
@@ -514,12 +515,13 @@ async def test_gps_coordinate_validation_and_future_timestamp_handling(db_sessio
     payload = LocationBatchRequest(
         locations=[
             LocationPoint(latitude=28.60, longitude=77.05, accuracy=10.0, timestamp=valid_ts),
-            LocationPoint(latitude=28.60, longitude=77.06, accuracy=10.0, timestamp=future_ts),
+            LocationPoint(latitude=28.60, longitude=77.06, accuracy=10.0, timestamp=future_ts),  # FUTURE TS skipped (drift > 5m)
         ]
     )
 
     res = await batch_upload_locations(payload=payload, driver=ctx["driver"], db=db_session)
 
+    # 1 valid saved (future timestamp with drift > 5m rejected)
     assert res["message"] == "1 locations recorded"
 
     # Query persisted points

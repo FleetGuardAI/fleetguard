@@ -65,6 +65,107 @@ export function resolveAbortSignal(candidate) {
   return undefined;
 }
 
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+let activeRefreshPromise = null;
+
+export function getCookieValue(name) {
+  if (typeof document === 'undefined' || !document.cookie) return null;
+  const prefix = `${name}=`;
+  const parts = document.cookie.split(';');
+  for (let i = 0; i < parts.length; i += 1) {
+    const trimmed = parts[i].trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
+export function getCsrfHeaders(method = 'GET') {
+  const upper = String(method || 'GET').toUpperCase();
+  if (!MUTATING_METHODS.has(upper)) return {};
+  const csrfToken = getCookieValue('fg_csrf_token');
+  return csrfToken ? { 'X-CSRF-Token': csrfToken } : {};
+}
+
+export function clearLegacyAuthStorage() {
+  if (typeof localStorage !== 'undefined') {
+    localStorage.removeItem('fleetguard_token');
+    localStorage.removeItem('fleetguard_token_type');
+    localStorage.removeItem('fleetguard_user');
+  }
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.removeItem('fleetguard_token');
+    sessionStorage.removeItem('fleetguard_token_type');
+    sessionStorage.removeItem('fleetguard_user');
+  }
+}
+
+export async function refreshSessionCookie() {
+  if (activeRefreshPromise) return activeRefreshPromise;
+  activeRefreshPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/v1/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Type': 'web',
+          ...getCsrfHeaders('POST'),
+        },
+        body: JSON.stringify({}),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+  return activeRefreshPromise;
+}
+
+function redirectToExpiredLogin() {
+  clearLegacyAuthStorage();
+  if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login') && window.location.pathname !== '/') {
+    window.location.href = '/login?expired=true';
+  }
+}
+
+export async function uploadAuthenticatedFormData(endpointPath, formData, fallbackError = 'Upload failed') {
+  const cleanPath = endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`;
+  const runUpload = () =>
+    fetch(`${API_BASE}${cleanPath}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        ...getCsrfHeaders('POST'),
+      },
+      body: formData,
+    });
+
+  let res = await runUpload();
+  if (res.status === 401) {
+    const refreshed = await refreshSessionCookie();
+    if (refreshed) {
+      res = await runUpload();
+    } else {
+      redirectToExpiredLogin();
+    }
+  }
+  if (!res.ok) {
+    let msg = `${fallbackError} (${res.status})`;
+    try {
+      const errData = await res.json();
+      msg = errData.detail || errData.message || msg;
+    } catch {
+      // ignore non-JSON error payloads
+    }
+    throw new Error(msg);
+  }
+  return await res.json();
+}
+
 /**
  * @param {string} endpoint - API path (e.g. '/dashboard/kpis')
  * @param {RequestInit} [options] - Fetch options
@@ -76,30 +177,24 @@ async function request(endpoint, options = {}) {
     cleanEndpoint = cleanEndpoint.substring(4);
   }
   const url = `${API_BASE}${cleanEndpoint}`;
-  
-  const localToken = localStorage.getItem('fleetguard_token');
-  const sessionToken = sessionStorage.getItem('fleetguard_token');
-  const token = localToken || sessionToken;
 
-  const tokenType = localToken
-    ? localStorage.getItem('fleetguard_token_type') || 'bearer'
-    : sessionStorage.getItem('fleetguard_token_type') || 'bearer';
+  const method = String(options.method || 'GET').toUpperCase();
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+    ...getCsrfHeaders(method),
     ...options.headers,
   };
   if (isFormData && headers['Content-Type']) {
     delete headers['Content-Type'];
   }
-  if (token) {
-    headers['Authorization'] = `${tokenType} ${token}`;
-  }
 
   // Safely extract signal: only attach if candidate resolves to a valid native AbortSignal
-  const { signal: rawSignal, ...safeOptions } = options;
+  const { signal: rawSignal, _retriedAfterRefresh, ...safeOptions } = options;
   const config = {
     ...safeOptions,
+    method,
+    credentials: 'include',
     headers,
   };
 
@@ -111,16 +206,18 @@ async function request(endpoint, options = {}) {
   try {
     const response = await fetch(url, config);
     if (response.status === 401) {
-      localStorage.removeItem('fleetguard_token');
-      localStorage.removeItem('fleetguard_token_type');
-      localStorage.removeItem('fleetguard_user');
-
-      sessionStorage.removeItem('fleetguard_token');
-      sessionStorage.removeItem('fleetguard_token_type');
-      sessionStorage.removeItem('fleetguard_user');
-      if (!window.location.pathname.startsWith('/login') && window.location.pathname !== '/') {
-        window.location.href = '/login?expired=true';
+      const canAttemptRefresh =
+        !_retriedAfterRefresh &&
+        !cleanEndpoint.startsWith('/v1/auth/refresh') &&
+        !cleanEndpoint.startsWith('/v1/auth/login') &&
+        !cleanEndpoint.startsWith('/v1/auth/register');
+      if (canAttemptRefresh) {
+        const refreshed = await refreshSessionCookie();
+        if (refreshed) {
+          return await request(endpoint, { ...options, _retriedAfterRefresh: true });
+        }
       }
+      redirectToExpiredLogin();
       throw new ApiError('Your session has expired. Please log in again.', {
         status: 401,
         statusText: response.statusText,
@@ -226,7 +323,110 @@ const api = {
 
   // ── Copilot (/api/v1/copilot) ─────────────────
   copilot: {
+    getMorningBriefing: (limit = 5) => request(`/v1/copilot/morning-briefing?limit=${limit}`),
+    saveFindingResolution: (data) =>
+      request('/v1/copilot/findings/resolutions', { method: 'POST', body: JSON.stringify(data) }),
+    getFindingResolutions: (params = {}) => {
+      const q = new URLSearchParams(params).toString();
+      return request(`/v1/copilot/findings/resolutions${q ? `?${q}` : ''}`);
+    },
+    deleteFindingResolution: (findingKey) =>
+      request(`/v1/copilot/findings/resolutions/${encodeURIComponent(findingKey)}`, {
+        method: 'DELETE',
+      }),
     chat: (data) => request('/v1/copilot/chat', { method: 'POST', body: JSON.stringify(data) }),
+    chatStream: async (data, { signal, onEvent } = {}) => {
+      const url = `${API_BASE}/v1/copilot/chat/stream`;
+      const validSignal = resolveAbortSignal(signal);
+      const executeFetch = () =>
+        fetch(url, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+            ...getCsrfHeaders('POST'),
+          },
+          body: JSON.stringify(data),
+          ...(validSignal ? { signal: validSignal } : {}),
+        });
+
+      let response = await executeFetch();
+      if (response.status === 401) {
+        const refreshed = await refreshSessionCookie();
+        if (refreshed) {
+          response = await executeFetch();
+        } else {
+          redirectToExpiredLogin();
+          throw new ApiError('Your session has expired. Please log in again.', {
+            status: 401,
+            statusText: response.statusText,
+          });
+        }
+      }
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ detail: response.statusText }));
+        throw new ApiError(getApiErrorMessage(errorData, response.status), {
+          status: response.status,
+          statusText: response.statusText,
+          data: errorData,
+          detail: errorData.detail,
+        });
+      }
+
+      if (!response.body || typeof response.body.getReader !== 'function') {
+        throw new ApiError('Streaming response body is unavailable.', { status: response.status });
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      const dispatchFrame = (rawFrame) => {
+        const lines = rawFrame.split('\n');
+        let eventName = 'message';
+        const dataLines = [];
+        for (const line of lines) {
+          if (!line || line.startsWith(':')) continue;
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+        }
+        if (dataLines.length === 0) return;
+        const dataStr = dataLines.join('\n');
+        let parsed = dataStr;
+        try {
+          parsed = JSON.parse(dataStr);
+        } catch {
+          // pass raw string if non-JSON
+        }
+        onEvent?.(eventName, parsed);
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          buffer += decoder.decode().replace(/\r\n/g, '\n');
+          if (buffer.trim()) {
+            dispatchFrame(buffer);
+          }
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        let sepIdx = buffer.indexOf('\n\n');
+        while (sepIdx !== -1) {
+          const frame = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          if (frame.trim()) {
+            dispatchFrame(frame);
+          }
+          sepIdx = buffer.indexOf('\n\n');
+        }
+      }
+    },
     getConversations: (params = {}) => {
       const q = new URLSearchParams(params).toString();
       return request(`/v1/copilot/conversations${q ? `?${q}` : ''}`);
@@ -320,30 +520,8 @@ const api = {
     },
     categories: () => request('/v1/expenses/categories'),
     receipt: (id) => request(`/v1/expenses/${id}/receipt`),
-    uploadReceipt: (formData) => {
-      const localToken = localStorage.getItem('fleetguard_token');
-      const sessionToken = sessionStorage.getItem('fleetguard_token');
-      const token = localToken || sessionToken;
-      const tokenType = localToken
-        ? localStorage.getItem('fleetguard_token_type') || 'bearer'
-        : sessionStorage.getItem('fleetguard_token_type') || 'bearer';
-      
-      const headers = {};
-      if (token) {
-        headers['Authorization'] = `${tokenType} ${token}`;
-      }
-      return fetch(`${API_BASE}/v1/expenses/receipt/upload`, {
-        method: 'POST',
-        headers,
-        body: formData,
-      }).then(async r => {
-        if (!r.ok) {
-          const err = await r.json().catch(() => ({ detail: r.statusText }));
-          throw new Error(err.detail || 'Receipt upload failed');
-        }
-        return r.json();
-      });
-    },
+    uploadReceipt: (formData) =>
+      uploadAuthenticatedFormData('/v1/expenses/receipt/upload', formData, 'Receipt upload failed'),
     byVehicle: (vehicleId, params = {}) => {
       const query = new URLSearchParams(params).toString();
       return request(`/v1/vehicles/${vehicleId}/expenses${query ? `?${query}` : ''}`);
@@ -577,35 +755,8 @@ const api = {
     expiryConfig: () => request('/v1/documents/expiry/config'),
     updateExpiryConfig: (data) => request('/v1/documents/expiry/config', { method: 'PUT', body: data }),
     sweepExpiry: () => request('/v1/documents/expiry/sweep', { method: 'POST' }),
-    upload: async (formData) => {
-      const localToken = localStorage.getItem('fleetguard_token');
-      const sessionToken = sessionStorage.getItem('fleetguard_token');
-      const token = localToken || sessionToken;
-      const tokenType = localToken
-        ? localStorage.getItem('fleetguard_token_type') || 'bearer'
-        : sessionStorage.getItem('fleetguard_token_type') || 'bearer';
-
-      const headers = {};
-      if (token) {
-        headers['Authorization'] = `${tokenType} ${token}`;
-      }
-      const res = await fetch(`${API_BASE}/v1/documents`, {
-        method: 'POST',
-        headers,
-        body: formData,
-      });
-      if (!res.ok) {
-        let msg = `Upload failed (${res.status})`;
-        try {
-          const errData = await res.json();
-          msg = errData.detail || errData.message || msg;
-        } catch {
-          // ignore
-        }
-        throw new Error(msg);
-      }
-      return await res.json();
-    },
+    upload: async (formData) =>
+      uploadAuthenticatedFormData('/v1/documents', formData, 'Upload failed'),
   },
 
   // ── Operational Events (NEW - /api/v1/events) ──────────────
@@ -615,6 +766,7 @@ const api = {
       return request(`/v1/events${query ? `?${query}` : ''}`);
     },
     get: (id) => request(`/v1/events/${id}`),
+    getEvidence: (id) => request(`/v1/events/${id}/evidence`),
     create: (data) => request('/v1/events', { method: 'POST', body: JSON.stringify(data) }),
   },
 

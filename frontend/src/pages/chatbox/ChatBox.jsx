@@ -1,16 +1,17 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Paperclip, Mic, Send, Sparkles, MessageSquare, Plus, Trash2,
   History, PanelLeftClose, PanelLeft, Clock, Calendar,
-  CheckCircle2, XCircle, Truck, MapPin, User, ChevronRight,
-  X, AlertTriangle, Loader2
+  CheckCircle2, Truck, MapPin, User, ChevronRight,
+  X, AlertTriangle, Loader2, Square
 } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { useLanguage } from '@/i18n/LanguageContext';
 import MarkdownMessage from '@/components/shared/MarkdownMessage';
 import IntelligenceFindingCard from '@/components/shared/IntelligenceFindingCard';
+import EventEvidenceDrawer from '@/components/shared/EventEvidenceDrawer';
 import { useCopilotConversation } from '@/hooks/useCopilotConversation';
 
 const SUGGESTED_PROMPTS = [
@@ -40,7 +41,7 @@ function formatRelativeTime(dateStr) {
 }
 
 // ── Message Types ──
-function ChatMessageBubble({ message, onAction }) {
+function ChatMessageBubble({ message, onAction, onSelectCitation }) {
   const isUser = message.role === 'user';
   const metadata = message.metadata || {};
   const proposals = metadata.proposals || [];
@@ -48,6 +49,15 @@ function ChatMessageBubble({ message, onAction }) {
   const drivers = metadata.drivers || [];
   const verifiedTrip = metadata.verified_trip;
   const findings = metadata.intelligence_findings || [];
+  const citations = metadata.citations || [];
+
+  const citationsByRef = useMemo(() => {
+    const map = {};
+    for (const cit of citations) {
+      if (cit?.ref) map[cit.ref] = cit;
+    }
+    return map;
+  }, [citations]);
 
   const textContent = typeof message.content === 'object' ? message.content?.text : message.content;
   const hasStructuredCards = locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0;
@@ -80,7 +90,12 @@ function ChatMessageBubble({ message, onAction }) {
               {textContent}
             </div>
           ) : (
-            <MarkdownMessage content={textContent} suppressTables={hasStructuredCards} />
+            <MarkdownMessage
+              content={textContent}
+              suppressTables={hasStructuredCards}
+              citationsByRef={citationsByRef}
+              onSelectCitation={onSelectCitation}
+            />
           )
         )}
 
@@ -225,7 +240,7 @@ function ChatMessageBubble({ message, onAction }) {
         )}
 
 
-        {/* ── Structured Trip Proposal Card (Pending Confirmation) ── */}
+        {/* ── Structured Trip Proposal Card (Read-Only Historical Summary) ── */}
         {proposals.map((prop, idx) => (
           <div
             key={idx}
@@ -260,22 +275,6 @@ function ChatMessageBubble({ message, onAction }) {
                 </span>
               </div>
             </div>
-
-            {/* Explicit Confirmation / Cancellation Actions */}
-            <div className="flex items-center gap-2 pt-2 border-t border-brand-100">
-              <button
-                onClick={() => onAction && onAction(`Confirm trip ${prop.proposal_id}`)}
-                className="flex-1 py-1.5 px-3 bg-brand-500 hover:bg-brand-600 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-sm cursor-pointer"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" /> Confirm & Schedule Trip
-              </button>
-              <button
-                onClick={() => onAction && onAction(`Cancel trip proposal ${prop.proposal_id}`)}
-                className="py-1.5 px-3 bg-white hover:bg-surface-secondary border border-border text-content-secondary rounded-lg text-xs font-medium transition-colors cursor-pointer"
-              >
-                <XCircle className="w-3.5 h-3.5" /> Cancel
-              </button>
-            </div>
           </div>
         ))}
 
@@ -301,6 +300,8 @@ function ChatMessageBubble({ message, onAction }) {
               <IntelligenceFindingCard
                 key={f.finding_id || idx}
                 finding={f}
+                citationsByRef={citationsByRef}
+                onSelectCitation={onSelectCitation}
                 onAction={(fnd) => onAction && onAction(`Inspect ${fnd.title}`)}
               />
             ))}
@@ -312,7 +313,7 @@ function ChatMessageBubble({ message, onAction }) {
 }
 
 // ── Typing Indicator ──
-function TypingIndicator() {
+function TypingIndicator({ status }) {
   return (
     <motion.div
       initial={{ opacity: 0 }}
@@ -323,10 +324,19 @@ function TypingIndicator() {
       <div className="w-8 h-8 rounded-full bg-fg-green-deep flex items-center justify-center flex-shrink-0 mt-1 border border-fg-green/20">
         <Sparkles className="w-4 h-4 text-fg-green" />
       </div>
-      <div className="fg-chat-ai px-4 py-3.5 flex items-center gap-1.5">
-        <div className="fg-typing-dot" />
-        <div className="fg-typing-dot" />
-        <div className="fg-typing-dot" />
+      <div className="fg-chat-ai px-4 py-3 flex items-center gap-2.5">
+        {status ? (
+          <div className="inline-flex items-center gap-2 text-xs text-content-secondary">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-500 flex-shrink-0" />
+            <span>{status}</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 py-0.5">
+            <div className="fg-typing-dot" />
+            <div className="fg-typing-dot" />
+            <div className="fg-typing-dot" />
+          </div>
+        )}
       </div>
     </motion.div>
   );
@@ -340,6 +350,7 @@ export default function ChatBox() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [convToDelete, setConvToDelete] = useState(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [selectedCitation, setSelectedCitation] = useState(null);
 
   const {
     conversations,
@@ -348,9 +359,11 @@ export default function ChatBox() {
     isLoading,
     isLoadingHistory,
     isTyping,
+    streamStatus,
     selectConversation,
     startNewChat,
     sendMessage,
+    stopStreaming,
     deleteConversation,
     clearAllConversations,
   } = useCopilotConversation();
@@ -612,10 +625,15 @@ export default function ChatBox() {
             /* ── Chat Messages ── */
             <div className="space-y-5 max-w-4xl mx-auto py-2">
               {messages.map((msg) => (
-                <ChatMessageBubble key={msg.id} message={msg} onAction={handleSend} />
+                <ChatMessageBubble
+                  key={msg.id}
+                  message={msg}
+                  onAction={handleSend}
+                  onSelectCitation={setSelectedCitation}
+                />
               ))}
               <AnimatePresence>
-                {isTyping && <TypingIndicator />}
+                {isTyping && <TypingIndicator status={streamStatus} />}
               </AnimatePresence>
               <div ref={messagesEndRef} />
             </div>
@@ -643,18 +661,31 @@ export default function ChatBox() {
               <button className="p-1.5 rounded-lg hover:bg-surface-secondary text-content-secondary transition-colors flex-shrink-0">
                 <Mic className="w-4 h-4" />
               </button>
-              <button
-                onClick={() => handleSend()}
-                disabled={!input.trim() && !isTyping}
-                className={cn(
-                  'p-2.5 rounded-xl transition-all duration-200 flex-shrink-0',
-                  input.trim()
-                    ? 'bg-brand-500 hover:bg-brand-600 text-white cursor-pointer shadow-sm'
-                    : 'bg-surface-secondary text-content-muted cursor-not-allowed'
-                )}
-              >
-                <Send className="w-4 h-4" />
-              </button>
+              {isTyping ? (
+                <button
+                  type="button"
+                  onClick={stopStreaming}
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                  className="p-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white transition-all duration-200 flex-shrink-0 cursor-pointer shadow-sm"
+                >
+                  <Square className="w-4 h-4 fill-current" />
+                </button>
+              ) : (
+                <button
+                  onClick={() => handleSend()}
+                  disabled={!input.trim()}
+                  aria-label="Send message"
+                  className={cn(
+                    'p-2.5 rounded-xl transition-all duration-200 flex-shrink-0',
+                    input.trim()
+                      ? 'bg-brand-500 hover:bg-brand-600 text-white cursor-pointer shadow-sm'
+                      : 'bg-surface-secondary text-content-muted cursor-not-allowed'
+                  )}
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              )}
             </div>
             <p className="text-[10px] text-content-muted text-center font-light mt-1.5">
               {t("Fleetguard AI retrieves authoritative fleet records and requires explicit confirmation for operational actions.")}
@@ -745,6 +776,11 @@ export default function ChatBox() {
           </div>
         )}
       </AnimatePresence>
+
+      <EventEvidenceDrawer
+        citation={selectedCitation}
+        onClose={() => setSelectedCitation(null)}
+      />
     </div>
   );
 }

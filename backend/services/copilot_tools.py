@@ -9,16 +9,18 @@ import difflib
 import json
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, List, Optional, Tuple, Sequence, Literal
+from typing import Dict, Any, List, Optional, Tuple, Sequence, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select, func, desc, or_
 
 from models.vehicle_domain import Vehicle, VehicleStatus
 from models.driver_domain import Driver, DriverStatus, DutyStatus
 from models.trip_domain import Trip, TripStatus
-from models.location_tracking import DriverLocation, LocationSource
+from models.fuel_domain import FuelState
+from models.location_tracking import DriverLocation, LocationSource, VehicleCurrentLocation
 from models.asset_domain import Asset, AssetType
 from models.operational_event import EntityType
+from models.operational_memory import FindingResolution
 from models.maintenance_domain import MaintenanceRecord, MaintenanceStatus
 from models.ticket import Ticket
 from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
@@ -734,6 +736,36 @@ COPILOT_TOOLS_DEFINITION = [
                 "required": []
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "investigate_vehicle_issue",
+            "description": "Synthesizes fuel spend/efficiency, trips, maintenance, live GPS/odometer telemetry, and manager operational memory for a single vehicle into one evidence-grounded root-cause summary with cross-domain correlation hints and verified citations. Prefer this tool first whenever asked 'why' about a specific vehicle.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "vehicle_identifier": {
+                        "type": ["string", "integer"],
+                        "description": "Numeric vehicle.id or registration plate (e.g. 'UP-16-AB-1234')."
+                    },
+                    "period_days": {
+                        "type": ["integer", "null"],
+                        "nullable": True,
+                        "default": 30,
+                        "description": "Lookback period in days (1-90, default 30)."
+                    },
+                    "focus": {
+                        "type": ["string", "null"],
+                        "enum": ["all", "fuel", "maintenance", "trips", "telemetry", None],
+                        "nullable": True,
+                        "default": "all",
+                        "description": "Optional domain focus ('all', 'fuel', 'maintenance', 'trips', 'telemetry')."
+                    }
+                },
+                "required": ["vehicle_identifier"]
+            }
+        }
     }
 ]
 
@@ -886,7 +918,42 @@ class _ListExpensesArgs(_StrictToolArgs):
     limit: Optional[int] = Field(10, ge=1, le=100)
 
 
-TOOL_ARGUMENT_SCHEMAS: Dict[str, type[_StrictToolArgs]] = {
+class InvestigateVehicleIssueInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    vehicle_identifier: Union[int, str]
+    period_days: int = Field(default=30, ge=1, le=90)
+    focus: Literal["all", "fuel", "maintenance", "trips", "telemetry"] = "all"
+
+    @field_validator("vehicle_identifier", mode="before")
+    @classmethod
+    def _validate_vehicle_identifier(cls, v: Any) -> Union[int, str]:
+        if isinstance(v, bool) or v is None:
+            raise ValueError("vehicle_identifier must be a positive integer or non-empty registration string.")
+        if isinstance(v, int):
+            if v < 1:
+                raise ValueError("vehicle_identifier integer must be >= 1.")
+            return v
+        cleaned = str(v).strip()
+        if not cleaned:
+            raise ValueError("vehicle_identifier cannot be empty.")
+        if len(cleaned) > 120:
+            raise ValueError("vehicle_identifier exceeds maximum length.")
+        return cleaned
+
+    @field_validator("period_days", mode="before")
+    @classmethod
+    def _default_period_days(cls, v: Any) -> int:
+        return 30 if v is None or v == "" else v
+
+    @field_validator("focus", mode="before")
+    @classmethod
+    def _default_focus(cls, v: Any) -> str:
+        s = _clean_opt_str(v)
+        return s.lower() if s else "all"
+
+
+TOOL_ARGUMENT_SCHEMAS: Dict[str, type[BaseModel]] = {
     "get_fleet_summary": _NoArgsSchema,
     "list_vehicles": _ListVehiclesArgs,
     "get_vehicle_details": _VehicleLookupArgs,
@@ -906,6 +973,7 @@ TOOL_ARGUMENT_SCHEMAS: Dict[str, type[_StrictToolArgs]] = {
     "get_expiring_documents": _NoArgsSchema,
     "get_expense_analytics": _NoArgsSchema,
     "list_expenses": _ListExpensesArgs,
+    "investigate_vehicle_issue": InvestigateVehicleIssueInput,
 }
 READ_ONLY_COPILOT_TOOLS = frozenset(TOOL_ARGUMENT_SCHEMAS.keys())
 _BLOCKED_MUTATION_TOOLS = frozenset({
@@ -1144,8 +1212,31 @@ class CopilotToolExecutor:
                     driver_id=validated.driver_id,
                     limit=validated.limit or 10,
                 )
+            elif tool_name == "investigate_vehicle_issue":
+                result_json = await self._investigate_vehicle_issue(
+                    vehicle_identifier=validated.vehicle_identifier,
+                    period_days=validated.period_days,
+                    focus=validated.focus,
+                )
             else:
                 raise PermissionError(f"Unknown or disallowed tool: '{tool_name}'")
+
+            if tool_name in (
+                "get_fleet_health",
+                "get_fleet_anomalies",
+                "analyze_fuel_efficiency",
+                "get_maintenance_priorities",
+                "analyze_trip_performance",
+                "get_data_quality_findings",
+            ):
+                from services.operational_memory_service import enrich_intelligence_payload_dict
+
+                enriched_payload = await enrich_intelligence_payload_dict(
+                    session=self._get_session(),
+                    company_id=self.company_id,
+                    payload=json.loads(result_json),
+                )
+                result_json = json.dumps(enriched_payload)
 
             return redact_tool_result_json(result_json)
 
@@ -2179,6 +2270,13 @@ class CopilotToolExecutor:
                     all_evidence.append({
                         "evidence_id": str(evidence.id),
                         "event_id": str(evidence.event_id),
+                        "event_type": ev.event_type.value if hasattr(ev.event_type, "value") else str(ev.event_type),
+                        "occurred_at": ev.occurred_at.isoformat() if ev.occurred_at else None,
+                        "verification_status": (
+                            ev.verification_status.value
+                            if hasattr(ev.verification_status, "value")
+                            else str(ev.verification_status)
+                        ),
                         "type": evidence.evidence_type,
                         "summary": evidence.summary,
                         "status": evidence.status.value if hasattr(evidence.status, 'value') else str(evidence.status)
@@ -2390,3 +2488,347 @@ class CopilotToolExecutor:
         engine = FleetIntelligenceEngine(self.uow, self.company_id)
         result = await engine.get_data_quality_findings(limit=limit)
         return result.model_dump_json()
+
+    @staticmethod
+    def _wrap_untrusted_text(value: Optional[str], source: str) -> Optional[str]:
+        if value is None:
+            return None
+        raw = str(value).strip()
+        if not raw:
+            return None
+        escaped = re.sub(r"<(/?)untrusted_fleet_data\b", r"&lt;\1untrusted_fleet_data", raw, flags=re.IGNORECASE)
+        safe_src = re.sub(r"[^a-zA-Z0-9_\-]", "", source) or "fleet_note"
+        return f'<untrusted_fleet_data source="{safe_src}">\n{escaped}\n</untrusted_fleet_data>'
+
+    async def _investigate_vehicle_issue(
+        self,
+        vehicle_identifier: Union[int, str],
+        period_days: int = 30,
+        focus: str = "all",
+    ) -> str:
+        from services.fleet_intelligence_engine import FleetIntelligenceEngine
+        from services.operational_memory_service import (
+            compute_intelligence_finding_key,
+            enrich_intelligence_payload_dict,
+            evaluate_resolution_state,
+        )
+
+        session = self._get_session()
+        now = datetime.now(timezone.utc)
+        since_curr = now - timedelta(days=period_days)
+        since_prev = since_curr - timedelta(days=period_days)
+
+        # 1. Tenant-scoped vehicle resolution (numeric ID or case-insensitive plate)
+        ident_str = str(vehicle_identifier).strip()
+        vehicle: Optional[Vehicle] = None
+        if isinstance(vehicle_identifier, int) or ident_str.isdigit():
+            vehicle = (
+                await session.execute(
+                    select(Vehicle).where(
+                        Vehicle.company_id == self.company_id,
+                        Vehicle.id == int(ident_str),
+                    )
+                )
+            ).scalar_one_or_none()
+        else:
+            vehicle = (
+                await session.execute(
+                    select(Vehicle).where(
+                        Vehicle.company_id == self.company_id,
+                        func.lower(Vehicle.registration_number) == ident_str.lower(),
+                    )
+                )
+            ).scalar_one_or_none()
+
+        if not vehicle:
+            return json.dumps({"error": "Vehicle not found in your fleet."})
+
+        engine = FleetIntelligenceEngine(self.uow, self.company_id)
+
+        # 2a. Fuel signal
+        fuel_signal: Dict[str, Any] = {}
+        fuel_findings: List[Dict[str, Any]] = []
+        spend_change_pct: Optional[float] = None
+        if focus in ("all", "fuel"):
+            fuel_res = await engine.analyze_fuel_efficiency(
+                vehicle_id=vehicle.id,
+                period_days=period_days,
+                compare_previous=True,
+            )
+            spend_change_pct = fuel_res.spend_change_pct
+            vm = next((m for m in fuel_res.vehicle_metrics if m.vehicle_id == vehicle.id), None)
+            fuel_findings = [
+                f.model_dump(mode="json")
+                for f in fuel_res.findings
+                if f.finding_id != "FIND-FUEL-DATA-INSUFFICIENT"
+            ]
+            fuel_signal = {
+                "current_period_spend": fuel_res.current_period_spend,
+                "previous_period_spend": fuel_res.previous_period_spend,
+                "spend_change_pct": fuel_res.spend_change_pct,
+                "vehicle_metric": vm.model_dump(mode="json") if vm else None,
+                "findings_count": len(fuel_findings),
+            }
+
+        # 2b. Trips signal (filtered strictly to vehicle.id in this company)
+        vehicle_trips = (
+            await session.execute(
+                select(Trip)
+                .where(
+                    Trip.company_id == self.company_id,
+                    Trip.vehicle_id == vehicle.id,
+                )
+                .order_by(desc(Trip.planned_start_time), desc(Trip.id))
+            )
+        ).scalars().all()
+        vehicle_trip_ids = {str(t.id) for t in vehicle_trips}
+
+        def _trip_ref_dt(tr: Trip) -> Optional[datetime]:
+            dt = tr.actual_end_time or tr.actual_start_time or tr.planned_start_time or tr.created_at
+            if dt is not None and dt.tzinfo is None:
+                return dt.replace(tzinfo=timezone.utc)
+            return dt
+
+        curr_trips: List[Trip] = []
+        prev_trips: List[Trip] = []
+        for tr in vehicle_trips:
+            ref_dt = _trip_ref_dt(tr)
+            if ref_dt is None or ref_dt >= since_curr:
+                curr_trips.append(tr)
+            elif since_prev <= ref_dt < since_curr:
+                prev_trips.append(tr)
+
+        curr_distance_km = round(
+            sum(float(tr.actual_distance or tr.planned_distance or 0.0) for tr in curr_trips),
+            2,
+        )
+        prev_distance_km = round(
+            sum(float(tr.actual_distance or tr.planned_distance or 0.0) for tr in prev_trips),
+            2,
+        )
+        unclosed_trip_count = sum(
+            1 for tr in vehicle_trips if tr.status in (TripStatus.IN_PROGRESS, TripStatus.PAUSED, TripStatus.DELAYED)
+        )
+
+        trip_signal: Dict[str, Any] = {}
+        trip_findings: List[Dict[str, Any]] = []
+        if focus in ("all", "trips"):
+            trip_res = await engine.analyze_trip_performance(days=period_days, limit=30)
+            matched_trip_findings = [
+                f for f in trip_res.findings if f.entity_id and str(f.entity_id) in vehicle_trip_ids
+            ]
+            trip_findings = [f.model_dump(mode="json") for f in matched_trip_findings]
+            trip_signal = {
+                "trip_count_in_period": len(curr_trips),
+                "total_distance_km": curr_distance_km,
+                "previous_period_distance_km": prev_distance_km,
+                "unclosed_trips_count": unclosed_trip_count,
+                "findings_count": len(trip_findings),
+                "recent_trips": [
+                    {
+                        "trip_id": tr.id,
+                        "business_id": tr.trip_id,
+                        "status": tr.status.value if hasattr(tr.status, "value") else str(tr.status),
+                        "route": f"{tr.origin_location} -> {tr.destination_location}",
+                        "distance_km": tr.actual_distance or tr.planned_distance,
+                        "instructions": self._wrap_untrusted_text(tr.instructions, "trip_instructions"),
+                        "receiver_notes": self._wrap_untrusted_text(tr.receiver_notes, "trip_receiver_notes"),
+                    }
+                    for tr in curr_trips[:5]
+                ],
+            }
+
+        # 2c. Maintenance signal (filtered strictly to vehicle.id)
+        maint_signal: Dict[str, Any] = {}
+        maint_findings: List[Dict[str, Any]] = []
+        has_overdue_maint = False
+        if focus in ("all", "maintenance"):
+            maint_res = await engine.get_maintenance_priorities(limit=30)
+            matched_maint = [
+                f for f in maint_res.findings if f.entity_id and str(f.entity_id) == str(vehicle.id)
+            ]
+            maint_findings = [f.model_dump(mode="json") for f in matched_maint]
+            has_overdue_maint = (
+                vehicle.maintenance_status == "OVERDUE"
+                or any(f.finding_id.startswith("FIND-MAINT-OVERDUE-") for f in matched_maint)
+            )
+            maint_rows = (
+                await session.execute(
+                    select(MaintenanceRecord)
+                    .where(
+                        MaintenanceRecord.company_id == self.company_id,
+                        MaintenanceRecord.vehicle_id == vehicle.id,
+                    )
+                    .order_by(desc(MaintenanceRecord.scheduled_date), desc(MaintenanceRecord.id))
+                    .limit(5)
+                )
+            ).scalars().all()
+            maint_signal = {
+                "maintenance_status": vehicle.maintenance_status,
+                "is_overdue": has_overdue_maint,
+                "last_service_date": vehicle.last_service_date.isoformat() if vehicle.last_service_date else None,
+                "last_service_odometer": vehicle.last_service_odometer,
+                "maintenance_interval_km": vehicle.maintenance_interval_km,
+                "findings_count": len(maint_findings),
+                "recent_records": [
+                    {
+                        "business_id": rec.business_id,
+                        "status": rec.status.value if hasattr(rec.status, "value") else str(rec.status),
+                        "service_type": rec.service_type,
+                        "cost": rec.cost,
+                        "scheduled_date": rec.scheduled_date.isoformat() if rec.scheduled_date else None,
+                        "notes": self._wrap_untrusted_text(rec.notes, "maintenance_notes"),
+                    }
+                    for rec in maint_rows
+                ],
+            }
+
+        # 2d. Telemetry & FuelState signal
+        loc_info = await self._resolve_single_vehicle_location(vehicle)
+        age_secs = loc_info.get("age_seconds")
+        stale_gps_gt_24h = (not loc_info.get("has_location")) or (
+            age_secs is not None and float(age_secs) > GPS_STALE_MAX_WINDOW_SECONDS
+        )
+        fuel_state_row = (
+            await session.execute(
+                select(FuelState).where(FuelState.vehicle_id == vehicle.id).limit(1)
+            )
+        ).scalar_one_or_none()
+
+        telemetry_signal: Dict[str, Any] = {}
+        if focus in ("all", "telemetry"):
+            telemetry_signal = {
+                "odometer_km": vehicle.current_odometer,
+                "has_location": loc_info.get("has_location"),
+                "freshness": loc_info.get("freshness"),
+                "stale_gps_gt_24h": stale_gps_gt_24h,
+                "last_telemetry_timestamp": loc_info.get("timestamp"),
+                "source": loc_info.get("source"),
+                "fuel_state": (
+                    {
+                        "current_level_liters": fuel_state_row.current_level,
+                        "source": (
+                            fuel_state_row.source.value
+                            if hasattr(fuel_state_row.source, "value")
+                            else str(fuel_state_row.source)
+                        ),
+                        "reliability": (
+                            fuel_state_row.reliability.value
+                            if hasattr(fuel_state_row.reliability, "value")
+                            else str(fuel_state_row.reliability)
+                        ),
+                        "last_updated_at": (
+                            fuel_state_row.last_updated_at.isoformat()
+                            if fuel_state_row.last_updated_at
+                            else None
+                        ),
+                    }
+                    if fuel_state_row
+                    else None
+                ),
+            }
+
+        # 2e. Operational Memory lookup (vehicle-level + trip-level resolutions for this vehicle)
+        combined_findings: List[Dict[str, Any]] = [*fuel_findings, *maint_findings, *trip_findings]
+        candidate_keys = {
+            fk
+            for fk in (compute_intelligence_finding_key(f) for f in combined_findings)
+            if fk
+        }
+        mem_filters = [
+            (func.lower(FindingResolution.entity_type) == "vehicle")
+            & (FindingResolution.entity_id == str(vehicle.id))
+        ]
+        if candidate_keys:
+            mem_filters.append(FindingResolution.finding_key.in_(candidate_keys))
+
+        res_rows = (
+            await session.execute(
+                select(FindingResolution).where(
+                    FindingResolution.company_id == self.company_id,
+                    or_(*mem_filters),
+                )
+            )
+        ).scalars().all()
+
+        operational_memory = []
+        for row in res_rows:
+            ev_state = evaluate_resolution_state(row, now=now, wrap_for_llm=True)
+            operational_memory.append({
+                "finding_key": row.finding_key,
+                "domain": row.domain,
+                "status": row.status,
+                "state": ev_state["state"],
+                "follow_up_due": ev_state["follow_up_due"],
+                "reason_note": self._wrap_untrusted_text(row.reason_note, "resolution_note"),
+                "snooze_until": row.snooze_until.isoformat() if row.snooze_until else None,
+            })
+
+        # 3. Deterministic cross-domain correlation hints
+        correlation_hints: List[str] = []
+        fuel_spend_up = spend_change_pct is not None and spend_change_pct >= 20.0
+        dist_change_pct: Optional[float] = None
+        if prev_distance_km > 0:
+            dist_change_pct = ((curr_distance_km - prev_distance_km) / prev_distance_km) * 100.0
+        dist_up_proportionally = (
+            dist_change_pct is not None
+            and spend_change_pct is not None
+            and dist_change_pct >= max(20.0, spend_change_pct * 0.5)
+        )
+
+        if fuel_spend_up:
+            if dist_up_proportionally:
+                correlation_hints.append("Workload increase: fuel spend tracks higher trip distance.")
+            if has_overdue_maint:
+                correlation_hints.append(
+                    "Possible mechanical drag: vehicle has overdue maintenance alongside elevated fuel spend."
+                )
+            if not dist_up_proportionally and not has_overdue_maint:
+                correlation_hints.append(
+                    "Unexplained fuel variance: spend increased without matching distance or overdue service (inspect receipts/idling)."
+                )
+        if stale_gps_gt_24h and unclosed_trip_count > 0:
+            correlation_hints.append(
+                "Telemetry gap: GPS feed is stale while a trip remains open."
+            )
+
+        # 4. Merge deduplicated CitationPointers across domains (max 10)
+        deduped_citations: List[Dict[str, Any]] = []
+        seen_event_ids: set[str] = set()
+        for f in combined_findings:
+            for cit in f.get("citations") or []:
+                ev_id = str(cit.get("event_id") or "").strip()
+                if not ev_id or ev_id in seen_event_ids:
+                    continue
+                seen_event_ids.add(ev_id)
+                deduped_citations.append(cit)
+                if len(deduped_citations) >= 10:
+                    break
+            if len(deduped_citations) >= 10:
+                break
+
+        payload: Dict[str, Any] = {
+            "vehicle": {
+                "vehicle_id": vehicle.id,
+                "registration_number": vehicle.registration_number,
+                "make_model": f"{vehicle.make or ''} {vehicle.model or ''}".strip(),
+                "status": vehicle.status.value if hasattr(vehicle.status, "value") else str(vehicle.status),
+                "current_odometer": vehicle.current_odometer,
+            },
+            "period_days": period_days,
+            "focus": focus,
+            "fuel": fuel_signal,
+            "trips": trip_signal,
+            "maintenance": maint_signal,
+            "telemetry": telemetry_signal,
+            "operational_memory": operational_memory,
+            "correlation_hints": correlation_hints,
+            "findings": combined_findings,
+            "citations": deduped_citations,
+        }
+        payload = await enrich_intelligence_payload_dict(
+            session=session,
+            company_id=self.company_id,
+            payload=payload,
+        )
+        return json.dumps(payload)

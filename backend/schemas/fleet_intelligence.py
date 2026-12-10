@@ -6,8 +6,8 @@ infrastructure representations do not leak to the frontend.
 
 from enum import Enum
 from datetime import datetime
-from typing import List, Dict, Any, Optional
-from pydantic import BaseModel, Field
+from typing import List, Dict, Any, Optional, Literal
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class DomainRiskCountsSchema(BaseModel):
@@ -88,6 +88,16 @@ class ActionHandoff(BaseModel):
     action_label: str
 
 
+class CitationPointer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(..., min_length=1, max_length=64)
+    event_type: str = Field(..., max_length=64)
+    occurred_at: datetime
+    verification_status: Literal["VERIFIED", "PENDING", "DISPUTED", "REJECTED"]
+    label: Optional[str] = Field(None, max_length=48)
+
+
 class EvidenceGroundedFinding(BaseModel):
     finding_id: str
     category: FindingCategory
@@ -103,11 +113,22 @@ class EvidenceGroundedFinding(BaseModel):
     deviation_percent: Optional[float] = None
     evidence_records: List[str] = Field(default_factory=list)
     supporting_timestamps: List[str] = Field(default_factory=list)
+    citations: List[CitationPointer] = Field(default_factory=list, max_length=5)
     data_quality_status: DataQualityStatus = DataQualityStatus.RELIABLE
     confidence: str = "HIGH"  # HIGH, MEDIUM, LOW
     recommended_action: str
     limitations: Optional[str] = None
     action_handoff: Optional[ActionHandoff] = None
+    finding_key: Optional[str] = None
+    follow_up_due: bool = False
+    resolution_context: Optional[Dict[str, Any]] = None
+    prior_resolution: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def _sync_supporting_timestamps(self) -> "EvidenceGroundedFinding":
+        if self.citations and not self.supporting_timestamps:
+            self.supporting_timestamps = [c.occurred_at.isoformat() for c in self.citations]
+        return self
 
 
 class TelemetryHealthSummary(BaseModel):

@@ -9,8 +9,9 @@ Never manufactures speculative baselines or autonomous write actions.
 """
 
 import logging
+import uuid
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, List, Optional, Tuple, Sequence
+from typing import Callable, Dict, Any, List, Optional, Tuple, Sequence
 from sqlalchemy import select, func, and_, or_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,9 +22,10 @@ from models.trip_domain import Trip, TripStatus
 from models.location_tracking import DriverLocation, LocationSource, VehicleCurrentLocation
 from models.maintenance_domain import MaintenanceRecord, MaintenanceStatus, MaintenanceCategory
 from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
+from models.operational_event import OperationalEvent, EntityType
 from schemas.fleet_intelligence import (
     FindingCategory, FindingSeverity, DataQualityStatus, ActionHandoff,
-    EvidenceGroundedFinding, TelemetryHealthSummary, MaintenanceHealthSummary,
+    CitationPointer, EvidenceGroundedFinding, TelemetryHealthSummary, MaintenanceHealthSummary,
     TripHealthSummary, FleetHealthOverview, FuelVehicleMetric, FuelEfficiencyAnalysis,
     MaintenancePrioritiesResponse, TripPerformanceAnalysis, DataQualityResponse,
     FleetAnomaliesResponse
@@ -520,6 +522,15 @@ class FleetIntelligenceEngine:
                 limitations="Fuel expenditure was tracked from approved expenses, but efficiency metrics cannot be estimated without paired distance."
             ))
 
+        if findings:
+            await self._attach_fuel_citations(
+                session=session,
+                findings=findings,
+                start_curr=start_curr,
+                now=now,
+                vehicle_id=vehicle_id,
+            )
+
         return FuelEfficiencyAnalysis(
             company_id=self.company_id,
             observation_period=obs_period_str,
@@ -535,6 +546,246 @@ class FleetIntelligenceEngine:
             vehicle_metrics=vehicle_metrics,
             limitations="Metrics use approved expenses and completed trips with paired actual distance and fuel. No speculative values were manufactured."
         )
+
+    @staticmethod
+    def _extract_record_event_uuid(record: Any) -> Optional[uuid.UUID]:
+        """Safely parse an OperationalEvent UUID from operational_event_id or legacy verified_event origin_id."""
+        op_event_id = getattr(record, "operational_event_id", None)
+        if op_event_id is not None:
+            if isinstance(op_event_id, uuid.UUID):
+                return op_event_id
+            try:
+                return uuid.UUID(str(op_event_id))
+            except (ValueError, TypeError):
+                return None
+
+        if getattr(record, "origin_type", None) == "verified_event":
+            origin_id = getattr(record, "origin_id", None)
+            if origin_id:
+                try:
+                    return uuid.UUID(str(origin_id))
+                except (ValueError, TypeError):
+                    return None
+        return None
+
+    @classmethod
+    def _extract_expense_event_uuid(cls, exp: Any) -> Optional[uuid.UUID]:
+        """Backward-compatible alias for _extract_record_event_uuid."""
+        return cls._extract_record_event_uuid(exp)
+
+    async def _batch_fetch_citation_events(
+        self, event_uuids: set[uuid.UUID]
+    ) -> Dict[uuid.UUID, Any]:
+        """Tier 1: single tenant-scoped batch lookup in operational_events by UUID."""
+        if not event_uuids:
+            return {}
+        session = self._get_session()
+        ev_rows = (
+            await session.execute(
+                select(
+                    OperationalEvent.id,
+                    OperationalEvent.event_type,
+                    OperationalEvent.occurred_at,
+                    OperationalEvent.verification_status,
+                ).where(
+                    OperationalEvent.company_id == self.company_id,
+                    OperationalEvent.id.in_(event_uuids),
+                )
+            )
+        ).all()
+
+        events_by_id: Dict[uuid.UUID, Any] = {}
+        for row in ev_rows:
+            row_uuid = row.id if isinstance(row.id, uuid.UUID) else uuid.UUID(str(row.id))
+            events_by_id[row_uuid] = row
+        return events_by_id
+
+    async def _batch_fetch_latest_events_by_entity(
+        self, entity_type: EntityType, entity_ids: set[str]
+    ) -> Dict[str, Any]:
+        """Tier 2 fallback: single tenant-scoped batch lookup returning the latest event per entity_id."""
+        if not entity_ids:
+            return {}
+        session = self._get_session()
+        ev_rows = (
+            await session.execute(
+                select(
+                    OperationalEvent.id,
+                    OperationalEvent.entity_id,
+                    OperationalEvent.event_type,
+                    OperationalEvent.occurred_at,
+                    OperationalEvent.verification_status,
+                )
+                .where(
+                    OperationalEvent.company_id == self.company_id,
+                    OperationalEvent.entity_type == entity_type,
+                    OperationalEvent.entity_id.in_(entity_ids),
+                )
+                .order_by(OperationalEvent.occurred_at.desc())
+            )
+        ).all()
+
+        latest_by_entity: Dict[str, Any] = {}
+        for row in ev_rows:
+            ent_key = str(row.entity_id)
+            if ent_key not in latest_by_entity:
+                latest_by_entity[ent_key] = row
+        return latest_by_entity
+
+    @staticmethod
+    def _build_citation_pointer(ev: Any, label: str) -> CitationPointer:
+        return CitationPointer(
+            event_id=str(ev.id),
+            event_type=str(ev.event_type.value if hasattr(ev.event_type, "value") else ev.event_type),
+            occurred_at=ev.occurred_at,
+            verification_status=str(
+                ev.verification_status.value
+                if hasattr(ev.verification_status, "value")
+                else ev.verification_status
+            ),
+            label=label[:48] if label else None,
+        )
+
+    async def _attach_entity_citations(
+        self,
+        finding_entries: List[Tuple[EvidenceGroundedFinding, Sequence[Any], Callable[[Any], str]]],
+        entity_type: EntityType,
+        key_extractor: Callable[[Any], List[str]],
+    ) -> None:
+        """
+        Batch-resolve contributing domain records to CitationPointers using at most
+        1 Tier-1 UUID query and 1 Tier-2 entity_id fallback query across all findings.
+        """
+        if not finding_entries:
+            return
+
+        tier1_uuids: set[uuid.UUID] = set()
+        tier2_keys: set[str] = set()
+        record_event_cache: Dict[int, Optional[uuid.UUID]] = {}
+
+        for _, records, _ in finding_entries:
+            for rec in records:
+                ev_uuid = self._extract_record_event_uuid(rec)
+                record_event_cache[id(rec)] = ev_uuid
+                if ev_uuid is not None:
+                    tier1_uuids.add(ev_uuid)
+                else:
+                    for key in key_extractor(rec):
+                        if key:
+                            tier2_keys.add(key)
+
+        events_by_id = await self._batch_fetch_citation_events(tier1_uuids)
+        events_by_entity = await self._batch_fetch_latest_events_by_entity(entity_type, tier2_keys)
+
+        if not events_by_id and not events_by_entity:
+            return
+
+        for finding, records, label_fn in finding_entries:
+            pointers: List[CitationPointer] = []
+            seen_event_ids: set[str] = set()
+
+            for rec in records:
+                ev_uuid = record_event_cache.get(id(rec))
+                ev = None
+                if ev_uuid is not None:
+                    ev = events_by_id.get(ev_uuid)
+                else:
+                    for key in key_extractor(rec):
+                        ev = events_by_entity.get(key)
+                        if ev is not None:
+                            break
+
+                if ev is None:
+                    continue
+
+                event_id_str = str(ev.id)
+                if event_id_str in seen_event_ids:
+                    continue
+                seen_event_ids.add(event_id_str)
+
+                pointers.append(self._build_citation_pointer(ev, label_fn(rec)))
+                if len(pointers) >= 5:
+                    break
+
+            if pointers:
+                finding.citations = pointers
+                finding.supporting_timestamps = [p.occurred_at.isoformat() for p in pointers]
+
+    async def _attach_fuel_citations(
+        self,
+        session: AsyncSession,
+        findings: List[EvidenceGroundedFinding],
+        start_curr: datetime,
+        now: datetime,
+        vehicle_id: Optional[int] = None,
+    ) -> None:
+        """Batch-resolve top contributing fuel expenses to tenant-scoped OES CitationPointers."""
+        top_exp_stmt = (
+            select(
+                Expense.id,
+                Expense.vehicle_id,
+                Expense.amount,
+                Expense.expense_date,
+                Expense.operational_event_id,
+                Expense.origin_type,
+                Expense.origin_id,
+            )
+            .where(
+                Expense.company_id == self.company_id,
+                Expense.category == ExpenseCategory.FUEL,
+                Expense.status == ExpenseStatus.APPROVED,
+                Expense.expense_date >= start_curr,
+                Expense.expense_date <= now,
+            )
+        )
+        if vehicle_id:
+            top_exp_stmt = top_exp_stmt.where(Expense.vehicle_id == vehicle_id)
+        top_exp_stmt = top_exp_stmt.order_by(
+            Expense.amount.desc(), Expense.expense_date.desc()
+        ).limit(50)
+
+        top_expenses = (await session.execute(top_exp_stmt)).all()
+        exp_event_pairs: List[Tuple[Any, uuid.UUID]] = []
+        for exp in top_expenses:
+            ev_uuid = self._extract_record_event_uuid(exp)
+            if ev_uuid is not None:
+                exp_event_pairs.append((exp, ev_uuid))
+
+        if not exp_event_pairs:
+            return
+
+        events_by_id = await self._batch_fetch_citation_events(
+            {ev_uuid for _, ev_uuid in exp_event_pairs}
+        )
+        if not events_by_id:
+            return
+
+        for finding in findings:
+            target_vid: Optional[int] = None
+            if finding.entity_type == "VEHICLE" and finding.entity_id and str(finding.entity_id).isdigit():
+                target_vid = int(finding.entity_id)
+
+            pointers: List[CitationPointer] = []
+            seen_event_ids: set[str] = set()
+            for exp, ev_uuid in exp_event_pairs:
+                if target_vid is not None and exp.vehicle_id != target_vid:
+                    continue
+                ev = events_by_id.get(ev_uuid)
+                if ev is None:
+                    continue
+                event_id_str = str(ev.id)
+                if event_id_str in seen_event_ids:
+                    continue
+                seen_event_ids.add(event_id_str)
+                pointers.append(
+                    self._build_citation_pointer(ev, f"Fuel · ₹{int(round(exp.amount)):,}")
+                )
+                if len(pointers) >= 5:
+                    break
+
+            if pointers:
+                finding.citations = pointers
+                finding.supporting_timestamps = [p.occurred_at.isoformat() for p in pointers]
 
     # ==========================================================================
     # 3. MAINTENANCE & RELIABILITY INTELLIGENCE
@@ -689,27 +940,40 @@ class FleetIntelligenceEngine:
             if r.vehicle_id:
                 v_maint_count.setdefault(r.vehicle_id, []).append(r)
 
+        def _maint_sort_key(rec: MaintenanceRecord) -> Tuple[float, float]:
+            dt = rec.completed_date or rec.scheduled_date or rec.created_at
+            if dt is None:
+                ts = 0.0
+            else:
+                dt_utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+                ts = dt_utc.timestamp()
+            return (ts, float(rec.cost or 0.0))
+
+        repeat_records_by_fid: Dict[str, List[MaintenanceRecord]] = {}
         for vid, m_list in v_maint_count.items():
             if len(m_list) >= 2:
                 total_repeat += 1
                 v_obj = await session.get(Vehicle, vid)
                 reg = v_obj.registration_number if v_obj else f"Vehicle {vid}"
-                costs = sum(float(r.cost or 0.0) for r in m_list)
-                cats = list(set(r.category.value if hasattr(r.category, "value") else str(r.category) for r in m_list))
+                sorted_m = sorted(m_list, key=_maint_sort_key, reverse=True)
+                costs = sum(float(r.cost or 0.0) for r in sorted_m)
+                cats = list(set(r.category.value if hasattr(r.category, "value") else str(r.category) for r in sorted_m))
+                fid = f"FIND-MAINT-REPEAT-{vid}"
+                repeat_records_by_fid[fid] = sorted_m[:5]
 
                 findings.append(EvidenceGroundedFinding(
-                    finding_id=f"FIND-MAINT-REPEAT-{vid}",
+                    finding_id=fid,
                     category=FindingCategory.MAINTENANCE,
                     severity=FindingSeverity.HIGH,
                     title=f"Repeated Maintenance Events: {reg}",
-                    summary=f"Vehicle {reg} underwent {len(m_list)} maintenance events in the last 60 days (total cost: ₹{costs:,.0f}). Categories: {', '.join(cats)}.",
+                    summary=f"Vehicle {reg} underwent {len(sorted_m)} maintenance events in the last 60 days (total cost: ₹{costs:,.0f}). Categories: {', '.join(cats)}.",
                     entity_type="VEHICLE",
                     entity_id=str(vid),
                     entity_name=reg,
                     observation_period="Last 60 days",
-                    measured_value=f"{len(m_list)} maintenance records",
+                    measured_value=f"{len(sorted_m)} maintenance records",
                     baseline_value="Max 1 maintenance event per 60-day window",
-                    evidence_records=[f"Record {r.business_id} ({r.category}) cost ₹{float(r.cost or 0.0):,.0f}" for r in m_list[:3]],
+                    evidence_records=[f"Record {r.business_id} ({r.category}) cost ₹{float(r.cost or 0.0):,.0f}" for r in sorted_m[:3]],
                     data_quality_status=DataQualityStatus.RELIABLE,
                     confidence="HIGH",
                     recommended_action=f"Perform a comprehensive root-cause diagnostic for {reg} to prevent chronic breakdown cycles.",
@@ -723,12 +987,63 @@ class FleetIntelligenceEngine:
             2 if f.severity == FindingSeverity.MEDIUM else 3
         ))
 
+        top_findings = findings[:limit]
+        sched_vids = {
+            int(f.entity_id)
+            for f in top_findings
+            if f.finding_id.startswith(("FIND-MAINT-OVERDUE-", "FIND-MAINT-DUE-SOON-"))
+            and f.entity_id
+            and str(f.entity_id).isdigit()
+        }
+        sched_records_by_vid: Dict[int, List[MaintenanceRecord]] = {}
+        if sched_vids:
+            sched_rows = (
+                await session.execute(
+                    select(MaintenanceRecord)
+                    .where(
+                        MaintenanceRecord.company_id == self.company_id,
+                        MaintenanceRecord.vehicle_id.in_(sched_vids),
+                    )
+                    .order_by(
+                        func.coalesce(
+                            MaintenanceRecord.completed_date,
+                            MaintenanceRecord.scheduled_date,
+                            MaintenanceRecord.created_at,
+                        ).desc(),
+                        MaintenanceRecord.cost.desc(),
+                    )
+                )
+            ).scalars().all()
+            for row in sched_rows:
+                if row.vehicle_id is not None:
+                    bucket = sched_records_by_vid.setdefault(row.vehicle_id, [])
+                    if len(bucket) < 5:
+                        bucket.append(row)
+
+        maint_entries: List[Tuple[EvidenceGroundedFinding, Sequence[Any], Callable[[Any], str]]] = []
+        for f in top_findings:
+            if f.finding_id in repeat_records_by_fid:
+                recs = repeat_records_by_fid[f.finding_id]
+            elif f.finding_id.startswith(("FIND-MAINT-OVERDUE-", "FIND-MAINT-DUE-SOON-")) and f.entity_id and str(f.entity_id).isdigit():
+                recs = sched_records_by_vid.get(int(f.entity_id), [])
+            else:
+                recs = []
+            if recs:
+                maint_entries.append((f, recs[:5], lambda r: f"Maint · {r.service_type or r.business_id}"))
+
+        if maint_entries:
+            await self._attach_entity_citations(
+                maint_entries,
+                EntityType.MAINTENANCE,
+                lambda r: [k for k in (getattr(r, "business_id", None), str(getattr(r, "id", ""))) if k],
+            )
+
         return MaintenancePrioritiesResponse(
             company_id=self.company_id,
             total_overdue=total_overdue,
             total_due_soon=total_due_soon,
             total_repeat_issues=total_repeat,
-            findings=findings[:limit],
+            findings=top_findings,
             limitations="Evaluated using vehicle odometer thresholds, scheduled dates, and recorded maintenance history."
         )
 
@@ -765,11 +1080,18 @@ class FleetIntelligenceEngine:
         trips = (await session.execute(query)).scalars().all()
 
         findings: List[EvidenceGroundedFinding] = []
+        finding_trip_map: Dict[str, Trip] = {}
+        finding_rank_meta: Dict[str, Tuple[float, float]] = {}
         delayed_trips_count = 0
         distance_anomalies_count = 0
         unclosed_trips_count = 0
 
         for t in trips:
+            p_start_ts = 0.0
+            if t.planned_start_time:
+                ps_utc = t.planned_start_time.replace(tzinfo=timezone.utc) if t.planned_start_time.tzinfo is None else t.planned_start_time
+                p_start_ts = ps_utc.timestamp()
+
             # 1. Departure Delay check
             if t.status == TripStatus.CREATED and t.planned_start_time:
                 p_start = t.planned_start_time.replace(tzinfo=timezone.utc) if t.planned_start_time.tzinfo is None else t.planned_start_time
@@ -777,8 +1099,11 @@ class FleetIntelligenceEngine:
                     delay_hrs = round((now - p_start).total_seconds() / 3600.0, 1)
                     delayed_trips_count += 1
                     severity = FindingSeverity.CRITICAL if delay_hrs >= 4.0 else FindingSeverity.HIGH if delay_hrs >= self.trip_delay_hours else FindingSeverity.MEDIUM
+                    fid = f"FIND-TRIP-DEP-DELAY-{t.id}"
+                    finding_trip_map[fid] = t
+                    finding_rank_meta[fid] = (float(delay_hrs), p_start_ts)
                     findings.append(EvidenceGroundedFinding(
-                        finding_id=f"FIND-TRIP-DEP-DELAY-{t.id}",
+                        finding_id=fid,
                         category=FindingCategory.TRIP_OPERATIONS,
                         severity=severity,
                         title=f"Dispatch Delay: {t.trip_id} ({delay_hrs}h overdue)",
@@ -810,8 +1135,11 @@ class FleetIntelligenceEngine:
                     delay_hrs = round((now - p_end).total_seconds() / 3600.0, 1)
                     delayed_trips_count += 1
                     severity = FindingSeverity.CRITICAL if delay_hrs >= 6.0 else FindingSeverity.HIGH if delay_hrs >= self.trip_delay_hours else FindingSeverity.MEDIUM
+                    fid = f"FIND-TRIP-ARR-DELAY-{t.id}"
+                    finding_trip_map[fid] = t
+                    finding_rank_meta[fid] = (float(delay_hrs), p_start_ts)
                     findings.append(EvidenceGroundedFinding(
-                        finding_id=f"FIND-TRIP-ARR-DELAY-{t.id}",
+                        finding_id=fid,
                         category=FindingCategory.TRIP_OPERATIONS,
                         severity=severity,
                         title=f"Arrival Delayed: {t.trip_id} (+{delay_hrs}h)",
@@ -835,8 +1163,11 @@ class FleetIntelligenceEngine:
                 if abs(diff_pct) >= self.trip_dist_dev_pct:
                     distance_anomalies_count += 1
                     severity = FindingSeverity.HIGH if abs(diff_pct) >= 25.0 else FindingSeverity.MEDIUM
+                    fid = f"FIND-TRIP-DIST-DEV-{t.id}"
+                    finding_trip_map[fid] = t
+                    finding_rank_meta[fid] = (abs(float(diff_pct)), p_start_ts)
                     findings.append(EvidenceGroundedFinding(
-                        finding_id=f"FIND-TRIP-DIST-DEV-{t.id}",
+                        finding_id=fid,
                         category=FindingCategory.TRIP_OPERATIONS,
                         severity=severity,
                         title=f"Route Distance Deviation: {t.trip_id} ({diff_pct:+.1f}%)",
@@ -861,8 +1192,11 @@ class FleetIntelligenceEngine:
                 duration_hrs = (now - act_start).total_seconds() / 3600.0
                 if duration_hrs >= 48.0:
                     unclosed_trips_count += 1
+                    fid = f"FIND-TRIP-UNCLOSED-{t.id}"
+                    finding_trip_map[fid] = t
+                    finding_rank_meta[fid] = (float(duration_hrs), p_start_ts)
                     findings.append(EvidenceGroundedFinding(
-                        finding_id=f"FIND-TRIP-UNCLOSED-{t.id}",
+                        finding_id=fid,
                         category=FindingCategory.TRIP_OPERATIONS,
                         severity=FindingSeverity.HIGH,
                         title=f"Prolonged Unclosed Trip: {t.trip_id} ({int(duration_hrs / 24)}d in progress)",
@@ -880,12 +1214,35 @@ class FleetIntelligenceEngine:
                         limitations="Driver may have delivered cargo but neglected to mark completion on mobile app."
                     ))
 
-        # Sort findings: CRITICAL > HIGH > MEDIUM > LOW
+        # Sort findings: CRITICAL > HIGH > MEDIUM > LOW, then magnitude / planned_start_time DESC
         findings.sort(key=lambda f: (
             0 if f.severity == FindingSeverity.CRITICAL else
             1 if f.severity == FindingSeverity.HIGH else
-            2 if f.severity == FindingSeverity.MEDIUM else 3
+            2 if f.severity == FindingSeverity.MEDIUM else 3,
+            -finding_rank_meta.get(f.finding_id, (0.0, 0.0))[0],
+            -finding_rank_meta.get(f.finding_id, (0.0, 0.0))[1],
         ))
+
+        top_findings = findings[:limit]
+        trip_entries: List[Tuple[EvidenceGroundedFinding, Sequence[Any], Callable[[Any], str]]] = [
+            (f, [finding_trip_map[f.finding_id]], lambda tr: f"Trip · {getattr(tr, 'business_id', None) or tr.trip_id}")
+            for f in top_findings
+            if f.finding_id in finding_trip_map
+        ]
+        if trip_entries:
+            await self._attach_entity_citations(
+                trip_entries,
+                EntityType.TRIP,
+                lambda tr: [
+                    k
+                    for k in (
+                        getattr(tr, "business_id", None),
+                        getattr(tr, "trip_id", None),
+                        str(getattr(tr, "id", "")),
+                    )
+                    if k
+                ],
+            )
 
         return TripPerformanceAnalysis(
             company_id=self.company_id,
@@ -894,7 +1251,7 @@ class FleetIntelligenceEngine:
             delayed_trips_count=delayed_trips_count,
             distance_anomalies_count=distance_anomalies_count,
             unclosed_trips_count=unclosed_trips_count,
-            findings=findings[:limit],
+            findings=top_findings,
             limitations="Analyzed against scheduled departure/arrival timestamps and planned route distances."
         )
 

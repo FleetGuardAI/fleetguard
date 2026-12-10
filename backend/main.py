@@ -27,6 +27,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from utils.rate_limiter import limiter
 from utils.security_headers import SecurityHeadersMiddleware
+from utils.auth_cookies import enforce_double_submit_csrf
 
 # --- Structured Request-ID Correlation Logging ---
 request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
@@ -461,6 +462,14 @@ async def request_id_logging_middleware(request: Request, call_next):
         request_id_ctx.reset(token)
 
 
+@app.middleware("http")
+async def csrf_protection_middleware(request: Request, call_next):
+    csrf_error = enforce_double_submit_csrf(request)
+    if csrf_error is not None:
+        return csrf_error
+    return await call_next(request)
+
+
 _CORS_ALLOWED_HEADERS = [
     "Authorization",
     "Content-Type",
@@ -469,6 +478,8 @@ _CORS_ALLOWED_HEADERS = [
     "X-Requested-With",
     "X-Request-Id",
     "X-Client-App",
+    "X-CSRF-Token",
+    "X-Client-Type",
 ]
 _CORS_EXPOSED_HEADERS = ["X-Total-Count", "Content-Disposition", "X-Request-Id"]
 app.add_middleware(

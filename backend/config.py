@@ -4,8 +4,18 @@ Loads settings from environment variables / .env file using Pydantic Settings.
 """
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import field_validator
-from typing import Optional, Any, List
+from pydantic import field_validator, Field
+from typing import Optional, Any, List, Literal
+
+
+def _default_cookie_secure() -> bool:
+    import os
+    import sys
+    if os.environ.get("DEBUG", "").lower() == "true" or os.environ.get("TESTING", "").lower() == "true":
+        return False
+    if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    return True
 
 class Settings(BaseSettings):
     """Central configuration for the FleetGuard backend."""
@@ -35,8 +45,8 @@ class Settings(BaseSettings):
     OCR_PROVIDER: str = "ocr_space"
     OCR_SPACE_API_KEY: Optional[str] = None
     # --- AI Co-Pilot ---
-    COPILOT_MAX_CONTEXT_MESSAGES: int = 20
-    COPILOT_MAX_CONTEXT_TOKENS: int = 4000
+    COPILOT_MAX_CONTEXT_MESSAGES: int = 24
+    COPILOT_MAX_CONTEXT_TOKENS: int = 12000
     COPILOT_ENABLE_SUMMARIZATION: bool = True
     COPILOT_MAX_SUMMARY_TOKENS: int = 250
 
@@ -175,6 +185,14 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60  # 60 minutes (1 hour per FG-SEC-053)
     REMEMBER_ME_EXPIRE_DAYS: int = 30
     PASSWORD_RESET_EXPIRE_MINUTES: int = 30
+
+    # --- HttpOnly Cookie & Double-Submit CSRF Authentication ---
+    AUTH_COOKIE_NAME: str = "fg_access_token"
+    REFRESH_COOKIE_NAME: str = "fg_refresh_token"
+    CSRF_COOKIE_NAME: str = "fg_csrf_token"
+    COOKIE_SECURE: bool = Field(default_factory=_default_cookie_secure)
+    COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+    COOKIE_DOMAIN: Optional[str] = None
 
 
 

@@ -76,12 +76,19 @@ def test_storage_security_isolation(client: TestClient):
     res_url_unauth = client.get(f"/api/v1/events/{event_a_id}/evidence/{evidence_a_id}/url")
     assert res_url_unauth.status_code == 401
 
-    # 6. Upload validation: File size limit (Simulate a large file upload manually using service or endpoint)
-    # We can test invalid MIME type first
+    # 6. Upload validation: File size limit / unsupported MIME type with mandatory expiry metadata satisfied
     files_invalid = {"file": ("test.txt", b"text content", "text/plain")}
-    res_invalid_type = client.post("/api/v1/documents", headers=headers_a, files=files_invalid)
+    res_invalid_type = client.post(
+        "/api/v1/documents",
+        headers=headers_a,
+        data={
+            "is_non_expiring": "true",
+            "non_expiring_justification": "Storage security MIME type validation test",
+        },
+        files=files_invalid,
+    )
     assert res_invalid_type.status_code == 400
-    assert "Unsupported file type" in res_invalid_type.text
+    assert "Unsupported or invalid file content" in res_invalid_type.text
     
     print("Storage Security Tests Passed!")
 

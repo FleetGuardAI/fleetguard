@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import httpx
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 import jwt
 from sqlalchemy import select, update
@@ -28,7 +28,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
-from database import get_db
+from database import bind_request_tenant_sessions, get_db
 from models.auth_session import AuthSession
 from models.company import Company, CompanyStatus
 from models.password_reset_token import PasswordResetToken
@@ -54,9 +54,10 @@ from utils.security import (
     hash_password,
     verify_password,
 )
+from utils.auth_cookies import extract_bearer_or_cookie_token
 
-# OAuth2 bearer scheme — tokenUrl is informational for Swagger UI
-_oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+# OAuth2 bearer scheme — tokenUrl is informational for Swagger UI; auto_error=False allows HttpOnly cookie fallback
+_oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
 
 # ---------------------------------------------------------------------------
@@ -743,11 +744,12 @@ async def reset_password_with_token(
 
 
 async def get_current_user(
-    token: str = Depends(_oauth2_scheme),
+    request: Request,
+    token: Optional[str] = Depends(_oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
     """
-    FastAPI dependency that decodes the Bearer JWT and returns the live User.
+    FastAPI dependency that decodes the Bearer or HttpOnly-cookie JWT and returns the live User.
 
     Usage in a router
     -----------------
@@ -765,8 +767,12 @@ async def get_current_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
 
+    resolved_token = extract_bearer_or_cookie_token(request, token, settings.AUTH_COOKIE_NAME)
+    if not resolved_token:
+        raise _CREDENTIALS_EXCEPTION
+
     try:
-        payload = decode_access_token(token)
+        payload = decode_access_token(resolved_token)
         user_id_str: Optional[str] = payload.get("sub")
         token_jti: Optional[str] = payload.get("jti")
         token_company_id: Optional[int] = payload.get("company_id")
@@ -813,15 +819,17 @@ async def get_current_user(
         )
 
     auth_session.last_seen_at = now
+    await bind_request_tenant_sessions(request, db, user.company_id)
     return user
 
 
 async def get_current_user_allow_inactive(
-    token: str = Depends(_oauth2_scheme),
+    request: Request,
+    token: Optional[str] = Depends(_oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
     """
-    FastAPI dependency that decodes the Bearer JWT and returns the live User.
+    FastAPI dependency that decodes the Bearer or HttpOnly-cookie JWT and returns the live User.
 
     Unlike ``get_current_user``, this variant allows **DRIVER**-role users
     whose ``is_active`` flag is False to pass through.  This is required so
@@ -836,8 +844,12 @@ async def get_current_user_allow_inactive(
         headers={"WWW-Authenticate": "Bearer"},
     )
 
+    resolved_token = extract_bearer_or_cookie_token(request, token, settings.AUTH_COOKIE_NAME)
+    if not resolved_token:
+        raise _CREDENTIALS_EXCEPTION
+
     try:
-        payload = decode_access_token(token)
+        payload = decode_access_token(resolved_token)
         user_id_str: Optional[str] = payload.get("sub")
         token_jti: Optional[str] = payload.get("jti")
         token_company_id: Optional[int] = payload.get("company_id")
@@ -881,6 +893,7 @@ async def get_current_user_allow_inactive(
         )
 
     auth_session.last_seen_at = now
+    await bind_request_tenant_sessions(request, db, user.company_id)
     return user
 
 
@@ -894,6 +907,20 @@ def requires_role(*allowed_roles: UserRole):
             )
         return user
     return role_checker
+
+
+async def _release_read_transaction(db: AsyncSession) -> None:
+    """End read-only transaction before separate UoW sessions write (avoids SQLite locks)."""
+    if getattr(type(db), "__module__", "").startswith("unittest.mock"):
+        return
+    try:
+        if db.in_transaction() and not db.in_nested_transaction():
+            await db.commit()
+    except Exception:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 
 
 def require_permission(*required_perms: str):
@@ -917,6 +944,7 @@ def require_permission(*required_perms: str):
                 metadata={"required_permissions": list(required_perms)},
             )
         if user.role == UserRole.SUPER_ADMIN:
+            await _release_read_transaction(db)
             return user
 
         from services.iam_service import get_user_permission_details, normalize_permission_code
@@ -935,12 +963,7 @@ def require_permission(*required_perms: str):
                 resource_id=str(user.id),
                 metadata={"required_permissions": sorted(needed), "missing_permissions": missing},
             )
-        # Release any read/seed transaction locks before downstream handlers (e.g., separate UoW sessions)
-        if not getattr(type(db), "__module__", "").startswith("unittest.mock"):
-            try:
-                await db.commit()
-            except Exception:
-                await db.rollback()
+        await _release_read_transaction(db)
         return user
 
     return permission_checker
@@ -964,6 +987,7 @@ def require_any_permission(*allowed_perms: str):
                 metadata={"allowed_permissions": list(allowed_perms)},
             )
         if user.role == UserRole.SUPER_ADMIN:
+            await _release_read_transaction(db)
             return user
 
         from services.iam_service import get_user_permission_details, normalize_permission_code
@@ -981,12 +1005,7 @@ def require_any_permission(*allowed_perms: str):
                 resource_id=str(user.id),
                 metadata={"allowed_permissions": sorted(candidates)},
             )
-        # Release any read/seed transaction locks before downstream handlers (e.g., separate UoW sessions)
-        if not getattr(type(db), "__module__", "").startswith("unittest.mock"):
-            try:
-                await db.commit()
-            except Exception:
-                await db.rollback()
+        await _release_read_transaction(db)
         return user
 
     return permission_checker

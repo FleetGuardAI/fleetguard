@@ -271,9 +271,9 @@ async def test_super_admin_unscoped_fuel_access(client: TestClient, db_session: 
     resp = client.get(f"/api/v1/fuel/{tx1.id}", headers={"Authorization": f"Bearer {token_fm}"})
     assert resp.status_code == 404
 
-    # Test C: Driver of Tenant 2 receives 404
+    # Test C: Driver of Tenant 2 is blocked from dashboard fuel endpoints with 403
     resp = client.get(f"/api/v1/fuel/{tx1.id}", headers={"Authorization": f"Bearer {token_dr}"})
-    assert resp.status_code == 404
+    assert resp.status_code == 403
 
     # Test D: Tampered User with SUPER_ADMIN role claim receives 404 (cannot bypass tenant scoping)
     resp = client.get(f"/api/v1/fuel/{tx1.id}", headers={"Authorization": f"Bearer {token_tampered}"})

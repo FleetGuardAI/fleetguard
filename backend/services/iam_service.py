@@ -461,8 +461,6 @@ async def get_user_permission_details(user: User, db: AsyncSession) -> dict[str,
             "hierarchy_level": spec["hierarchy_level"] if spec else 50,
         }
 
-    _, role_by_code = await ensure_company_iam_seeded(user.company_id, db)
-
     role_ids: set[int] = set()
     if getattr(user, "primary_role_id", None):
         role_ids.add(user.primary_role_id)
@@ -490,31 +488,56 @@ async def get_user_permission_details(user: User, db: AsyncSession) -> dict[str,
             )
         )
         active_roles = roles_res.scalars().all()
+        active_role_ids: list[int] = []
         for r in active_roles:
+            active_role_ids.append(r.id)
             if r.id == getattr(user, "primary_role_id", None) or role_code is None:
                 role_code = r.code
                 role_name = r.name
             hierarchy_level = max(hierarchy_level, r.hierarchy_level)
-            for rp in r.role_permissions:
-                if rp.permission:
-                    inherited.add(rp.permission.code)
+        if active_role_ids:
+            rp_res = await db.execute(
+                select(RbacPermission.code)
+                .join(TenantRolePermission, TenantRolePermission.permission_id == RbacPermission.id)
+                .where(TenantRolePermission.role_id.in_(active_role_ids))
+            )
+            inherited.update(rp_res.scalars().all())
 
     # Legacy enum fallback when existing account has not been assigned primary_role_id yet
     if not role_ids:
         mapped_code = ROLE_ENUM_TO_TENANT_CODE.get(user.role)
         if user.role == UserRole.SUPER_ADMIN:
             mapped_code = "COMPANY_OWNER"
-        if mapped_code and mapped_code in role_by_code:
-            fallback_role = role_by_code[mapped_code]
-            role_code = fallback_role.code
-            role_name = fallback_role.name
-            hierarchy_level = fallback_role.hierarchy_level
-            if fallback_role.code == "COMPANY_OWNER":
-                inherited.update(ALL_PERMISSION_CODES)
+        if mapped_code:
+            db_role_res = await db.execute(
+                select(TenantRole).where(
+                    TenantRole.company_id == user.company_id,
+                    TenantRole.code == mapped_code,
+                    TenantRole.is_active == True,
+                )
+            )
+            fallback_role = db_role_res.scalar_one_or_none()
+            if fallback_role is not None:
+                role_code = fallback_role.code
+                role_name = fallback_role.name
+                hierarchy_level = fallback_role.hierarchy_level
+                if fallback_role.code == "COMPANY_OWNER":
+                    inherited.update(ALL_PERMISSION_CODES)
+                else:
+                    rp_res = await db.execute(
+                        select(RbacPermission.code)
+                        .join(TenantRolePermission, TenantRolePermission.permission_id == RbacPermission.id)
+                        .where(TenantRolePermission.role_id == fallback_role.id)
+                    )
+                    inherited.update(rp_res.scalars().all())
             else:
-                for rp in fallback_role.role_permissions:
-                    if rp.permission:
-                        inherited.add(rp.permission.code)
+                # Pure in-memory fallback when company IAM roles are not seeded yet (avoids writes in GET dependencies)
+                spec = next((r for r in PREDEFINED_ROLES if r["code"] == mapped_code), None)
+                if spec is not None:
+                    role_code = spec["code"]
+                    role_name = spec["name"]
+                    hierarchy_level = spec["hierarchy_level"]
+                    inherited.update(spec["permissions"])
 
     # Owner guarantee (except explicit user DENY overrides)
     if user.role == UserRole.COMPANY_ADMIN or role_code == "COMPANY_OWNER":
@@ -522,20 +545,20 @@ async def get_user_permission_details(user: User, db: AsyncSession) -> dict[str,
         hierarchy_level = max(hierarchy_level, 100)
 
     ov_res = await db.execute(
-        select(UserPermissionOverride).where(
+        select(UserPermissionOverride.effect, RbacPermission.code)
+        .join(RbacPermission, RbacPermission.id == UserPermissionOverride.permission_id)
+        .where(
             UserPermissionOverride.user_id == user.id,
             UserPermissionOverride.company_id == user.company_id,
         )
     )
     grants: set[str] = set()
     denies: set[str] = set()
-    for ov in ov_res.scalars().all():
-        if not ov.permission:
-            continue
-        if ov.effect == "GRANT":
-            grants.add(ov.permission.code)
-        elif ov.effect == "DENY":
-            denies.add(ov.permission.code)
+    for effect, perm_code in ov_res.all():
+        if effect == "GRANT":
+            grants.add(perm_code)
+        elif effect == "DENY":
+            denies.add(perm_code)
 
     effective = sorted((inherited | grants) - denies)
     return {

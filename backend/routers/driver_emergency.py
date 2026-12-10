@@ -222,8 +222,8 @@ async def request_assistance(
     db.add(initial_msg)
     from services.audit_service import record_driver_audit_event
     await record_driver_audit_event(
-        db, driver=driver, action="SOS_TRIGGERED", category="AUTH_SECURITY",
-        resource_type="EMERGENCY_SOS", resource_id=str(sos.id), resource_name=ticket_code,
+        db, driver=driver, action="DRIVER_ASSISTANCE_REQUESTED", category="AUTH_SECURITY",
+        resource_type="SUPPORT_TICKET", resource_id=str(ticket.id), resource_name=ticket_code,
         new_value={"vehicle_id": payload.vehicle_id, "trip_id": payload.trip_id},
     )
 

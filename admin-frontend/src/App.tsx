@@ -11,8 +11,15 @@ import AuditLogs from './pages/AuditLogs';
 import type { ReactElement } from 'react';
 
 function ProtectedRoute({ children }: { children: ReactElement }) {
-  const { token } = useAuth();
-  if (!token) {
+  const { isAuthenticated, isLoading } = useAuth();
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600 text-sm">
+        Verifying session...
+      </div>
+    );
+  }
+  if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
   return children;

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ShieldAlert, AlertTriangle, AlertCircle, Info,
@@ -6,6 +6,32 @@ import {
   Compass, Database
 } from 'lucide-react';
 import { cn } from '@/utils/cn';
+import CitationChip from '@/components/shared/CitationChip';
+import FindingResolutionPopover from '@/components/shared/FindingResolutionPopover';
+
+const CATEGORY_TO_DOMAIN = {
+  FUEL_EFFICIENCY: 'fuel',
+  MAINTENANCE: 'maintenance',
+  TRIP_OPERATIONS: 'trip',
+};
+
+function stripUntrustedTags(text) {
+  if (!text) return '';
+  return String(text).replace(/<\/?untrusted_fleet_data[^>]*>/gi, '').trim();
+}
+
+function deriveFindingKey(finding) {
+  if (finding?.finding_key) return finding.finding_key;
+  if (!finding?.finding_id) return null;
+  const cat = String(finding.category || 'FLEET_HEALTH').toUpperCase();
+  const domain = CATEGORY_TO_DOMAIN[cat] || cat.toLowerCase();
+  const eid = finding.entity_id
+    ? String(finding.entity_id)
+    : domain === 'maintenance' || domain === 'trip'
+    ? finding.finding_id
+    : 'fleet';
+  return `${domain}:${eid}:${finding.finding_id}`;
+}
 
 const CATEGORY_ICONS = {
   FLEET_HEALTH: ShieldAlert,
@@ -15,16 +41,36 @@ const CATEGORY_ICONS = {
   DATA_QUALITY: Database
 };
 
-export default function IntelligenceFindingCard({ finding, onAction }) {
+export default function IntelligenceFindingCard({
+  finding,
+  onAction,
+  citationsByRef = {},
+  onSelectCitation,
+}) {
   const navigate = useNavigate();
+  const [localResolution, setLocalResolution] = useState(null);
   if (!finding) return null;
+
+  const findingKey = deriveFindingKey(finding);
+  const categoryKey = (finding.category || 'FLEET_HEALTH').toUpperCase();
+  const resolvedDomain = CATEGORY_TO_DOMAIN[categoryKey] || 'fuel';
+  const priorNote = stripUntrustedTags(finding.prior_resolution?.reason_note);
+  const activeContextNote = stripUntrustedTags(finding.resolution_context?.reason_note);
+  const effectiveStatus = localResolution?.status || finding.resolution_context?.status;
+
+  const citationLookupValues = Object.values(citationsByRef || {});
+  const resolvedCitations = (finding.citations || [])
+    .filter((c) => c && c.event_id)
+    .map((c) => {
+      const matched = citationLookupValues.find((item) => item?.event_id === c.event_id);
+      return matched ? { ...c, ...matched } : c;
+    });
 
   const severity = (finding.severity || 'INFO').toUpperCase();
   const isCrit = severity === 'CRITICAL';
   const isHigh = severity === 'HIGH';
   const isMed = severity === 'MEDIUM';
 
-  const categoryKey = (finding.category || 'FLEET_HEALTH').toUpperCase();
   const CategoryIcon = CATEGORY_ICONS[categoryKey] || ShieldAlert;
 
   const handleHandoff = () => {
@@ -73,13 +119,45 @@ export default function IntelligenceFindingCard({ finding, onAction }) {
                 {finding.entity_name}
               </span>
             )}
+
+            {finding.follow_up_due && (
+              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
+                Follow-up Due
+              </span>
+            )}
+
+            {effectiveStatus && (
+              <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                {effectiveStatus}
+              </span>
+            )}
           </div>
 
           <h4 className="text-xs font-bold text-content pt-0.5 leading-snug">
             {finding.title}
           </h4>
         </div>
+
+        <FindingResolutionPopover
+          findingKey={findingKey}
+          domain={resolvedDomain}
+          entityType={finding.entity_type}
+          entityId={finding.entity_id}
+          onResolved={(_saved, payload) => setLocalResolution(payload)}
+        />
       </div>
+
+      {finding.follow_up_due && priorNote && (
+        <p className="text-[11px] text-purple-900 bg-purple-50/80 border border-purple-200 rounded-lg px-2.5 py-1.5">
+          Snoozed earlier (&apos;{priorNote}&apos;) — snooze expired and issue is still active.
+        </p>
+      )}
+
+      {!finding.follow_up_due && (localResolution?.reason_note || activeContextNote) && (
+        <p className="text-[11px] text-content-secondary bg-white/80 border border-border/70 rounded-lg px-2.5 py-1">
+          Note: {localResolution?.reason_note || activeContextNote}
+        </p>
+      )}
 
       {/* Summary Narrative */}
       <p className="text-xs text-content-secondary leading-relaxed">
@@ -112,11 +190,25 @@ export default function IntelligenceFindingCard({ finding, onAction }) {
             <span className="font-medium text-content-secondary">{finding.observation_period}</span>
           </div>
         )}
-        {finding.evidence_records?.length > 0 && (
-          <div className="text-[10px] flex items-center gap-1">
-            <CheckCircle2 className="w-3 h-3 text-emerald-500 flex-shrink-0" />
-            <span className="truncate">Evidence: {finding.evidence_records.join('; ')}</span>
+        {resolvedCitations.length > 0 ? (
+          <div className="text-[10px] flex items-center gap-1.5 flex-wrap pt-0.5">
+            <span className="font-medium text-content-muted">Evidence:</span>
+            {resolvedCitations.map((cit, idx) => (
+              <CitationChip
+                key={cit.event_id || cit.ref || idx}
+                citation={cit}
+                variant="card"
+                onClick={onSelectCitation}
+              />
+            ))}
           </div>
+        ) : (
+          finding.evidence_records?.length > 0 && (
+            <div className="text-[10px] flex items-center gap-1">
+              <CheckCircle2 className="w-3 h-3 text-emerald-500 flex-shrink-0" />
+              <span className="truncate">Evidence: {finding.evidence_records.join('; ')}</span>
+            </div>
+          )
         )}
       </div>
 

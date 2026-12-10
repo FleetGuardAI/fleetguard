@@ -1,4 +1,4 @@
-import api from './client';
+import api, { uploadAuthenticatedFormData } from './client';
 
 /**
  * Normalize a raw backend Vehicle response to the UI structure.
@@ -203,31 +203,6 @@ export async function uploadVehicleDocument(vehicleId, documentType, file) {
   const formData = new FormData();
   formData.append('file', file);
   formData.append('document_type', documentType);
-
-  const API_BASE = import.meta.env.VITE_API_URL || '/api';
-  const localToken = localStorage.getItem('fleetguard_token');
-  const sessionToken = sessionStorage.getItem('fleetguard_token');
-  const token = localToken || sessionToken;
-  const tokenType = localToken
-    ? localStorage.getItem('fleetguard_token_type') || 'bearer'
-    : sessionStorage.getItem('fleetguard_token_type') || 'bearer';
-
-  const headers = {};
-  if (token) {
-    headers['Authorization'] = `${tokenType} ${token}`;
-  }
-
-  const response = await fetch(`${API_BASE}/v1/vehicles/${vehicleId}/upload-document`, {
-    method: 'POST',
-    headers,
-    body: formData,
-  });
-
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ detail: response.statusText }));
-    throw new Error(error.detail || `Upload failed: HTTP ${response.status}`);
-  }
-
-  return response.json();
+  return await uploadAuthenticatedFormData(`/v1/vehicles/${vehicleId}/upload-document`, formData, 'Upload failed');
 }
 

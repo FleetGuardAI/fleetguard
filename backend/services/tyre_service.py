@@ -17,6 +17,7 @@ from models.tyre_domain import (
     LifecycleEventCategory
 )
 from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
+from repositories.operational_event_repository import parse_optional_uuid
 from repositories.tyre_repository import TyreRepository
 
 
@@ -236,7 +237,8 @@ class TyreService:
                     receipt_reference=p_invoice,
                     company_id=company_id,
                     origin_type="verified_event",
-                    origin_id=origin_id
+                    origin_id=origin_id,
+                    operational_event_id=parse_optional_uuid(origin_id),
                 )
                 await self.uow.repositories.expense.upsert_expense(exp)
 
@@ -540,7 +542,8 @@ class TyreService:
                     receipt_reference=payload.get("receipt_reference") or payload.get("invoice_number"),
                     company_id=company_id,
                     origin_type="verified_event",
-                    origin_id=origin_id
+                    origin_id=origin_id,
+                    operational_event_id=parse_optional_uuid(origin_id),
                 )
                 await self.uow.repositories.expense.upsert_expense(exp)
 
@@ -599,7 +602,8 @@ class TyreService:
                     company_id=company_id,
                     vehicle_id=tyre.current_vehicle_id,
                     origin_type="verified_event",
-                    origin_id=origin_id
+                    origin_id=origin_id,
+                    operational_event_id=parse_optional_uuid(origin_id),
                 )
                 await self.uow.repositories.expense.upsert_expense(exp)
 

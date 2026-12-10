@@ -575,8 +575,6 @@ export default function Login() {
           <Button
             type="button"
             onClick={() => {
-              localStorage.setItem('fleetguard_token', 'test-token');
-              localStorage.setItem('fleetguard_token_type', 'bearer');
               localStorage.setItem('fleetguard_user', JSON.stringify({
                 name: 'Test Admin',
                 role: 'admin',

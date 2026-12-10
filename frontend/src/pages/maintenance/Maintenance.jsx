@@ -325,9 +325,8 @@ export default function Maintenance() {
   const handleExportInventoryCsv = () => {
     const rawBase = (import.meta.env.VITE_API_URL || '/api').trim().replace(/\/+$/, '');
     const apiBase = rawBase && !rawBase.endsWith('/api') ? `${rawBase}/api` : (rawBase || '/api');
-    const token = localStorage.getItem('fleetguard_token') || sessionStorage.getItem('fleetguard_token');
     fetch(`${apiBase}/v1/maintenance/inventory/export`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include',
     })
       .then(r => r.blob())
       .then(blob => {

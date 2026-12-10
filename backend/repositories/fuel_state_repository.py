@@ -70,7 +70,8 @@ class FuelStateRepository:
             existing.current_level = state.current_level
             existing.source = state.source
             existing.reliability = state.reliability
-            existing.last_operational_event_id = state.last_operational_event_id
+            if state.last_operational_event_id is not None:
+                existing.last_operational_event_id = state.last_operational_event_id
             await self.db.flush()
             return existing
         else:

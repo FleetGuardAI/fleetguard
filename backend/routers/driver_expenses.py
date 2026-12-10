@@ -17,7 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db, get_uow
 from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus, PaymentStatus, VerificationStatus
-from models.operational_event import EventType, CaptureMethod, EntityType
+from models.operational_event import (
+    EventType,
+    CaptureMethod,
+    EntityType,
+    VerificationStatus as OESVerificationStatus,
+)
+from repositories.operational_event_repository import OperationalEventRepository
 from models.driver_domain import Driver
 from services.auth_service import get_current_user
 from models.user import User, UserRole
@@ -406,16 +412,41 @@ async def create_expense(
     if payload.is_full_tank is not None:
         meta["is_full_tank"] = payload.is_full_tank
 
+    business_id = f"EXP-{uuid.uuid4().hex[:10].upper()}"
+    occurred_at = datetime.now(timezone.utc)
+    title = payload.title or payload.description or f"{cat_enum.value.replace('_', ' ').title()} Claim"
+
+    op_event = await OperationalEventRepository(db).record_in_transaction(
+        company_id=target_driver.company_id,
+        event_type=EventType.EXPENSE_ADDED,
+        entity_type=EntityType.EXPENSE,
+        entity_id=business_id,
+        occurred_at=occurred_at,
+        capture_method=CaptureMethod.MANUAL_ENTRY,
+        verification_status=OESVerificationStatus.PENDING,
+        created_by=f"driver_{target_driver.id}",
+        payload={
+            "business_id": business_id,
+            "category": cat_enum.value,
+            "amount": payload.amount,
+            "currency": "INR",
+            "vehicle_id": payload.vehicle_id,
+            "driver_id": target_driver.id,
+            "trip_id": payload.trip_id,
+        },
+        notes=payload.description or title,
+    )
+
     expense = Expense(
-        business_id=f"EXP-{uuid.uuid4().hex[:10].upper()}",
+        business_id=business_id,
         category=cat_enum,
-        title=payload.title or payload.description or f"{cat_enum.value.replace('_', ' ').title()} Claim",
+        title=title,
         amount=payload.amount,
         currency="INR",
         status=ExpenseStatus.PENDING,
         payment_status=PaymentStatus.UNPAID,
         verification_status=VerificationStatus.OCR_SUCCESS if receipt_ref else VerificationStatus.UNVERIFIED,
-        expense_date=datetime.now(timezone.utc),
+        expense_date=occurred_at,
         description=payload.description or payload.title,
         receipt_reference=receipt_ref,
         vehicle_id=payload.vehicle_id,
@@ -432,6 +463,7 @@ async def create_expense(
         idempotency_key=payload.idempotency_key.strip() if payload.idempotency_key else None,
         origin_type="driver_app",
         origin_id=f"driver_{target_driver.id}",
+        operational_event_id=op_event.id,
     )
 
     db.add(expense)

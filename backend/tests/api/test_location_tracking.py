@@ -36,17 +36,19 @@ def other_owner_user():
 @pytest.mark.asyncio
 async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user):
     from main import app
+
+    # 1. Setup Company, Vehicle, Driver, Trip, and GPS Points with dynamic IDs
+    comp = Company(company_name="Fleet 10 Logistics", owner_name="Fleet Owner 101", mobile_number="+919876543210")
+    db_session.add(comp)
+    await db_session.flush()
+
+    mock_owner_user.company_id = comp.id
     app.dependency_overrides[get_current_user] = lambda: mock_owner_user
 
-    # 1. Setup Company, Vehicle, Driver, Trip, and GPS Points in company 10
-    comp = Company(id=10, company_name="Fleet 10 Logistics", owner_name="Fleet Owner 101", mobile_number="+919876543210")
-    db_session.add(comp)
-
     driver = Driver(
-        id=501,
         name="Ramesh Sharma",
         phone_number="+919876543211",
-        company_id=10,
+        company_id=comp.id,
         status=DriverStatus.ACTIVE,
         duty_status=DutyStatus.ON_DUTY,
         last_known_lat=30.4061,
@@ -54,33 +56,24 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
         last_location_at=datetime(2026, 9, 22, 18, 30, 0, tzinfo=timezone.utc),
     )
     db_session.add(driver)
+    await db_session.flush()
 
     vehicle = Vehicle(
-        id=601,
         registration_number="HR26DX1234",
         make="Tata",
         model="Signa",
-        company_id=10,
-        assigned_driver_id=501,
+        company_id=comp.id,
+        assigned_driver_id=driver.id,
         status=VehicleStatus.ACTIVE
     )
     db_session.add(vehicle)
-    trip_vehicle = Vehicle(
-        id=602,
-        registration_number="HR26DX5678",
-        make="Ashok Leyland",
-        model="Ecomet",
-        company_id=10,
-        status=VehicleStatus.ACTIVE,
-    )
-    db_session.add(trip_vehicle)
+    await db_session.flush()
 
     trip = Trip(
-        id=701,
         trip_id="TRP-TEST-001",
-        driver_id=501,
-        vehicle_id=602,
-        company_id=10,
+        driver_id=driver.id,
+        vehicle_id=vehicle.id,
+        company_id=comp.id,
         status=TripStatus.IN_PROGRESS,
         origin_location="Delhi Gateway",
         destination_location="Dehradun Hub",
@@ -89,14 +82,14 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
         route_distance_km=250.0,
     )
     db_session.add(trip)
+    await db_session.flush()
 
     # Add 5 GPS points
     t0 = datetime(2026, 9, 22, 18, 5, 0, tzinfo=timezone.utc)
     for i in range(5):
         pt = DriverLocation(
-            id=800 + i,
-            driver_id=501,
-            company_id=10,
+            driver_id=driver.id,
+            company_id=comp.id,
             latitude=30.4000 + i * 0.002,
             longitude=77.9600 + i * 0.002,
             speed=12.5 + i,  # m/s (~45-55 km/h)
@@ -108,39 +101,48 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
         )
         db_session.add(pt)
 
-    await db_session.commit()
+    await db_session.flush()
 
     # --- Test 1: List tracking drivers ---
     res_drivers = client.get("/api/v1/tracking/drivers")
     assert res_drivers.status_code == 200
     drivers_data = res_drivers.json()
     assert len(drivers_data) >= 1
-    d_match = next((d for d in drivers_data if d["id"] == 501), None)
+    d_match = next((d for d in drivers_data if d["id"] == driver.id), None)
     assert d_match is not None
     assert d_match["name"] == "Ramesh Sharma"
-    assert d_match["vehicle_registration"] == "HR26DX5678"
+    assert d_match["vehicle_registration"] == "HR26DX1234"
     assert d_match["total_trips"] == 1
     assert d_match["gps_point_count"] == 5
 
-    res_live = client.get("/api/v1/tracking/driver/501/live")
+    res_live = client.get(f"/api/v1/tracking/driver/{driver.id}/live")
     assert res_live.status_code == 200
-    assert res_live.json()["vehicle_id"] == 602
-    assert res_live.json()["vehicle_registration"] == "HR26DX5678"
+    assert res_live.json()["vehicle_id"] == vehicle.id
+    assert res_live.json()["vehicle_registration"] == "HR26DX1234"
     assert res_live.json()["trip_id"] == "TRP-TEST-001"
 
+    vehicle_2 = Vehicle(
+        registration_number="HR26DX9999",
+        make="Tata",
+        model="Prima",
+        company_id=comp.id,
+        status=VehicleStatus.ACTIVE,
+    )
+    db_session.add(vehicle_2)
+    await db_session.flush()
+
     ambiguous_trip = Trip(
-        id=702,
         trip_id="TRP-TEST-AMBIGUOUS",
-        driver_id=501,
-        vehicle_id=601,
-        company_id=10,
+        driver_id=driver.id,
+        vehicle_id=vehicle_2.id,
+        company_id=comp.id,
         status=TripStatus.IN_PROGRESS,
         actual_start_time=datetime(2026, 9, 22, 18, 1, 0, tzinfo=timezone.utc),
     )
     db_session.add(ambiguous_trip)
     await db_session.commit()
 
-    res_ambiguous_live = client.get("/api/v1/tracking/driver/501/live")
+    res_ambiguous_live = client.get(f"/api/v1/tracking/driver/{driver.id}/live")
     assert res_ambiguous_live.status_code == 200
     assert res_ambiguous_live.json()["vehicle_id"] is None
     assert res_ambiguous_live.json()["trip_id"] is None
@@ -148,7 +150,7 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
     res_ambiguous_drivers = client.get("/api/v1/tracking/drivers")
     assert res_ambiguous_drivers.status_code == 200
     ambiguous_driver = next(
-        d for d in res_ambiguous_drivers.json() if d["id"] == 501
+        d for d in res_ambiguous_drivers.json() if d["id"] == driver.id
     )
     assert ambiguous_driver["vehicle_id"] is None
     assert ambiguous_driver["vehicle_registration"] is None
@@ -157,17 +159,17 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
     await db_session.commit()
 
     # --- Test 2: List driver trips ---
-    res_trips = client.get(f"/api/v1/tracking/driver/501/trips")
+    res_trips = client.get(f"/api/v1/tracking/driver/{driver.id}/trips")
     assert res_trips.status_code == 200
     trips_data = res_trips.json()
     assert len(trips_data) == 1
     assert trips_data[0]["trip_id"] == "TRP-TEST-001"
-    assert trips_data[0]["vehicle_registration"] == "HR26DX5678"
+    assert trips_data[0]["vehicle_registration"] == "HR26DX1234"
     assert trips_data[0]["gps_point_count"] == 5
     assert trips_data[0]["has_gps_data"] is True
 
     # --- Test 3: Get paginated locations chronologically ---
-    res_locs = client.get(f"/api/v1/tracking/driver/501/locations?trip_id=TRP-TEST-001")
+    res_locs = client.get(f"/api/v1/tracking/driver/{driver.id}/locations?trip_id=TRP-TEST-001")
     assert res_locs.status_code == 200
     locs_data = res_locs.json()
     assert locs_data["total_points"] == 5
@@ -180,7 +182,7 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
     assert locs_data["bounds"] is not None
 
     # --- Test 4: Driver analytics ---
-    res_analytics = client.get(f"/api/v1/tracking/driver/501/analytics?trip_id=TRP-TEST-001")
+    res_analytics = client.get(f"/api/v1/tracking/driver/{driver.id}/analytics?trip_id=TRP-TEST-001")
     assert res_analytics.status_code == 200
     analytics_data = res_analytics.json()
     assert analytics_data["total_trips"] == 1
@@ -189,7 +191,7 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
     assert analytics_data["average_speed_kmh"] > 0
 
     # --- Test 5: Route history by numeric ID ---
-    res_route = client.get(f"/api/v1/tracking/trip/701/route")
+    res_route = client.get(f"/api/v1/tracking/trip/{trip.id}/route")
     assert res_route.status_code == 200
     route_data = res_route.json()
     assert len(route_data) == 5
@@ -207,32 +209,31 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
     res_api_alias = client.get("/api/tracking/drivers")
     assert res_api_alias.status_code == 200
 
-    res_v1_trips = client.get(f"/v1/tracking/driver/501/trips")
+    res_v1_trips = client.get(f"/v1/tracking/driver/{driver.id}/trips")
     assert res_v1_trips.status_code == 200
     assert len(res_v1_trips.json()) == 1
 
-    res_v1_locs = client.get(f"/v1/tracking/driver/501/locations")
+    res_v1_locs = client.get(f"/v1/tracking/driver/{driver.id}/locations")
     assert res_v1_locs.status_code == 200
     assert res_v1_locs.json()["total_points"] == 5
 
     # --- Test 8: Driver with NO trips ---
     driver_empty = Driver(
-        id=502,
         name="Sunil Kumar",
         phone_number="+919876543299",
-        company_id=10,
+        company_id=comp.id,
         status=DriverStatus.ACTIVE,
         duty_status=DutyStatus.OFF_DUTY
     )
     db_session.add(driver_empty)
-    await db_session.commit()
+    await db_session.flush()
 
-    res_empty_trips = client.get("/v1/tracking/driver/502/trips")
+    res_empty_trips = client.get(f"/v1/tracking/driver/{driver_empty.id}/trips")
     assert res_empty_trips.status_code == 200
     assert res_empty_trips.json() == []
 
     # --- Test 9: GPS Range with NO records (future date) ---
-    res_future_locs = client.get("/v1/tracking/driver/501/locations?start_time=2030-01-01T00:00:00Z&end_time=2030-01-02T00:00:00Z")
+    res_future_locs = client.get(f"/v1/tracking/driver/{driver.id}/locations?start_time=2030-01-01T00:00:00Z&end_time=2030-01-02T00:00:00Z")
     assert res_future_locs.status_code == 200
     future_data = res_future_locs.json()
     assert future_data["total_points"] == 0
@@ -243,16 +244,16 @@ async def test_tracking_endpoints_end_to_end(client, db_session, mock_owner_user
         id=999,
         email="other@test.com",
         role=UserRole.COMPANY_ADMIN,
-        company_id=99,
+        company_id=comp.id + 999,
         is_active=True
     )
-    res_forbidden = client.get(f"/api/v1/tracking/driver/501/locations")
+    res_forbidden = client.get(f"/api/v1/tracking/driver/{driver.id}/locations")
     assert res_forbidden.status_code == 404
 
-    res_forbidden_trips = client.get(f"/api/v1/tracking/driver/501/trips")
+    res_forbidden_trips = client.get(f"/api/v1/tracking/driver/{driver.id}/trips")
     assert res_forbidden_trips.status_code == 404
 
-    res_forbidden_v1 = client.get(f"/v1/tracking/driver/501/locations")
+    res_forbidden_v1 = client.get(f"/v1/tracking/driver/{driver.id}/locations")
     assert res_forbidden_v1.status_code == 404
 
     # --- Test 11: Missing/Invalid Authentication returns 401 ---

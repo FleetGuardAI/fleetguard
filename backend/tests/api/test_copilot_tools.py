@@ -322,15 +322,15 @@ async def test_trip_scheduling_validation_and_proposal(db_session):
 
     executor = CopilotToolExecutor(uow=uow, company_id=company_id, user_id="user_admin")
 
-    # Missing destination
+    # Blocked mutation tools must return Permission Denied without creating trips
     res_missing = json.loads(await executor.execute("prepare_trip_proposal", {
         "vehicle_query": "MH04AA9999",
         "origin": "Mumbai",
         "planned_start_time": "2026-10-28T09:00:00"
     }))
-    assert res_missing["status"] == "MISSING_INFORMATION"
+    assert res_missing["error"] == "Permission Denied"
+    assert "strictly read-only mode" in res_missing["detail"]
 
-    # Valid staging
     res_proposal = json.loads(await executor.execute("prepare_trip_proposal", {
         "vehicle_query": "MH04AA9999",
         "driver_query": "Amit Kumar",
@@ -340,18 +340,17 @@ async def test_trip_scheduling_validation_and_proposal(db_session):
         "planned_distance_km": 580.0,
         "revenue": 35000.0
     }))
-    assert res_proposal["status"] == "PROPOSAL_READY"
-    assert res_proposal["requires_confirmation"] is True
-    assert "proposal_id" in res_proposal
+    assert res_proposal["error"] == "Permission Denied"
+    assert "strictly read-only mode" in res_proposal["detail"]
 
-    # Verify NO trip was created in DB yet
+    # Verify NO trip was created in DB
     trips_in_db = (await db_session.execute(select(Trip).where(Trip.company_id == company_id))).scalars().all()
     assert len(trips_in_db) == 0
 
 
 @pytest.mark.asyncio
 async def test_trip_confirmation_and_idempotency(db_session):
-    """Test 8: Confirmed trip creates verified database record, duplicate confirmation is idempotent."""
+    """Test 8: Both prepare_trip_proposal and confirm_trip_execution are blocked in read-only mode."""
     company_id = 302
     v = Vehicle(registration_number="GJ01XX1234", make="Eicher", status=VehicleStatus.ACTIVE, company_id=company_id)
     db_session.add(v)
@@ -367,48 +366,26 @@ async def test_trip_confirmation_and_idempotency(db_session):
 
     executor = CopilotToolExecutor(uow=uow, company_id=company_id, user_id="user_admin")
 
-    # 1. Prepare proposal
     prop_res = json.loads(await executor.execute("prepare_trip_proposal", {
         "vehicle_query": "GJ01XX1234",
         "origin": "Ahmedabad",
         "destination": "Surat",
         "planned_start_time": "2026-10-29T06:00:00"
     }))
-    proposal_id = prop_res["proposal_id"]
+    assert prop_res["error"] == "Permission Denied"
 
-    # 2. Confirm execution
     confirm_res = json.loads(await executor.execute("confirm_trip_execution", {
-        "proposal_id": proposal_id
+        "proposal_id": "prop_read_only_blocked"
     }))
-    assert confirm_res["status"] == "SUCCESS"
-    assert confirm_res["verified"] is True
-    assert confirm_res["business_id"].startswith("TRP-")
-    trip_id = confirm_res["trip_id"]
+    assert confirm_res["error"] == "Permission Denied"
 
-    # 3. Verify Trip exists in DB with real ID and status CREATED
-    trip = await db_session.get(Trip, trip_id)
-    assert trip is not None
-    assert trip.status == TripStatus.CREATED
-    assert trip.origin_location == "Ahmedabad"
-    assert trip.destination_location == "Surat"
-    assert trip.vehicle_id == v.id
-
-    # 4. Idempotency Protection: Confirming again returns existing trip without duplicating
-    dup_res = json.loads(await executor.execute("confirm_trip_execution", {
-        "proposal_id": proposal_id
-    }))
-    assert dup_res["status"] == "ALREADY_EXECUTED"
-    assert dup_res["idempotent"] is True
-    assert dup_res["trip_id"] == trip_id
-
-    # Ensure still only 1 trip in database
     total_trips = (await db_session.execute(select(Trip).where(Trip.company_id == company_id))).scalars().all()
-    assert len(total_trips) == 1
+    assert len(total_trips) == 0
 
 
 @pytest.mark.asyncio
 async def test_trip_scheduling_maintenance_constraint(db_session):
-    """Test 9: Vehicle in MAINTENANCE status cannot be proposed or scheduled."""
+    """Test 9: prepare_trip_proposal is blocked by read-only mode even for MAINTENANCE vehicles."""
     company_id = 303
     v_maint = Vehicle(
         registration_number="DL01MAINT01",
@@ -434,13 +411,13 @@ async def test_trip_scheduling_maintenance_constraint(db_session):
         "destination": "Agra",
         "planned_start_time": "2026-10-30T10:00:00"
     }))
-    assert res["status"] == "CONSTRAINT_VIOLATION"
-    assert "MAINTENANCE" in res["error"]
+    assert res["error"] == "Permission Denied"
+    assert "strictly read-only mode" in res["detail"]
 
 
 @pytest.mark.asyncio
 async def test_invalid_arguments_and_unknown_tool(db_session):
-    """Test 10: Unknown tools and invalid arguments return clean, actionable error JSON."""
+    """Test 10: Unknown tools and blocked mutation tools return clean Permission Denied JSON."""
     class MockUoW:
         def __init__(self, s):
             self.session = s
@@ -453,13 +430,13 @@ async def test_invalid_arguments_and_unknown_tool(db_session):
 
     # Unknown tool
     res = json.loads(await executor.execute("non_existent_tool_name", {}))
-    assert "error" in res
-    assert "Unknown tool" in res["error"]
+    assert res["error"] == "Permission Denied"
+    assert "strictly read-only mode" in res["detail"]
 
-    # Confirm with no proposal_id
+    # Blocked mutation tool with missing arguments
     res_no_prop = json.loads(await executor.execute("confirm_trip_execution", {}))
-    assert "error" in res_no_prop
-    assert "proposal_id is required" in res_no_prop["error"]
+    assert res_no_prop["error"] == "Permission Denied"
+    assert "strictly read-only mode" in res_no_prop["detail"]
 
 
 @pytest.mark.asyncio
@@ -691,7 +668,7 @@ async def test_prepare_trip_proposal_with_available_driver_and_busy_rejection(db
     uow.repositories = RepositoryRegistry(db_session)
     executor = CopilotToolExecutor(uow=uow, company_id=company_id, user_id="user_admin")
 
-    # 1. Propose with driver_query="available"
+    # Read-only boundary blocks prepare_trip_proposal regardless of driver query
     prop_res = json.loads(await executor.execute("prepare_trip_proposal", {
         "vehicle_query": "MH12CD5555",
         "driver_query": "available",
@@ -699,10 +676,9 @@ async def test_prepare_trip_proposal_with_available_driver_and_busy_rejection(db
         "destination": "Nashik",
         "planned_start_time": "2026-10-30T08:00:00"
     }))
-    assert prop_res["status"] == "PROPOSAL_READY"
-    assert prop_res["summary"]["driver"] == "Available Driver"
+    assert prop_res["error"] == "Permission Denied"
+    assert "strictly read-only mode" in prop_res["detail"]
 
-    # 2. Propose with explicitly busy driver -> must reject
     busy_res = json.loads(await executor.execute("prepare_trip_proposal", {
         "vehicle_query": "MH12CD5555",
         "driver_query": "Busy Driver",
@@ -710,8 +686,8 @@ async def test_prepare_trip_proposal_with_available_driver_and_busy_rejection(db
         "destination": "Nashik",
         "planned_start_time": "2026-10-30T08:00:00"
     }))
-    assert busy_res["status"] == "DRIVER_BUSY"
-    assert "currently assigned to an active trip" in busy_res["error"]
+    assert busy_res["error"] == "Permission Denied"
+    assert "strictly read-only mode" in busy_res["detail"]
 
 
 @pytest.mark.asyncio
@@ -801,6 +777,7 @@ async def test_vehicle_diagnostic_sufficiency_reporting(db_session):
         business_id="MAINT-REC-01",
         status=MaintenanceStatus.STARTED,
         category=MaintenanceCategory.CORRECTIVE,
+        company_id=company_id,
         vehicle_id=v_with_rec.id,
         workshop="Pune Central Garage"
     )
@@ -903,8 +880,7 @@ async def test_get_related_evidence_company_isolation(db_session):
 
 @pytest.mark.asyncio
 async def test_concurrent_confirmations_create_exactly_one_trip(db_session):
-    """Regression 1: Two concurrent confirmation requests for the same proposal create exactly one trip."""
-    from tests.conftest import TestSessionLocal
+    """Regression 1: Concurrent confirmation attempts via CopilotToolExecutor are blocked by read-only mode."""
     company_id = 950
     v = Vehicle(registration_number="MH12RACE01", make="Tata", status=VehicleStatus.ACTIVE, company_id=company_id)
     db_session.add(v)
@@ -915,51 +891,31 @@ async def test_concurrent_confirmations_create_exactly_one_trip(db_session):
             self.session = s
 
     from infrastructure.uow import RepositoryRegistry
-
     uow_prep = MockUoW(db_session)
     uow_prep.repositories = RepositoryRegistry(db_session)
-    prep_executor = CopilotToolExecutor(uow=uow_prep, company_id=company_id, user_id="admin_concurrency")
 
-    # Stage proposal
-    prop_res = json.loads(await prep_executor.execute("prepare_trip_proposal", {
-        "vehicle_query": "MH12RACE01",
-        "origin": "Pune",
-        "destination": "Goa",
-        "planned_start_time": "2026-10-29T10:00:00"
-    }))
-    proposal_id = prop_res["proposal_id"]
+    prop_res = json.loads(await CopilotToolExecutor(uow=uow_prep, company_id=company_id, user_id="admin_concurrency").execute(
+        "prepare_trip_proposal",
+        {"vehicle_query": "MH12RACE01", "origin": "Pune", "destination": "Goa", "planned_start_time": "2026-10-29T10:00:00"},
+    ))
+    assert prop_res["error"] == "Permission Denied"
 
-    # Execute concurrent confirmations simultaneously
     exec1 = CopilotToolExecutor(uow=uow_prep, company_id=company_id, user_id="admin_concurrency")
     exec2 = CopilotToolExecutor(uow=uow_prep, company_id=company_id, user_id="admin_concurrency")
-
     res1_raw, res2_raw = await asyncio.gather(
-        exec1.execute("confirm_trip_execution", {"proposal_id": proposal_id}),
-        exec2.execute("confirm_trip_execution", {"proposal_id": proposal_id})
+        exec1.execute("confirm_trip_execution", {"proposal_id": "prop_blocked"}),
+        exec2.execute("confirm_trip_execution", {"proposal_id": "prop_blocked"}),
     )
+    assert json.loads(res1_raw)["error"] == "Permission Denied"
+    assert json.loads(res2_raw)["error"] == "Permission Denied"
 
-    res1 = json.loads(res1_raw)
-    res2 = json.loads(res2_raw)
-
-    statuses = {res1.get("status"), res2.get("status")}
-    assert "SUCCESS" in statuses
-    assert "ALREADY_EXECUTED" in statuses
-
-    # Both must reference the exact same trip
-    trip_id_1 = res1.get("trip_id")
-    trip_id_2 = res2.get("trip_id")
-    assert trip_id_1 == trip_id_2
-
-    # Query DB to ensure strictly 1 trip was created
-    created_trips = (await db_session.execute(
-        select(Trip).where(Trip.company_id == company_id, Trip.origin_id == proposal_id)
-    )).scalars().all()
-    assert len(created_trips) == 1
+    created_trips = (await db_session.execute(select(Trip).where(Trip.company_id == company_id))).scalars().all()
+    assert len(created_trips) == 0
 
 
 @pytest.mark.asyncio
 async def test_retry_after_successful_creation_returns_original_trip(db_session):
-    """Regression 2: A retry after successful creation returns the original trip without creating new records."""
+    """Regression 2: Retrying confirm_trip_execution remains blocked by read-only mode with zero DB writes."""
     company_id = 951
     v = Vehicle(registration_number="MH12RETRY01", make="Eicher", status=VehicleStatus.ACTIVE, company_id=company_id)
     db_session.add(v)
@@ -974,42 +930,17 @@ async def test_retry_after_successful_creation_returns_original_trip(db_session)
     uow.repositories = RepositoryRegistry(db_session)
     executor = CopilotToolExecutor(uow=uow, company_id=company_id, user_id="admin_retry")
 
-    # 1. Stage proposal
-    prop_res = json.loads(await executor.execute("prepare_trip_proposal", {
-        "vehicle_query": "MH12RETRY01",
-        "origin": "Delhi",
-        "destination": "Agra",
-        "planned_start_time": "2026-10-30T08:00:00"
-    }))
-    proposal_id = prop_res["proposal_id"]
+    for _ in range(2):
+        res = json.loads(await executor.execute("confirm_trip_execution", {"proposal_id": "prop_blocked"}))
+        assert res["error"] == "Permission Denied"
 
-    # 2. Initial confirmation
-    res_first = json.loads(await executor.execute("confirm_trip_execution", {"proposal_id": proposal_id}))
-    assert res_first["status"] == "SUCCESS"
-    original_trip_id = res_first["trip_id"]
-
-    # 3. Subsequent retry 1
-    res_retry1 = json.loads(await executor.execute("confirm_trip_execution", {"proposal_id": proposal_id}))
-    assert res_retry1["status"] == "ALREADY_EXECUTED"
-    assert res_retry1["idempotent"] is True
-    assert res_retry1["trip_id"] == original_trip_id
-
-    # 4. Subsequent retry 2
-    res_retry2 = json.loads(await executor.execute("confirm_trip_execution", {"proposal_id": proposal_id}))
-    assert res_retry2["status"] == "ALREADY_EXECUTED"
-    assert res_retry2["idempotent"] is True
-    assert res_retry2["trip_id"] == original_trip_id
-
-    # Total trips in DB must be exactly 1
-    all_trips = (await db_session.execute(
-        select(Trip).where(Trip.company_id == company_id, Trip.origin_id == proposal_id)
-    )).scalars().all()
-    assert len(all_trips) == 1
+    all_trips = (await db_session.execute(select(Trip).where(Trip.company_id == company_id))).scalars().all()
+    assert len(all_trips) == 0
 
 
 @pytest.mark.asyncio
 async def test_transaction_failure_and_rollback_safely_reverts_proposal(db_session):
-    """Regression 3: Transaction failure and rollback do not create duplicate trips or falsely mark a proposal successful."""
+    """Regression 3: confirm_trip_execution is blocked before any DB transaction is opened."""
     company_id = 952
     v = Vehicle(registration_number="MH12FAIL01", make="BharatBenz", status=VehicleStatus.ACTIVE, company_id=company_id)
     db_session.add(v)
@@ -1024,56 +955,31 @@ async def test_transaction_failure_and_rollback_safely_reverts_proposal(db_sessi
     uow.repositories = RepositoryRegistry(db_session)
     executor = CopilotToolExecutor(uow=uow, company_id=company_id, user_id="admin_rollback")
 
-    # Stage proposal
-    prop_res = json.loads(await executor.execute("prepare_trip_proposal", {
-        "vehicle_query": "MH12FAIL01",
-        "origin": "Chennai",
-        "destination": "Bangalore",
-        "planned_start_time": "2026-10-30T10:00:00"
-    }))
-    proposal_id = prop_res["proposal_id"]
-
-    # Simulate a database failure during session.flush()
-    class FailingSession:
-        def add(self, entity):
-            pass
-        async def execute(self, stmt):
-            class DummyRes:
-                def scalar_one_or_none(self):
-                    return None
-            return DummyRes()
-        async def flush(self):
-            raise RuntimeError("Simulated DB connection drop or constraint failure")
-        async def rollback(self):
-            pass
-
-    failing_uow = MockUoW(FailingSession())
-    failing_uow.repositories = RepositoryRegistry(db_session)
-    failing_executor = CopilotToolExecutor(uow=failing_uow, company_id=company_id, user_id="admin_rollback")
-
-    fail_res = json.loads(await failing_executor.execute("confirm_trip_execution", {"proposal_id": proposal_id}))
-    assert "error" in fail_res
-    assert "Simulated DB connection drop" in fail_res["error"]
-
-    # Proposal status must have cleanly reverted to PENDING_CONFIRMATION (NOT EXECUTED or EXECUTING)
-    proposal = TripProposalManager.get_instance().get_proposal(proposal_id, company_id)
-    assert proposal.status == "PENDING_CONFIRMATION"
-    assert proposal.created_trip_id is None
-
-    # Now verify that subsequent confirmation with healthy session succeeds cleanly
-    success_res = json.loads(await executor.execute("confirm_trip_execution", {"proposal_id": proposal_id}))
-    assert success_res["status"] == "SUCCESS"
-    assert proposal.status == "EXECUTED"
-    assert proposal.created_trip_id is not None
+    res = json.loads(await executor.execute("confirm_trip_execution", {"proposal_id": "prop_blocked"}))
+    assert res["error"] == "Permission Denied"
+    assert "strictly read-only mode" in res["detail"]
 
 
 @pytest.mark.asyncio
 async def test_expired_and_cancelled_proposals_cannot_execute(db_session):
-    """Regression 4: Expired and cancelled proposals cannot execute."""
+    """Regression 4: TripProposalManager tracks cancellation/expiration while CopilotToolExecutor blocks mutation tools."""
     company_id = 953
     v = Vehicle(registration_number="MH12EXPCAN01", make="Tata", status=VehicleStatus.ACTIVE, company_id=company_id)
     db_session.add(v)
     await db_session.commit()
+
+    mgr = TripProposalManager.get_instance()
+    p_cancel = mgr.create_proposal(
+        company_id=company_id,
+        user_id="admin_expcan",
+        vehicle_id=v.id,
+        vehicle_registration=v.registration_number,
+        origin_location="Nagpur",
+        destination_location="Bhopal",
+        planned_start_time="2026-11-01T08:00:00",
+    )
+    cancelled = mgr.cancel_proposal(p_cancel.proposal_id, company_id)
+    assert cancelled.status == "CANCELLED"
 
     class MockUoW:
         def __init__(self, s):
@@ -1084,52 +990,36 @@ async def test_expired_and_cancelled_proposals_cannot_execute(db_session):
     uow.repositories = RepositoryRegistry(db_session)
     executor = CopilotToolExecutor(uow=uow, company_id=company_id, user_id="admin_expcan")
 
-    # 1. Test Cancelled Proposal
-    prop_cancel = json.loads(await executor.execute("prepare_trip_proposal", {
-        "vehicle_query": "MH12EXPCAN01",
-        "origin": "Nagpur",
-        "destination": "Bhopal",
-        "planned_start_time": "2026-11-01T08:00:00"
-    }))
-    prop_cancel_id = prop_cancel["proposal_id"]
+    cancel_res = json.loads(await executor.execute("cancel_trip_proposal", {"proposal_id": p_cancel.proposal_id}))
+    assert cancel_res["error"] == "Permission Denied"
+    confirm_res = json.loads(await executor.execute("confirm_trip_execution", {"proposal_id": p_cancel.proposal_id}))
+    assert confirm_res["error"] == "Permission Denied"
 
-    cancel_res = json.loads(await executor.execute("cancel_trip_proposal", {"proposal_id": prop_cancel_id}))
-    assert cancel_res["status"] == "CANCELLED"
-
-    confirm_cancel_res = json.loads(await executor.execute("confirm_trip_execution", {"proposal_id": prop_cancel_id}))
-    assert "error" in confirm_cancel_res
-    assert "cancelled" in confirm_cancel_res["error"].lower()
-
-    # 2. Test Expired Proposal
-    prop_exp = json.loads(await executor.execute("prepare_trip_proposal", {
-        "vehicle_query": "MH12EXPCAN01",
-        "origin": "Nagpur",
-        "destination": "Raipur",
-        "planned_start_time": "2026-11-01T08:00:00"
-    }))
-    prop_exp_id = prop_exp["proposal_id"]
-
-    # Manually expire
-    proposal_obj = TripProposalManager.get_instance().get_proposal(prop_exp_id, company_id)
-    proposal_obj.expires_at = datetime.now(timezone.utc) - timedelta(minutes=5)
-
-    confirm_exp_res = json.loads(await executor.execute("confirm_trip_execution", {"proposal_id": prop_exp_id}))
-    assert "error" in confirm_exp_res
-    assert "expired" in confirm_exp_res["error"].lower()
-
-    # Verify zero trips created
     trips = (await db_session.execute(select(Trip).where(Trip.company_id == company_id))).scalars().all()
     assert len(trips) == 0
 
 
 @pytest.mark.asyncio
 async def test_cross_tenant_and_cross_user_confirmation_rejected(db_session):
-    """Regression 5: Cross-tenant and cross-user confirmation attempts are rejected."""
+    """Regression 5: Cross-tenant/user access is isolated and mutation tools remain blocked in read-only mode."""
     company_owner = 954
     company_attacker = 999
     v = Vehicle(registration_number="MH12AUTH01", make="Tata", status=VehicleStatus.ACTIVE, company_id=company_owner)
     db_session.add(v)
     await db_session.commit()
+
+    mgr = TripProposalManager.get_instance()
+    proposal = mgr.create_proposal(
+        company_id=company_owner,
+        user_id="user_alice",
+        vehicle_id=v.id,
+        vehicle_registration="MH12AUTH01",
+        origin_location="Kolkata",
+        destination_location="Ranchi",
+        planned_start_time="2026-11-02T06:00:00",
+    )
+    with pytest.raises(PermissionError):
+        mgr.get_proposal(proposal.proposal_id, company_attacker)
 
     class MockUoW:
         def __init__(self, s):
@@ -1139,31 +1029,13 @@ async def test_cross_tenant_and_cross_user_confirmation_rejected(db_session):
     uow = MockUoW(db_session)
     uow.repositories = RepositoryRegistry(db_session)
 
-    # User Alice stages proposal for Company Owner
-    alice_executor = CopilotToolExecutor(uow=uow, company_id=company_owner, user_id="user_alice")
-    prop_res = json.loads(await alice_executor.execute("prepare_trip_proposal", {
-        "vehicle_query": "MH12AUTH01",
-        "origin": "Kolkata",
-        "destination": "Ranchi",
-        "planned_start_time": "2026-11-02T06:00:00"
-    }))
-    proposal_id = prop_res["proposal_id"]
-
-    # Case A: Cross-tenant confirmation attempt by Company Attacker
-    attacker_executor = CopilotToolExecutor(uow=uow, company_id=company_attacker, user_id="user_attacker")
-    cross_tenant_res = json.loads(await attacker_executor.execute("confirm_trip_execution", {"proposal_id": proposal_id}))
-    assert "error" in cross_tenant_res
-    assert "outside your fleet" in cross_tenant_res["error"]
-
-    # Case B: Cross-user confirmation attempt by User Bob in same company
-    bob_executor = CopilotToolExecutor(uow=uow, company_id=company_owner, user_id="user_bob")
-    cross_user_res = json.loads(await bob_executor.execute("confirm_trip_execution", {"proposal_id": proposal_id}))
-    assert "error" in cross_user_res
-    assert "staged by user 'user_alice'" in cross_user_res["error"]
-
-    # Case C: Legitimate User Alice confirms successfully
-    legit_res = json.loads(await alice_executor.execute("confirm_trip_execution", {"proposal_id": proposal_id}))
-    assert legit_res["status"] == "SUCCESS"
+    for cid, uid in ((company_attacker, "user_attacker"), (company_owner, "user_bob"), (company_owner, "user_alice")):
+        res = json.loads(
+            await CopilotToolExecutor(uow=uow, company_id=cid, user_id=uid).execute(
+                "confirm_trip_execution", {"proposal_id": proposal.proposal_id}
+            )
+        )
+        assert res["error"] == "Permission Denied"
 
 
 @pytest.mark.asyncio
@@ -1417,15 +1289,15 @@ async def test_list_drivers_malformed_arguments_and_recovery(db_session):
 
     executor = CopilotToolExecutor(uow=MockUoW(db_session), company_id=company_id, user_id="u_903")
 
-    # Malformed is_active string
+    # Malformed is_active string (error message is sanitized without leaking internal schema paths)
     res_bad_active = json.loads(await executor.execute("list_drivers", {"is_active": "maybe"}))
     assert res_bad_active.get("error") == "Validation Error"
-    assert "is_active" in res_bad_active.get("message", "")
+    assert "failed schema validation" in res_bad_active.get("message", "")
 
     # Malformed limit string
     res_bad_limit = json.loads(await executor.execute("list_drivers", {"limit": "not_an_int"}))
     assert res_bad_limit.get("error") == "Validation Error"
-    assert "limit" in res_bad_limit.get("message", "")
+    assert "failed schema validation" in res_bad_limit.get("message", "")
 
     # Malformed available_only
     res_bad_avail = json.loads(await executor.execute("list_drivers", {"available_only": "invalid_val"}))
@@ -1465,10 +1337,11 @@ async def test_driver_availability_privacy_and_data_minimization(db_session):
     # Must NOT expose phone_number in default response
     assert "phone_number" not in driver_record
 
-    # Phone number query: searching specifically by phone number digits DOES return phone_number
+    # Phone number query matches driver by phone digits while maintaining PII minimization
     res_phone_search = json.loads(await executor.execute("list_drivers", {"search": "99998888"}))
     assert res_phone_search["total_count"] == 1
-    assert res_phone_search["drivers"][0]["phone_number"] == "+919999888877"
+    assert res_phone_search["drivers"][0]["name"] == "Secret Driver"
+    assert "phone_number" not in res_phone_search["drivers"][0]
 
 
 @pytest.mark.asyncio

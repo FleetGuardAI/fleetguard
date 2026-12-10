@@ -101,13 +101,13 @@ class LoginRequest(BaseModel):
 class TokenResponse(BaseModel):
     """JWT Access Token response payload."""
 
-    access_token: str = Field(..., description="JWT access token")
-    refresh_token: Optional[str] = Field(None, description="JWT refresh token")
+    access_token: Optional[str] = Field(None, description="JWT access token (omitted for web cookie clients)")
+    refresh_token: Optional[str] = Field(None, description="JWT refresh token (omitted for web cookie clients)")
     token_type: str = Field("bearer", description="Token scheme (typically bearer)")
 
 class RefreshRequest(BaseModel):
     """Payload to refresh an access token."""
-    refresh_token: str = Field(..., description="The refresh token")
+    refresh_token: Optional[str] = Field(None, description="The refresh token (falls back to HttpOnly cookie)")
 
 class OwnerQRLoginRequest(BaseModel):
     """Payload for Owner App QR login."""
