@@ -13,6 +13,7 @@ import IntelligenceFindingCard from '@/components/shared/IntelligenceFindingCard
 import EventEvidenceDrawer from '@/components/shared/EventEvidenceDrawer';
 import MorningBriefCard from '@/components/MorningBriefCard';
 import { useCopilotConversation } from '@/hooks/useCopilotConversation';
+import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 
 const SUGGESTED_PROMPTS = [
   "Show me the fleet health overview",
@@ -49,6 +50,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
   const verifiedTrip = metadata.verified_trip;
   const findings = metadata.intelligence_findings || [];
   const citations = metadata.citations || [];
+  const expenseDrafts = metadata.expense_drafts || [];
 
   const citationsByRef = useMemo(() => {
     const map = {};
@@ -59,7 +61,8 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
   }, [citations]);
 
   const textContent = typeof message.content === 'object' ? message.content?.text : message.content;
-  const hasStructuredCards = locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0;
+  const hasStructuredCards =
+    locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0 || expenseDrafts.length > 0;
 
   return (
     <motion.div
@@ -82,7 +85,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
           ? 'bg-fg-green/10 border-fg-green/20 text-content rounded-br-sm'
           : 'bg-surface/50 border-border text-content rounded-bl-sm'
       )}>
-        {textContent && (
+        {(textContent || expenseDrafts.length > 0) && (
           isUser ? (
             <div className="text-sm leading-relaxed whitespace-pre-wrap font-light">
               {textContent}
@@ -92,6 +95,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
               content={textContent}
               suppressTables={hasStructuredCards}
               citationsByRef={citationsByRef}
+              expenseDrafts={expenseDrafts}
               onSelectCitation={onSelectCitation}
             />
           )
@@ -316,6 +320,7 @@ export function AiCopilot() {
   const [input, setInput] = useState('');
   const [convToDelete, setConvToDelete] = useState(null);
   const [selectedCitation, setSelectedCitation] = useState(null);
+  const [autoSendVoice, setAutoSendVoice] = useState(false);
 
   const {
     conversations,
@@ -324,17 +329,65 @@ export function AiCopilot() {
     isLoading,
     isLoadingHistory,
     isTyping,
+    isUploadingReceipt,
     streamStatus,
     loadConversations,
     selectConversation,
     startNewChat,
     sendMessage,
+    uploadReceipt,
     stopStreaming,
     deleteConversation,
   } = useCopilotConversation();
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+  const receiptInputRef = useRef(null);
+
+  const routeContext = useMemo(() => {
+    if (location.state?.context) return location.state.context;
+    const match = (location.pathname || '').match(/\/(?:trucks|vehicles)\/(\d+)/i);
+    if (match) {
+      return { screen: location.pathname, entity_type: 'vehicle', entity_id: match[1] };
+    }
+    return { screen: location.pathname };
+  }, [location.pathname, location.state]);
+
+  const handleReceiptSelect = useCallback(async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await uploadReceipt(file, routeContext);
+  }, [routeContext, uploadReceipt]);
+
+  const {
+    isRecording,
+    isTranscribing,
+    elapsedSec,
+    error: voiceError,
+    clearError: clearVoiceError,
+    startRecording,
+    stopRecording,
+  } = useVoiceRecorder({
+    onTranscript: (transcript) => {
+      if (!transcript) return;
+      if (autoSendVoice) {
+        handleSend(transcript, routeContext);
+      } else {
+        setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+        inputRef.current?.focus();
+      }
+    },
+  });
+
+  const handleToggleVoice = useCallback(() => {
+    clearVoiceError();
+    if (isRecording) {
+      stopRecording();
+    } else {
+      startRecording();
+    }
+  }, [clearVoiceError, isRecording, startRecording, stopRecording]);
 
   const [user, setUser] = useState(null);
   useEffect(() => {
@@ -370,7 +423,7 @@ export function AiCopilot() {
   }, [location.state, handleSend]);
 
   const scrollToBottom = useCallback(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
   }, []);
 
   useEffect(() => {
@@ -615,7 +668,7 @@ export function AiCopilot() {
                         />
                       ))}
                       <AnimatePresence>
-                        {isTyping && <TypingIndicator status={streamStatus} />}
+                        {(isTyping || isUploadingReceipt) && <TypingIndicator status={streamStatus} />}
                       </AnimatePresence>
                       <div ref={messagesEndRef} />
                     </div>
@@ -624,8 +677,64 @@ export function AiCopilot() {
 
                 {/* ═══════════ INPUT BAR ═══════════ */}
                 <div className="flex-shrink-0 px-3.5 pt-2 pb-3.5 space-y-1.5 relative z-10 bg-surface/40 border-t border-border/40">
+                  {voiceError && (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-700">
+                      <span>{voiceError}</span>
+                      <button
+                        type="button"
+                        onClick={clearVoiceError}
+                        aria-label="Dismiss voice error"
+                        className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between px-1">
+                    <button
+                      type="button"
+                      onClick={() => setAutoSendVoice((v) => !v)}
+                      aria-pressed={autoSendVoice}
+                      className={cn(
+                        'text-[10px] px-2 py-0.5 rounded-full border transition-colors cursor-pointer',
+                        autoSendVoice
+                          ? 'bg-brand-50 text-brand-700 border-brand-200 font-semibold'
+                          : 'bg-surface/60 text-content-muted border-border hover:text-content'
+                      )}
+                    >
+                      Auto-send voice: {autoSendVoice ? 'On' : 'Off'}
+                    </button>
+                    {(isRecording || isTranscribing) && (
+                      <span className="inline-flex items-center gap-1.5 text-[10px] font-mono text-rose-600">
+                        <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                        {isTranscribing ? 'Transcribing...' : `Recording ${elapsedSec}s / 60s`}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-2 bg-surface/80 backdrop-blur-xl border border-border rounded-xl px-3 py-2
                     focus-within:border-brand-400 transition-all">
+                    <input
+                      ref={receiptInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleReceiptSelect}
+                      className="hidden"
+                      aria-label="Receipt image file input"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => receiptInputRef.current?.click()}
+                      disabled={isUploadingReceipt || isTyping || isRecording || isTranscribing}
+                      aria-label="Upload receipt"
+                      title="Upload fuel receipt"
+                      className="p-1.5 rounded-lg hover:bg-surface-secondary text-content-secondary transition-colors flex-shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {isUploadingReceipt ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-500" />
+                      ) : (
+                        <Paperclip className="w-3.5 h-3.5" />
+                      )}
+                    </button>
                     <textarea
                       ref={inputRef}
                       value={input}
@@ -636,6 +745,25 @@ export function AiCopilot() {
                       className="flex-1 bg-transparent border-none outline-none text-xs text-content placeholder:text-content-muted font-light resize-none leading-relaxed max-h-20 overflow-y-auto"
                       style={{ minHeight: '18px' }}
                     />
+                    <button
+                      type="button"
+                      onClick={handleToggleVoice}
+                      disabled={isTranscribing || isTyping}
+                      aria-label={isRecording ? 'Stop recording' : 'Record voice command'}
+                      title={isRecording ? 'Stop voice recording' : 'Speak Hinglish or English command'}
+                      className={cn(
+                        'p-1.5 rounded-lg transition-colors flex-shrink-0 cursor-pointer disabled:opacity-50 relative',
+                        isRecording
+                          ? 'bg-rose-50 text-rose-600 border border-rose-200'
+                          : 'hover:bg-surface-secondary text-content-secondary'
+                      )}
+                    >
+                      {isTranscribing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-500" />
+                      ) : (
+                        <Mic className={cn('w-3.5 h-3.5', isRecording && 'animate-pulse text-rose-600')} />
+                      )}
+                    </button>
                     {isTyping ? (
                       <button
                         type="button"

@@ -3,8 +3,10 @@ FleetGuard — LLM Provider Interface
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Optional, AsyncIterator
+from typing import List, Dict, Any, Optional, AsyncIterator, Type, TypeVar
 from pydantic import BaseModel
+
+TModel = TypeVar("TModel", bound=BaseModel)
 
 
 class LLMMessage(BaseModel):
@@ -69,3 +71,26 @@ class LLMProvider(ABC):
         """
         if False:
             yield {}
+
+    async def extract_structured_from_image(
+        self,
+        image_bytes: bytes,
+        mime_type: str,
+        schema: Type[TModel],
+    ) -> TModel:
+        """
+        Isolated, tool-less vision extraction returning a strictly validated Pydantic model.
+        """
+        raise NotImplementedError("Vision structured extraction is not implemented for this provider.")
+
+    async def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        filename: str,
+        mime_type: str,
+        prompt: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Transcribe ephemeral in-memory audio into text and metadata.
+        """
+        raise NotImplementedError("Audio transcription is not implemented for this provider.")

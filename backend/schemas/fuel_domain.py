@@ -4,6 +4,7 @@ Defines value objects for fuel operations and read-models for API responses.
 """
 
 from datetime import datetime
+import uuid
 from pydantic import BaseModel, Field
 from typing import Optional
 
@@ -46,6 +47,9 @@ class FuelTransactionCreate(BaseModel):
     receipt_url: Optional[str] = None
     occurred_at: Optional[datetime] = None
     description: Optional[str] = None
+    receipt_document_id: Optional[str] = None
+    receipt_sha256: Optional[str] = Field(None, max_length=64)
+    idempotency_key: Optional[str] = Field(None, max_length=128)
 
 class FuelTransactionResponse(BaseModel):
     id: int
@@ -70,6 +74,7 @@ class FuelTransactionResponse(BaseModel):
     
     origin_type: Optional[str] = None
     origin_id: Optional[str] = None
+    operational_event_id: Optional[uuid.UUID] = None
     timestamp: datetime
     description: Optional[str] = None
     created_at: datetime

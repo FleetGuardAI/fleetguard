@@ -69,6 +69,8 @@ _TOOL_STATUS_LABELS: Dict[str, str] = {
     "analyze_trip_performance": "Analyzing trip performance...",
     "get_data_quality_findings": "Auditing fleet data quality...",
     "investigate_vehicle_issue": "Investigating vehicle across fuel, trips & maintenance...",
+    "draft_fuel_expense": "Preparing fuel expense draft...",
+    "get_ulip_compliance_and_tolls": "Checking ULIP compliance & FASTag tolls...",
 }
 
 
@@ -354,8 +356,9 @@ Operational Rules & Grounding Constraints:
    - Inspect the returned `diagnostic_assessment`, maintenance records, and repair tickets.
    - If the vehicle is in MAINTENANCE status but no diagnostic work orders or tickets exist, state clearly that the status is marked as Maintenance, but available database records are insufficient to determine the specific cause. NEVER speculate or fabricate engine issues or part failures.
 
-5. Expenses:
+5. Expenses & Draft Cards:
    - When asked "Show me the latest fuel expenses", call `list_expenses(category="FUEL")`. Report the actual expense records (date, amount, currency, vehicle, status).
+   - When the user dictates or asks to log/add a fuel fill (in English or Hinglish, e.g. "UP-16-AB-1234 mein 4500 ka diesel daal do"), call `draft_fuel_expense` to prepare a confirmation draft card without mutating the database. Tell the user to review and click "Log Fuel Expense" on the card—NEVER claim an expense has been saved to the database.
 
 6. Read-Only Operational Guidance:
    - Copilot tools are strictly read-only. If the user asks to create, schedule, modify, or delete a trip, vehicle, driver, or expense, explain clearly that Copilot provides read-only analytics and direct them to perform mutations in the FleetGuard dashboard UI.
@@ -925,6 +928,13 @@ class CopilotService:
                         findings = parsed_res.get("anomalies") or parsed_res.get("findings") or []
                         if findings:
                             structured_metadata["intelligence_findings"].extend(findings)
+                    elif func_name == "draft_fuel_expense" and parsed_res.get("expense_draft"):
+                        structured_metadata.setdefault("expense_drafts", []).append(parsed_res["expense_draft"])
+
+                    if parsed_res.get("whatsapp_draft"):
+                        structured_metadata.setdefault("whatsapp_drafts", []).append(parsed_res["whatsapp_draft"])
+                    if parsed_res.get("whatsapp_drafts"):
+                        structured_metadata.setdefault("whatsapp_drafts", []).extend(parsed_res["whatsapp_drafts"])
 
                     llm_tool_result_str = citation_registry.harvest_and_compact(parsed_res)
                 except Exception:
@@ -959,6 +969,7 @@ class CopilotService:
             "intelligence_findings": [],
             "fleet_health": None,
             "citations": [],
+            "expense_drafts": [],
         }
 
     # --------------------------------------------------------------------------

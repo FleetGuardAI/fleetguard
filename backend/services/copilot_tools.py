@@ -19,11 +19,12 @@ from models.trip_domain import Trip, TripStatus
 from models.fuel_domain import FuelState
 from models.location_tracking import DriverLocation, LocationSource, VehicleCurrentLocation
 from models.asset_domain import Asset, AssetType
-from models.operational_event import EntityType
+from models.operational_event import EntityType, OperationalEvent
 from models.operational_memory import FindingResolution
 from models.maintenance_domain import MaintenanceRecord, MaintenanceStatus
 from models.ticket import Ticket
 from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
+from models.ulip import FastagTollTransaction, ULIPVerificationRecord
 from services.copilot_proposal import TripProposalManager
 
 logger = logging.getLogger("fleetguard.copilot.tools")
@@ -766,6 +767,70 @@ COPILOT_TOOLS_DEFINITION = [
                 "required": ["vehicle_identifier"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "draft_fuel_expense",
+            "description": "Read-only helper that prepares an editable Fuel Receipt Draft confirmation card from dictated Hinglish or English details without writing to the database. The manager must review and click 'Log Fuel Expense' in the UI to save.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "vehicle_identifier": {
+                        "type": ["string", "integer", "null"],
+                        "nullable": True,
+                        "default": None,
+                        "description": "Optional vehicle.id or registration plate/last 4 digits (e.g. 'UP-16-AB-1234' or '1234')."
+                    },
+                    "amount_inr": {
+                        "type": "number",
+                        "description": "Total fuel cost in INR (must be > 0 and < 500000)."
+                    },
+                    "liters": {
+                        "type": ["number", "null"],
+                        "nullable": True,
+                        "default": None,
+                        "description": "Optional fuel quantity in liters."
+                    },
+                    "pump_name": {
+                        "type": ["string", "null"],
+                        "nullable": True,
+                        "default": None,
+                        "description": "Optional fuel station/pump name."
+                    },
+                    "odometer_km": {
+                        "type": ["integer", "null"],
+                        "nullable": True,
+                        "default": None,
+                        "description": "Optional odometer reading in km."
+                    }
+                },
+                "required": ["amount_inr"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_ulip_compliance_and_tolls",
+            "description": "Read-only lookup of locally stored ULIP VAHAN compliance status and FASTag toll reconciliation history (including ghost/unassigned tolls and verified citations) for a single vehicle.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "vehicle_identifier": {
+                        "type": ["string", "integer"],
+                        "description": "Numeric vehicle.id or registration plate (e.g. 'UP-16-AB-1234')."
+                    },
+                    "period_days": {
+                        "type": ["integer", "null"],
+                        "nullable": True,
+                        "default": 30,
+                        "description": "Lookback period in days for FASTag tolls (1-90, default 30)."
+                    }
+                },
+                "required": ["vehicle_identifier"]
+            }
+        }
     }
 ]
 
@@ -953,6 +1018,67 @@ class InvestigateVehicleIssueInput(BaseModel):
         return s.lower() if s else "all"
 
 
+class DraftFuelExpenseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    vehicle_identifier: Optional[Union[int, str]] = None
+    amount_inr: float = Field(..., gt=0, lt=500000)
+    liters: Optional[float] = Field(default=None, gt=0, lt=2000)
+    pump_name: Optional[str] = Field(default=None, max_length=120)
+    odometer_km: Optional[int] = Field(default=None, ge=0)
+
+    @field_validator("vehicle_identifier", mode="before")
+    @classmethod
+    def _clean_vehicle_identifier(cls, v: Any) -> Optional[Union[int, str]]:
+        if v is None or v == "":
+            return None
+        if isinstance(v, bool):
+            raise ValueError("vehicle_identifier cannot be boolean.")
+        if isinstance(v, int):
+            if v < 1:
+                raise ValueError("vehicle_identifier integer must be >= 1.")
+            return v
+        cleaned = str(v).strip()
+        if not cleaned or cleaned.lower() in ("null", "none"):
+            return None
+        if len(cleaned) > 120:
+            raise ValueError("vehicle_identifier exceeds maximum length.")
+        return cleaned
+
+    @field_validator("pump_name", mode="before")
+    @classmethod
+    def _clean_pump_name(cls, v: Any) -> Optional[str]:
+        return _clean_opt_str(v)
+
+
+class GetUlipComplianceInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    vehicle_identifier: Union[int, str]
+    period_days: int = Field(default=30, ge=1, le=90)
+
+    @field_validator("vehicle_identifier", mode="before")
+    @classmethod
+    def _validate_vehicle_identifier(cls, v: Any) -> Union[int, str]:
+        if isinstance(v, bool) or v is None:
+            raise ValueError("vehicle_identifier must be a positive integer or non-empty registration string.")
+        if isinstance(v, int):
+            if v < 1:
+                raise ValueError("vehicle_identifier integer must be >= 1.")
+            return v
+        cleaned = str(v).strip()
+        if not cleaned:
+            raise ValueError("vehicle_identifier cannot be empty.")
+        if len(cleaned) > 120:
+            raise ValueError("vehicle_identifier exceeds maximum length.")
+        return cleaned
+
+    @field_validator("period_days", mode="before")
+    @classmethod
+    def _default_period_days(cls, v: Any) -> int:
+        return 30 if v is None or v == "" else v
+
+
 TOOL_ARGUMENT_SCHEMAS: Dict[str, type[BaseModel]] = {
     "get_fleet_summary": _NoArgsSchema,
     "list_vehicles": _ListVehiclesArgs,
@@ -974,6 +1100,8 @@ TOOL_ARGUMENT_SCHEMAS: Dict[str, type[BaseModel]] = {
     "get_expense_analytics": _NoArgsSchema,
     "list_expenses": _ListExpensesArgs,
     "investigate_vehicle_issue": InvestigateVehicleIssueInput,
+    "draft_fuel_expense": DraftFuelExpenseInput,
+    "get_ulip_compliance_and_tolls": GetUlipComplianceInput,
 }
 READ_ONLY_COPILOT_TOOLS = frozenset(TOOL_ARGUMENT_SCHEMAS.keys())
 _BLOCKED_MUTATION_TOOLS = frozenset({
@@ -1217,6 +1345,19 @@ class CopilotToolExecutor:
                     vehicle_identifier=validated.vehicle_identifier,
                     period_days=validated.period_days,
                     focus=validated.focus,
+                )
+            elif tool_name == "draft_fuel_expense":
+                result_json = await self._draft_fuel_expense(
+                    vehicle_identifier=validated.vehicle_identifier,
+                    amount_inr=validated.amount_inr,
+                    liters=validated.liters,
+                    pump_name=validated.pump_name,
+                    odometer_km=validated.odometer_km,
+                )
+            elif tool_name == "get_ulip_compliance_and_tolls":
+                result_json = await self._get_ulip_compliance_and_tolls(
+                    vehicle_identifier=validated.vehicle_identifier,
+                    period_days=validated.period_days,
                 )
             else:
                 raise PermissionError(f"Unknown or disallowed tool: '{tool_name}'")
@@ -2832,3 +2973,233 @@ class CopilotToolExecutor:
             payload=payload,
         )
         return json.dumps(payload)
+
+    async def _draft_fuel_expense(
+        self,
+        *,
+        vehicle_identifier: Optional[Union[int, str]],
+        amount_inr: float,
+        liters: Optional[float] = None,
+        pump_name: Optional[str] = None,
+        odometer_km: Optional[int] = None,
+    ) -> str:
+        """
+        Read-only draft builder for dictated Hinglish/English fuel expenses.
+        Zero database writes occur here; the user confirms via ReceiptDraftCard in the UI.
+        """
+        import uuid as _uuid
+        from schemas.copilot import ReceiptDraftPayload
+        from services.receipt_extraction_service import (
+            find_near_duplicate_fuel_transactions,
+            match_company_vehicle,
+        )
+
+        session = self._get_session()
+        now = datetime.now(timezone.utc)
+        matched_vehicle_id, matched_vehicle_reg = await match_company_vehicle(
+            session,
+            self.company_id,
+            vehicle_identifier=str(vehicle_identifier) if vehicle_identifier is not None else None,
+        )
+
+        warnings: List[str] = []
+        if matched_vehicle_id is None:
+            warnings.append("Select vehicle before logging fuel expense.")
+
+        duplicate_warnings = await find_near_duplicate_fuel_transactions(
+            session,
+            self.company_id,
+            vehicle_id=matched_vehicle_id,
+            vehicle_reg=matched_vehicle_reg,
+            amount_inr=amount_inr,
+            occurred_at=now,
+        )
+
+        rate_per_liter = (
+            round(float(amount_inr) / float(liters), 2)
+            if liters is not None and liters > 0
+            else None
+        )
+        draft = ReceiptDraftPayload(
+            draft_id=str(_uuid.uuid4()),
+            receipt_document_id=None,
+            receipt_sha256=None,
+            preview_url=None,
+            vehicle_reg_raw=str(vehicle_identifier) if vehicle_identifier is not None else None,
+            amount_inr=round(float(amount_inr), 2),
+            liters=float(liters) if liters is not None else None,
+            rate_per_liter=rate_per_liter,
+            occurred_at=now,
+            pump_name=pump_name,
+            odometer_km=odometer_km,
+            low_confidence_fields=[],
+            matched_vehicle_id=matched_vehicle_id,
+            matched_vehicle_reg=matched_vehicle_reg,
+            warnings=warnings,
+            duplicate_warnings=duplicate_warnings,
+            status="DRAFT",
+        )
+        return json.dumps({
+            "status": "draft_created",
+            "requires_user_confirmation": True,
+            "expense_draft": draft.model_dump(mode="json"),
+        })
+
+    async def _get_ulip_compliance_and_tolls(
+        self,
+        *,
+        vehicle_identifier: Union[int, str],
+        period_days: int = 30,
+    ) -> str:
+        """
+        Strictly read-only query over local tenant-scoped `ulip_verification_records`
+        and `fastag_toll_transactions` tables. Never performs live HTTP calls or DB writes.
+        """
+        session = self._get_session()
+        vehicles = (
+            await session.execute(select(Vehicle).where(Vehicle.company_id == self.company_id))
+        ).scalars().all()
+        resolved = CopilotEntityResolver.resolve_vehicle(vehicles, str(vehicle_identifier))
+        if resolved.get("status") == "AMBIGUOUS":
+            cands = resolved.get("candidates") or []
+            return json.dumps({
+                "status": "ambiguous_vehicle",
+                "candidates": [
+                    {"vehicle_id": v.id, "registration_number": v.registration_number}
+                    for v in cands[:5]
+                ],
+            })
+        if resolved.get("status") != "EXACT" or not resolved.get("vehicle"):
+            return json.dumps({"status": "not_found", "error": "Vehicle not found in your fleet."})
+
+        vehicle: Vehicle = resolved["vehicle"]
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=int(period_days))
+
+        vahan_rec = (
+            await session.execute(
+                select(ULIPVerificationRecord)
+                .where(
+                    ULIPVerificationRecord.company_id == self.company_id,
+                    ULIPVerificationRecord.source == "VAHAN",
+                    ULIPVerificationRecord.entity_type == "vehicle",
+                    ULIPVerificationRecord.entity_id == vehicle.id,
+                )
+                .order_by(ULIPVerificationRecord.fetched_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        toll_rows = (
+            await session.execute(
+                select(FastagTollTransaction)
+                .where(
+                    FastagTollTransaction.company_id == self.company_id,
+                    FastagTollTransaction.vehicle_id == vehicle.id,
+                    FastagTollTransaction.crossed_at >= cutoff,
+                )
+                .order_by(FastagTollTransaction.crossed_at.desc())
+            )
+        ).scalars().all()
+
+        event_uuids: set[Any] = set()
+        if vahan_rec is not None and vahan_rec.operational_event_id is not None:
+            event_uuids.add(vahan_rec.operational_event_id)
+        for tx in toll_rows[:10]:
+            if tx.operational_event_id is not None:
+                event_uuids.add(tx.operational_event_id)
+
+        events_by_id: Dict[Any, Any] = {}
+        if event_uuids:
+            ev_rows = (
+                await session.execute(
+                    select(
+                        OperationalEvent.id,
+                        OperationalEvent.event_type,
+                        OperationalEvent.occurred_at,
+                        OperationalEvent.verification_status,
+                    ).where(
+                        OperationalEvent.company_id == self.company_id,
+                        OperationalEvent.id.in_(event_uuids),
+                    )
+                )
+            ).all()
+            events_by_id = {r.id: r for r in ev_rows}
+
+        citations: List[Dict[str, Any]] = []
+        seen_event_ids: set[str] = set()
+
+        def _append_citation(ev_id: Any, label: str) -> None:
+            if not ev_id or len(citations) >= 10:
+                return
+            ev = events_by_id.get(ev_id)
+            if ev is None:
+                return
+            ev_str = str(ev.id)
+            if ev_str in seen_event_ids:
+                return
+            seen_event_ids.add(ev_str)
+            citations.append({
+                "event_id": ev_str,
+                "event_type": str(
+                    ev.event_type.value if hasattr(ev.event_type, "value") else ev.event_type
+                ),
+                "occurred_at": ev.occurred_at.isoformat() if ev.occurred_at else None,
+                "verification_status": str(
+                    ev.verification_status.value
+                    if hasattr(ev.verification_status, "value")
+                    else ev.verification_status
+                ),
+                "label": label[:48],
+            })
+
+        if vahan_rec is not None:
+            _append_citation(
+                vahan_rec.operational_event_id,
+                f"VAHAN · {vehicle.registration_number}",
+            )
+
+        total_toll_inr = round(sum(float(t.toll_amount_inr) for t in toll_rows), 2)
+        matched_count = sum(1 for t in toll_rows if t.reconciliation_status == "MATCHED")
+        unassigned_count = sum(1 for t in toll_rows if t.reconciliation_status == "UNASSIGNED")
+        ghost_count = sum(1 for t in toll_rows if t.reconciliation_status == "GHOST_TOLL")
+
+        recent_tolls: List[Dict[str, Any]] = []
+        for tx in toll_rows[:15]:
+            _append_citation(
+                tx.operational_event_id,
+                f"Toll · {tx.plaza_name} (₹{int(round(float(tx.toll_amount_inr))):,})",
+            )
+            recent_tolls.append({
+                "plaza_code": tx.plaza_code,
+                "plaza_name": tx.plaza_name,
+                "toll_amount_inr": float(tx.toll_amount_inr),
+                "crossed_at": tx.crossed_at.isoformat() if tx.crossed_at else None,
+                "reconciliation_status": tx.reconciliation_status,
+                "trip_id": tx.trip_id,
+            })
+
+        vahan_payload = None
+        if vahan_rec is not None:
+            vahan_payload = {
+                "status": vahan_rec.status,
+                "fetched_at": vahan_rec.fetched_at.isoformat() if vahan_rec.fetched_at else None,
+                "expires_at": vahan_rec.expires_at.isoformat() if vahan_rec.expires_at else None,
+                "verified_payload": dict(vahan_rec.verified_payload or {}),
+            }
+
+        return json.dumps({
+            "vehicle_id": vehicle.id,
+            "registration_number": vehicle.registration_number,
+            "period_days": int(period_days),
+            "vahan_compliance": vahan_payload,
+            "toll_summary": {
+                "total_toll_inr": total_toll_inr,
+                "transaction_count": len(toll_rows),
+                "matched_count": matched_count,
+                "unassigned_count": unassigned_count,
+                "ghost_toll_count": ghost_count,
+            },
+            "recent_tolls": recent_tolls,
+            "citations": citations,
+        })

@@ -32,22 +32,38 @@ class ConnectionManager:
 
     def __init__(self):
         self.active_connections: Dict[int, WebSocket] = {}
+        self.driver_companies: Dict[int, int] = {}
 
-    async def connect(self, driver_id: int, websocket: WebSocket):
+    async def connect(self, driver_id: int, websocket: WebSocket, company_id: Optional[int] = None):
         await websocket.accept()
         self.active_connections[driver_id] = websocket
+        if company_id is not None:
+            self.driver_companies[driver_id] = int(company_id)
         logger.info(f"Driver #{driver_id} WebSocket connected")
 
     def disconnect(self, driver_id: int, websocket: Optional[WebSocket] = None):
         if driver_id in self.active_connections:
             if websocket is None or self.active_connections[driver_id] == websocket:
                 self.active_connections.pop(driver_id, None)
+                self.driver_companies.pop(driver_id, None)
                 logger.info(f"Driver #{driver_id} WebSocket disconnected")
 
     async def send_personal_message(self, message: dict, driver_id: int):
         if driver_id in self.active_connections:
             websocket = self.active_connections[driver_id]
             await websocket.send_text(json.dumps(message))
+
+    async def send_to_company_driver(self, company_id: int, driver_id: int, message: dict):
+        if driver_id not in self.active_connections:
+            return
+        bound_company = self.driver_companies.get(driver_id)
+        if bound_company is not None and int(bound_company) != int(company_id):
+            return
+        websocket = self.active_connections[driver_id]
+        try:
+            await websocket.send_text(json.dumps(message, default=str))
+        except Exception as e:
+            logger.warning(f"Error sending WS message to driver #{driver_id}: {e}")
 
     async def broadcast(self, message: dict):
         for websocket in list(self.active_connections.values()):
@@ -85,12 +101,26 @@ class OwnerConnectionManager:
         if company_id in self.active_connections:
             for websocket in list(self.active_connections[company_id]):
                 try:
-                    await websocket.send_text(json.dumps(message))
+                    await websocket.send_text(json.dumps(message, default=str))
                 except Exception as e:
                     logger.warning(f"Error broadcasting to company #{company_id} socket: {e}")
 
 
 owner_ws_manager = OwnerConnectionManager()
+
+
+async def emit_ws_room_event(room: str, event: str, data: dict) -> None:
+    """
+    Post-commit WebSocket push dispatcher supporting tenant rooms:
+    - company:{company_id}:owners
+    - company:{company_id}:driver:{driver_id}
+    """
+    payload = {"event": event, "data": data}
+    parts = room.split(":")
+    if len(parts) == 3 and parts[0] == "company" and parts[2] == "owners":
+        await owner_ws_manager.broadcast_to_company(int(parts[1]), payload)
+    elif len(parts) == 4 and parts[0] == "company" and parts[2] == "driver":
+        await ws_manager.send_to_company_driver(int(parts[1]), int(parts[3]), payload)
 
 
 def extract_ws_token(websocket: WebSocket, token_query: Optional[str]) -> Optional[str]:
@@ -225,7 +255,7 @@ async def driver_websocket_endpoint(
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
-    await ws_manager.connect(driver_id, websocket)
+    await ws_manager.connect(driver_id, websocket, company_id=driver.company_id)
     try:
         await websocket.send_text(json.dumps({
             "type": "connection_established",

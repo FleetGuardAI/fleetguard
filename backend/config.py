@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: Optional[str] = None
     GEMINI_API_KEY: Optional[str] = None
     OPENAI_MODEL: str = "gpt-4o"
+    OPENAI_STT_MODEL: str = "gpt-4o-mini-transcribe"
+    OPENAI_TTS_MODEL: str = "gpt-4o-mini-tts"
     LLM_BASE_URL: Optional[str] = None
     OCR_PROVIDER: str = "ocr_space"
     OCR_SPACE_API_KEY: Optional[str] = None
@@ -244,6 +246,12 @@ class Settings(BaseSettings):
     # --- Telematics & Universal Hardware Ingestion ---
     TELEMATICS_WEBHOOK_SECRET: Optional[str] = None
     ALLOW_REGISTRATION_ONLY_TELEMATICS: bool = False
+
+    # --- ULIP (Unified Logistics Interface Platform) ---
+    ULIP_MODE: Literal["mock", "live"] = "mock"
+    ULIP_BASE_URL: str = "https://www.ulip.dpiit.gov.in"
+    ULIP_USERNAME: Optional[str] = None
+    ULIP_PASSWORD: Optional[str] = None
 
 
 settings = Settings()

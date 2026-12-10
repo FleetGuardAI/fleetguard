@@ -13,6 +13,7 @@ import MarkdownMessage from '@/components/shared/MarkdownMessage';
 import IntelligenceFindingCard from '@/components/shared/IntelligenceFindingCard';
 import EventEvidenceDrawer from '@/components/shared/EventEvidenceDrawer';
 import { useCopilotConversation } from '@/hooks/useCopilotConversation';
+import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 
 const SUGGESTED_PROMPTS = [
   "Show me the fleet health overview",
@@ -50,6 +51,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
   const verifiedTrip = metadata.verified_trip;
   const findings = metadata.intelligence_findings || [];
   const citations = metadata.citations || [];
+  const expenseDrafts = metadata.expense_drafts || [];
 
   const citationsByRef = useMemo(() => {
     const map = {};
@@ -60,7 +62,8 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
   }, [citations]);
 
   const textContent = typeof message.content === 'object' ? message.content?.text : message.content;
-  const hasStructuredCards = locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0;
+  const hasStructuredCards =
+    locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0 || expenseDrafts.length > 0;
 
   return (
     <motion.div
@@ -84,7 +87,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
           : 'bg-surface/50 border-border text-content rounded-bl-sm'
       )}>
         {/* Message content */}
-        {textContent && (
+        {(textContent || expenseDrafts.length > 0) && (
           isUser ? (
             <div className="text-sm leading-relaxed whitespace-pre-wrap font-light">
               {textContent}
@@ -94,6 +97,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
               content={textContent}
               suppressTables={hasStructuredCards}
               citationsByRef={citationsByRef}
+              expenseDrafts={expenseDrafts}
               onSelectCitation={onSelectCitation}
             />
           )
@@ -351,6 +355,7 @@ export default function ChatBox() {
   const [convToDelete, setConvToDelete] = useState(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [selectedCitation, setSelectedCitation] = useState(null);
+  const [autoSendVoice, setAutoSendVoice] = useState(false);
 
   const {
     conversations,
@@ -359,10 +364,12 @@ export default function ChatBox() {
     isLoading,
     isLoadingHistory,
     isTyping,
+    isUploadingReceipt,
     streamStatus,
     selectConversation,
     startNewChat,
     sendMessage,
+    uploadReceipt,
     stopStreaming,
     deleteConversation,
     clearAllConversations,
@@ -370,6 +377,23 @@ export default function ChatBox() {
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+  const receiptInputRef = useRef(null);
+
+  const routeContext = useMemo(() => {
+    if (location.state?.context) return location.state.context;
+    const match = (location.pathname || '').match(/\/(?:trucks|vehicles)\/(\d+)/i);
+    if (match) {
+      return { screen: location.pathname, entity_type: 'vehicle', entity_id: match[1] };
+    }
+    return null;
+  }, [location.pathname, location.state]);
+
+  const handleReceiptSelect = useCallback(async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await uploadReceipt(file, routeContext);
+  }, [routeContext, uploadReceipt]);
 
   const [user, setUser] = useState(null);
   useEffect(() => {
@@ -377,14 +401,43 @@ export default function ChatBox() {
     if (cached) setUser(JSON.parse(cached));
   }, []);
 
-  const handleSend = useCallback(async (text) => {
+  const handleSend = useCallback(async (text, contextOverride = null) => {
     const messageText = text || input.trim();
     if (!messageText) return;
 
     setInput('');
-    const context = location.state?.context || null;
+    const context = contextOverride || routeContext;
     await sendMessage(messageText, context);
-  }, [input, location.state, sendMessage]);
+  }, [input, routeContext, sendMessage]);
+
+  const {
+    isRecording,
+    isTranscribing,
+    elapsedSec,
+    error: voiceError,
+    clearError: clearVoiceError,
+    startRecording,
+    stopRecording,
+  } = useVoiceRecorder({
+    onTranscript: (transcript) => {
+      if (!transcript) return;
+      if (autoSendVoice) {
+        handleSend(transcript, routeContext);
+      } else {
+        setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+        inputRef.current?.focus();
+      }
+    },
+  });
+
+  const handleToggleVoice = useCallback(() => {
+    clearVoiceError();
+    if (isRecording) {
+      stopRecording();
+    } else {
+      startRecording();
+    }
+  }, [clearVoiceError, isRecording, startRecording, stopRecording]);
 
   // Handle initial message from search bar navigation
   const initialMessageSent = useRef(false);
@@ -397,7 +450,7 @@ export default function ChatBox() {
   }, [location.state, handleSend]);
 
   const scrollToBottom = useCallback(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
   }, []);
 
   useEffect(() => {
@@ -633,7 +686,7 @@ export default function ChatBox() {
                 />
               ))}
               <AnimatePresence>
-                {isTyping && <TypingIndicator status={streamStatus} />}
+                {(isTyping || isUploadingReceipt) && <TypingIndicator status={streamStatus} />}
               </AnimatePresence>
               <div ref={messagesEndRef} />
             </div>
@@ -643,10 +696,63 @@ export default function ChatBox() {
         {/* ── Input Bar ── */}
         <div className="flex-shrink-0 px-6 pt-3 pb-4 space-y-2 border-t border-border/40 bg-surface/40 backdrop-blur-md">
           <div className="max-w-4xl mx-auto">
+            {voiceError && (
+              <div className="mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                <span>{voiceError}</span>
+                <button
+                  type="button"
+                  onClick={clearVoiceError}
+                  aria-label="Dismiss voice error"
+                  className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+            <div className="flex items-center justify-between mb-1.5 px-1">
+              <button
+                type="button"
+                onClick={() => setAutoSendVoice((v) => !v)}
+                aria-pressed={autoSendVoice}
+                className={cn(
+                  'text-[11px] px-2.5 py-0.5 rounded-full border transition-colors cursor-pointer',
+                  autoSendVoice
+                    ? 'bg-brand-50 text-brand-700 border-brand-200 font-semibold'
+                    : 'bg-surface/60 text-content-muted border-border hover:text-content'
+                )}
+              >
+                Auto-send voice: {autoSendVoice ? 'On' : 'Off'}
+              </button>
+              {(isRecording || isTranscribing) && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-600">
+                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                  {isTranscribing ? 'Transcribing...' : `Recording ${elapsedSec}s / 60s`}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-3 bg-surface/80 backdrop-blur-xl border border-border rounded-2xl px-4 py-3
               focus-within:border-brand-400 focus-within:shadow-[0_0_20px_rgba(34,197,94,0.15)] transition-all duration-300">
-              <button className="p-1.5 rounded-lg hover:bg-surface-secondary text-content-secondary transition-colors flex-shrink-0">
-                <Paperclip className="w-4 h-4" />
+              <input
+                ref={receiptInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleReceiptSelect}
+                className="hidden"
+                aria-label="Receipt image file input"
+              />
+              <button
+                type="button"
+                onClick={() => receiptInputRef.current?.click()}
+                disabled={isUploadingReceipt || isTyping || isRecording || isTranscribing}
+                aria-label="Upload receipt"
+                title="Upload fuel receipt"
+                className="p-1.5 rounded-lg hover:bg-surface-secondary text-content-secondary transition-colors flex-shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {isUploadingReceipt ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                ) : (
+                  <Paperclip className="w-4 h-4" />
+                )}
               </button>
               <textarea
                 ref={inputRef}
@@ -658,8 +764,24 @@ export default function ChatBox() {
                 className="flex-1 bg-transparent border-none outline-none text-sm text-content placeholder:text-content-muted font-light resize-none leading-relaxed max-h-24 overflow-y-auto"
                 style={{ minHeight: '20px' }}
               />
-              <button className="p-1.5 rounded-lg hover:bg-surface-secondary text-content-secondary transition-colors flex-shrink-0">
-                <Mic className="w-4 h-4" />
+              <button
+                type="button"
+                onClick={handleToggleVoice}
+                disabled={isTranscribing || isTyping}
+                aria-label={isRecording ? 'Stop recording' : 'Record voice command'}
+                title={isRecording ? 'Stop voice recording' : 'Speak Hinglish or English command'}
+                className={cn(
+                  'p-1.5 rounded-lg transition-colors flex-shrink-0 cursor-pointer disabled:opacity-50',
+                  isRecording
+                    ? 'bg-rose-50 text-rose-600 border border-rose-200'
+                    : 'hover:bg-surface-secondary text-content-secondary'
+                )}
+              >
+                {isTranscribing ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                ) : (
+                  <Mic className={cn('w-4 h-4', isRecording && 'animate-pulse text-rose-600')} />
+                )}
               </button>
               {isTyping ? (
                 <button

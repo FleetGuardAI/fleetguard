@@ -4,21 +4,39 @@ Provides authenticated endpoints for AI Copilot chat and full conversation histo
 All endpoints strictly enforce tenant and user isolation.
 """
 
+import base64
+import hashlib
+import inspect
 import json
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, select
 
 import database
 from services.auth_service import get_current_user, requires_role, require_any_permission
+from services.cache_service import cache_service
+from models.driver_domain import Driver
 from models.operational_memory import FindingResolution
+from models.trip_domain import Trip
 from models.user import User, UserRole
 from database import bind_session_tenant, get_read_uow, get_uow
 from infrastructure.uow import AbstractUnitOfWork, SqlAlchemyUnitOfWork
+from routers.ws_driver import emit_ws_room_event
+from schemas.approval_queue import (
+    ApprovalQueueItemOut,
+    ApprovalQueueListResponse,
+    ApprovalStatus,
+    ApproveQueueItemRequest,
+    DriverNudgeRequest,
+    DriverNudgeResponse,
+    RejectQueueItemRequest,
+    SubmissionType,
+)
 from schemas.copilot import (
     CopilotChatRequest,
     CopilotChatResponse,
@@ -33,10 +51,17 @@ from schemas.copilot import (
     FindingResolutionOut,
     FindingResolutionListResponse,
     DeleteFindingResolutionResponse,
+    ReceiptDraftPayload,
+    VoiceTranscribeResponse,
 )
+from infrastructure.llm.openai_provider import OpenAIProvider
 from infrastructure.llm.provider import LLMValidationError, LLMServiceUnavailableError
+from services.approval_queue_service import ApprovalQueueService
 from services.copilot_service import CopilotService
 from services.morning_briefing_service import MorningBriefingService
+from services.receipt_extraction_service import ReceiptExtractionService
+from services.voice_transcription_service import VoiceTranscriptionService
+from utils.rate_limiter import limiter
 
 
 router = APIRouter(
@@ -74,6 +99,100 @@ async def get_morning_briefing(
 
     service = MorningBriefingService(db=uow, company_id=current_user.company_id)
     return await service.generate_briefing(limit=limit)
+
+
+_AUDIO_BRIEF_TTL_SECONDS = 6 * 3600
+_AUDIO_MEM_CACHE_MAX_ENTRIES = 256
+_audio_mem_cache: dict[str, tuple[float, bytes]] = {}
+
+
+async def _get_cached_brief_audio(cache_key: str) -> Optional[bytes]:
+    redis_client = getattr(cache_service, "redis_client", None)
+    if redis_client is not None:
+        try:
+            raw = redis_client.get(cache_key)
+            if inspect.isawaitable(raw):
+                raw = await raw
+            if raw is None:
+                return None
+            if isinstance(raw, (bytes, bytearray)):
+                return bytes(raw)
+            if isinstance(raw, str):
+                if raw.startswith("b64:"):
+                    return base64.b64decode(raw[4:])
+                return raw.encode("latin-1")
+        except Exception as exc:
+            logger.warning("Redis brief audio cache get failed for %s: %s", cache_key, exc)
+            return None
+
+    entry = _audio_mem_cache.get(cache_key)
+    if entry is not None:
+        exp, payload = entry
+        if time.monotonic() < exp:
+            return payload
+        _audio_mem_cache.pop(cache_key, None)
+    return None
+
+
+async def _set_cached_brief_audio(cache_key: str, audio_bytes: bytes) -> None:
+    redis_client = getattr(cache_service, "redis_client", None)
+    if redis_client is not None:
+        try:
+            encoded = "b64:" + base64.b64encode(audio_bytes).decode("ascii")
+            res = redis_client.set(cache_key, encoded, ex=_AUDIO_BRIEF_TTL_SECONDS)
+            if inspect.isawaitable(res):
+                await res
+            return
+        except Exception as exc:
+            logger.warning("Redis brief audio cache set failed for %s: %s", cache_key, exc)
+
+    if len(_audio_mem_cache) >= _AUDIO_MEM_CACHE_MAX_ENTRIES:
+        oldest_key = next(iter(_audio_mem_cache), None)
+        if oldest_key:
+            _audio_mem_cache.pop(oldest_key, None)
+    _audio_mem_cache[cache_key] = (time.monotonic() + _AUDIO_BRIEF_TTL_SECONDS, audio_bytes)
+
+
+@router.get(
+    "/morning-briefing/audio",
+    summary="Cached 30-Second Hinglish Morning Audio Brief",
+    description="Synthesizes and caches a deterministic spoken morning briefing from active fleet exceptions and pending approvals.",
+)
+async def get_morning_briefing_audio(
+    lang: Literal["hinglish", "en"] = Query("hinglish", description="Spoken briefing language"),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_read_uow),
+) -> Response:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+
+    service = MorningBriefingService(db=uow, company_id=current_user.company_id)
+    briefing = await service.generate_briefing(limit=5)
+    pending_count = await service.count_pending_approvals()
+    script = service.build_audio_script(briefing, pending_count, lang=lang)
+
+    items_hash = hashlib.sha256(script.encode("utf-8")).hexdigest()
+    yyyy_mm_dd = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    cache_key = f"company:{current_user.company_id}:brief_audio:{yyyy_mm_dd}:{lang}:{items_hash[:16]}"
+
+    cached_bytes = await _get_cached_brief_audio(cache_key)
+    if cached_bytes is not None:
+        return Response(
+            content=cached_bytes,
+            media_type="audio/mpeg",
+            headers={"X-Audio-Cache": "HIT"},
+        )
+
+    audio_bytes = await OpenAIProvider().synthesize_speech(script)
+    await _set_cached_brief_audio(cache_key, audio_bytes)
+    return Response(
+        content=audio_bytes,
+        media_type="audio/mpeg",
+        headers={"X-Audio-Cache": "MISS"},
+    )
 
 
 def _to_resolution_out(row: FindingResolution) -> FindingResolutionOut:
@@ -331,6 +450,87 @@ async def stream_chat_with_copilot(
     )
 
 
+@router.post(
+    "/receipts/extract",
+    response_model=ReceiptDraftPayload,
+    summary="Extract Fuel Receipt Draft (Zero DB Expense Mutations)",
+    description="Validates and stages a receipt image, extracts structured fuel fields via isolated Vision OCR, and returns an editable draft.",
+)
+async def extract_receipt_draft(
+    file: UploadFile = File(...),
+    conversation_id: Optional[str] = Form(None),
+    vehicle_id: Optional[str] = Form(None),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_uow),
+) -> ReceiptDraftPayload:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+
+    conv_id = conversation_id.strip() if conversation_id and conversation_id.strip() else None
+    if conv_id:
+        conv = await uow.repositories.conversation.get_conversation(
+            conv_id,
+            user_id=current_user.id,
+            company_id=current_user.company_id,
+        )
+        if not conv:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Conversation not found or unauthorized access.",
+            )
+
+    service = ReceiptExtractionService(
+        db=uow,
+        company_id=current_user.company_id,
+        user_id=current_user.id,
+    )
+    draft = await service.extract_receipt(
+        file=file,
+        conversation_id=conv_id,
+        context_vehicle_id=vehicle_id,
+    )
+
+    if conv_id:
+        await uow.repositories.conversation.add_message(
+            conversation_id=conv_id,
+            role="assistant",
+            content="Extracted fuel receipt details below. Review the fields and click **Log Fuel Expense** to confirm.",
+            message_metadata={"expense_drafts": [draft.model_dump(mode="json")]},
+        )
+
+    await uow.commit()
+    return draft
+
+
+@router.post(
+    "/voice/transcribe",
+    response_model=VoiceTranscribeResponse,
+    summary="Transcribe Ephemeral Hinglish Fleet Voice Command",
+    description="Validates in-memory audio, primes STT with tenant-scoped vehicle plates, and returns a normalized transcript without persisting audio.",
+)
+@limiter.limit("20/minute")
+async def transcribe_voice_command(
+    request: Request,
+    file: UploadFile = File(...),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_read_uow),
+) -> VoiceTranscribeResponse:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+
+    service = VoiceTranscriptionService(
+        db=uow,
+        company_id=current_user.company_id,
+    )
+    return await service.transcribe(file=file)
+
+
 
 @router.get(
     "/conversations",
@@ -483,3 +683,134 @@ async def clear_all_conversations(
     )
     count = await service.clear_all_conversations()
     return DeleteConversationResponse(success=True, message=f"Successfully cleared {count} conversations.")
+
+
+@router.get(
+    "/approvals",
+    response_model=ApprovalQueueListResponse,
+    summary="List Copilot Approval Queue Items",
+    description="Lists staged driver submissions awaiting owner approval or previously reviewed within the company.",
+)
+async def list_approval_queue_items(
+    status_filter: Optional[ApprovalStatus] = Query("PENDING", alias="status"),
+    submission_type: Optional[SubmissionType] = Query(None),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_read_uow),
+) -> ApprovalQueueListResponse:
+    if not current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is not associated with a company.")
+
+    service = ApprovalQueueService(uow=uow, company_id=current_user.company_id)
+    return await service.list_items(
+        status_filter=status_filter,
+        submission_type=submission_type,
+        limit=limit,
+    )
+
+
+@router.post(
+    "/approvals/{item_id}/approve",
+    response_model=ApprovalQueueItemOut,
+    summary="1-Tap Approve Queued Submission",
+    description="Commits a staged PENDING queue item into authoritative domain and operational event records.",
+)
+async def approve_queue_item(
+    item_id: str,
+    payload: Optional[ApproveQueueItemRequest] = Body(default=None),
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_uow),
+) -> ApprovalQueueItemOut:
+    if not current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is not associated with a company.")
+
+    service = ApprovalQueueService(uow=uow, company_id=current_user.company_id)
+    return await service.approve_item(
+        item_id=item_id,
+        reviewer_user_id=current_user.id,
+        overrides=payload.overrides if payload else None,
+    )
+
+
+@router.post(
+    "/approvals/{item_id}/reject",
+    response_model=ApprovalQueueItemOut,
+    summary="Reject Queued Submission",
+    description="Rejects a staged PENDING queue item with a reason and notifies the driver post-commit.",
+)
+async def reject_queue_item(
+    item_id: str,
+    payload: RejectQueueItemRequest,
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_uow),
+) -> ApprovalQueueItemOut:
+    if not current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is not associated with a company.")
+
+    service = ApprovalQueueService(uow=uow, company_id=current_user.company_id)
+    return await service.reject_item(
+        item_id=item_id,
+        reviewer_user_id=current_user.id,
+        rejection_reason=payload.rejection_reason,
+    )
+
+
+@router.post(
+    "/drivers/{driver_id}/nudge",
+    response_model=DriverNudgeResponse,
+    summary="Send Action Nudge to Driver",
+    description="Sends a real-time WebSocket nudge to a tenant driver (e.g., requesting receipt or POD upload).",
+)
+async def nudge_driver(
+    driver_id: int,
+    payload: DriverNudgeRequest,
+    current_user: User = Depends(requires_role(*_COPILOT_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_read_uow),
+) -> DriverNudgeResponse:
+    if not current_user.company_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is not associated with a company.")
+
+    session = getattr(uow, "session", None) or getattr(uow, "_session", None)
+    driver = (
+        await session.execute(
+            select(Driver).where(
+                Driver.id == driver_id,
+                Driver.company_id == current_user.company_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if driver is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Driver not found.")
+
+    if payload.trip_id is not None:
+        trip = (
+            await session.execute(
+                select(Trip).where(
+                    Trip.id == payload.trip_id,
+                    Trip.company_id == current_user.company_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if trip is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trip not found.")
+
+    await emit_ws_room_event(
+        f"company:{current_user.company_id}:driver:{driver.id}",
+        "driver.nudge",
+        {
+            "driver_id": driver.id,
+            "company_id": current_user.company_id,
+            "topic": payload.topic,
+            "trip_id": payload.trip_id,
+            "note": payload.note,
+            "nudged_by": current_user.id,
+        },
+    )
+    return DriverNudgeResponse(
+        success=True,
+        driver_id=driver.id,
+        company_id=current_user.company_id,
+        topic=payload.topic,
+        trip_id=payload.trip_id,
+        note=payload.note,
+    )
