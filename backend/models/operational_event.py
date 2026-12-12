@@ -253,6 +253,16 @@ class OperationalEvent(Base):
     """
 
     __tablename__ = "operational_events"
+    __table_args__ = (
+        sa.Index(
+            "uq_operational_events_company_external_key",
+            "company_id",
+            "external_event_key",
+            unique=True,
+            sqlite_where=sa.text("external_event_key IS NOT NULL"),
+            postgresql_where=sa.text("external_event_key IS NOT NULL"),
+        ),
+    )
 
     # --- Primary Key ---
     id: Mapped[uuid.UUID] = mapped_column(
@@ -269,6 +279,12 @@ class OperationalEvent(Base):
         nullable=False,
         index=True,
         comment="Tenant isolation boundary.",
+    )
+    external_event_key: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+        comment="Deterministic SHA-256 deduplication key scoped per company_id.",
     )
 
     # --- Event Classification ---

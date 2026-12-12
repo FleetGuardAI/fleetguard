@@ -192,4 +192,22 @@ describe('useCopilotConversation Hook', () => {
     expect(result.current.conversations).toEqual([]);
     expect(result.current.activeConversationId).toBeNull();
   });
+
+  it('filters out trivial single-turn greeting threads from Past Conversations', async () => {
+    api.copilot.getConversations.mockResolvedValue({
+      conversations: [
+        { id: 'c-hi', title: 'hi', message_count: 2, last_message_preview: 'hi' },
+        { id: 'c-short', title: 'ok', message_count: 2, last_message_preview: 'ok' },
+        { id: 'c-real', title: 'TRP-205 delay check', message_count: 2, last_message_preview: 'Why is TRP-205 late?' },
+      ],
+      total_count: 3,
+    });
+
+    const { result } = renderHook(() => useCopilotConversation());
+    await act(async () => {
+      await result.current.loadConversations();
+    });
+
+    expect(result.current.conversations.map((c) => c.id)).toEqual(['c-real']);
+  });
 });

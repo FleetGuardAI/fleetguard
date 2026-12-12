@@ -760,3 +760,38 @@ async def test_summarization_forwards_max_summary_tokens(monkeypatch, auth_compa
     assert settings.COPILOT_MAX_CONTEXT_TOKENS == 12000
     assert settings.COPILOT_MAX_CONTEXT_MESSAGES == 24
 
+
+@pytest.mark.asyncio
+async def test_trivial_single_turn_greetings_filtered_from_past_conversations(mock_openai, auth_company_a):
+    """Single-turn greeting threads ('hi', 'hello', <3 chars) are omitted from Past Conversations."""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        hi_res = await ac.post("/api/v1/copilot/chat", json={"message": "hi"})
+        assert hi_res.status_code == 200
+        hi_id = hi_res.json()["conversation_id"]
+
+        ok_res = await ac.post("/api/v1/copilot/chat", json={"message": "ok"})
+        assert ok_res.status_code == 200
+        ok_id = ok_res.json()["conversation_id"]
+
+        real_res = await ac.post("/api/v1/copilot/chat", json={"message": "Summarize fuel spikes for UK-07-XX-1234"})
+        assert real_res.status_code == 200
+        real_id = real_res.json()["conversation_id"]
+
+        list_res = await ac.get("/api/v1/copilot/conversations")
+        assert list_res.status_code == 200
+        listed_ids = {c["id"] for c in list_res.json()["conversations"]}
+        assert hi_id not in listed_ids
+        assert ok_id not in listed_ids
+        assert real_id in listed_ids
+
+        # Once user continues the greeting thread with a real follow-up, it surfaces in history
+        follow_res = await ac.post(
+            "/api/v1/copilot/chat",
+            json={"conversation_id": hi_id, "message": "Which trucks are overdue?"}
+        )
+        assert follow_res.status_code == 200
+        list_res_after = await ac.get("/api/v1/copilot/conversations")
+        listed_after_ids = {c["id"] for c in list_res_after.json()["conversations"]}
+        assert hi_id in listed_after_ids
+

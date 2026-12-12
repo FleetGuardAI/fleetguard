@@ -1,30 +1,66 @@
 """
-FleetGuard / Vahan — Universal Telematics Ingestion Router
-Handles hardware GPS payloads from multi-protocol gateways, Traccar forwarders,
-direct cellular trackers, and webhook integrations.
+FleetGuard / Vahan — Universal Telematics Ingestion, DLQ & Replay Router
+Handles hardware GPS payloads, two-layer dedupe, physics quarantine, DLQ inspection,
+deterministic DLQ replay, and projection rebuilds.
 """
+
+from __future__ import annotations
+
 import hmac
 import logging
-from typing import Annotated, Dict, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Security, Request, status, Query
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Security, status
 from fastapi.security import APIKeyHeader
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Settings, settings as global_settings
-from database import get_db
+from database import get_db, get_read_uow, get_uow
+from infrastructure.gps.registry import create_default_registry
+from infrastructure.uow import AbstractUnitOfWork
+from models.user import User, UserRole
 from models.vehicle_domain import Vehicle
 from schemas.telematics import NormalizedHardwareEvent, TelematicsBatchResponse
+from schemas.telemetry_dlq import (
+    DLQFailureStage,
+    DLQReplayRequest,
+    DLQReplayResponse,
+    DLQStatus,
+    RebuildProjectionsRequest,
+    RebuildProjectionsResponse,
+    TelemetryDLQListResponse,
+)
+from services.auth_service import requires_role
 from services.location_service import LocationService
+from services.telemetry_ingestion_service import (
+    DEFAULT_MAX_AGE_DAYS,
+    TelemetryIngestionService,
+)
+from services.telemetry_replay_service import TelemetryReplayService
 from services.traccar_service import TraccarService
 from services.watchtower_service import WatchtowerService
-from infrastructure.gps.registry import create_default_registry
 
 logger = logging.getLogger("fleetguard.tracking.telematics")
 
 router = APIRouter(
     prefix="/api/v1/tracking/telematics",
     tags=["Hardware Telematics"],
+)
+
+dlq_router = APIRouter(
+    prefix="/api/v1/telematics",
+    tags=["Telematics DLQ & Replay"],
+)
+
+_TELEMATICS_MANAGER_ROLES = (
+    UserRole.COMPANY_ADMIN,
+    UserRole.FLEET_MANAGER,
+    UserRole.DISPATCHER,
+    UserRole.ACCOUNTANT,
+    UserRole.ADMIN,
+    UserRole.SUPER_ADMIN,
 )
 
 webhook_header = APIKeyHeader(name="X-Telematics-Secret", auto_error=False)
@@ -37,13 +73,22 @@ def _get_settings(request: Request) -> Settings:
 
 async def _run_watchtower_post_commit(db: AsyncSession, batch_result: Any) -> None:
     try:
-        items = batch_result.get("items") if isinstance(batch_result, dict) else getattr(batch_result, "items", None)
+        items = (
+            batch_result.get("items")
+            if isinstance(batch_result, dict)
+            else getattr(batch_result, "items", None)
+        )
         if not items:
             return
+        # Guard: suppress Watchtower on late arrivals (>15m) or replay mode
         vids = {
             int(it["vehicle_id"])
             for it in items
-            if isinstance(it, dict) and it.get("status") == "accepted" and it.get("vehicle_id") is not None
+            if isinstance(it, dict)
+            and it.get("status") == "accepted"
+            and it.get("vehicle_id") is not None
+            and not it.get("is_late_arrival")
+            and not it.get("replay_mode")
         }
         if not vids:
             return
@@ -67,7 +112,7 @@ async def _run_watchtower_post_commit(db: AsyncSession, batch_result: Any) -> No
 
 def verify_telematics_secret(
     request: Request,
-    api_key_header: Optional[str] = Security(webhook_header)
+    api_key_header: Optional[str] = Security(webhook_header),
 ) -> bool:
     """
     Validates the hardware provider webhook secret strictly from X-Telematics-Secret header
@@ -79,23 +124,22 @@ def verify_telematics_secret(
     if not expected_secret:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Telematics ingestion not configured"
+            detail="Telematics ingestion not configured",
         )
-    
+
     if not api_key_header:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid telematics secret"
+            detail="Invalid telematics secret",
         )
 
-    # Constant-time comparison to prevent side-channel timing attacks (FG-SEC-032)
     if not hmac.compare_digest(
         api_key_header.encode("utf-8"),
-        expected_secret.encode("utf-8")
+        expected_secret.encode("utf-8"),
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid telematics secret"
+            detail="Invalid telematics secret",
         )
     return True
 
@@ -104,25 +148,105 @@ def verify_telematics_secret(
     "/webhook",
     response_model=TelematicsBatchResponse,
     dependencies=[Depends(verify_telematics_secret)],
-    status_code=status.HTTP_200_OK
+    status_code=status.HTTP_200_OK,
 )
 async def process_hardware_telematics(
     request: Request,
-    payload: List[NormalizedHardwareEvent],
-    db: AsyncSession = Depends(get_db)
+    raw_body: Any = Body(...),
+    db: AsyncSession = Depends(get_db),
 ):
     """
-    Ingest a batch of normalized hardware GPS locations.
+    Ingest hardware telemetry packets (single object or batch).
+    Schema-invalid or physics-failing packets are quarantined to `telemetry_dead_letter_queue`
+    and still return HTTP 200 so hardware devices stop retrying poison packets.
     """
     active_settings = _get_settings(request)
     allow_reg = getattr(active_settings, "ALLOW_REGISTRATION_ONLY_TELEMATICS", False)
-    
-    result = await LocationService.process_hardware_batch(
-        db=db,
-        locations=payload,
-        allow_registration_only=allow_reg
-    )
-    
+
+    raw_items = raw_body if isinstance(raw_body, list) else [raw_body]
+    valid_events: List[NormalizedHardwareEvent] = []
+    quarantined_items: List[Dict[str, Any]] = []
+
+    for item in raw_items:
+        if not isinstance(item, dict):
+            q_res = await TelemetryIngestionService.ingest_single_packet(
+                db=db,
+                raw_packet=item,
+                allow_registration_only=allow_reg,
+                max_age_days=DEFAULT_MAX_AGE_DAYS,
+            )
+            quarantined_items.append(q_res)
+            continue
+
+        normalized_dict = dict(item)
+        if "device_id" in normalized_dict and "device_imei" not in normalized_dict:
+            normalized_dict["device_imei"] = normalized_dict.get("device_id")
+        if "occurred_at" in normalized_dict and "timestamp" not in normalized_dict:
+            normalized_dict["timestamp"] = normalized_dict.get("occurred_at")
+        if "lat" in normalized_dict and "latitude" not in normalized_dict:
+            normalized_dict["latitude"] = normalized_dict.get("lat")
+        if "lng" in normalized_dict and "longitude" not in normalized_dict:
+            normalized_dict["longitude"] = normalized_dict.get("lng")
+
+        # Carry optional extra fields (`packet_type`, `odometer`, `fuel_level`, `company_id`) in metadata
+        meta = dict(normalized_dict.get("source_metadata") or {})
+        for extra_k in ("packet_type", "odometer", "odometer_km", "fuel_level", "fuel_liters"):
+            if normalized_dict.get(extra_k) is not None and extra_k not in meta:
+                meta[extra_k] = normalized_dict[extra_k]
+        normalized_dict["source_metadata"] = meta
+
+        has_ident = bool(
+            str(normalized_dict.get("device_imei") or "").strip()
+            or str(normalized_dict.get("vehicle_registration") or "").strip()
+        )
+        if not has_ident:
+            q_res = await TelemetryIngestionService.ingest_single_packet(
+                db=db,
+                raw_packet=item,
+                allow_registration_only=allow_reg,
+                max_age_days=DEFAULT_MAX_AGE_DAYS,
+            )
+            quarantined_items.append(q_res)
+            continue
+
+        try:
+            ev = NormalizedHardwareEvent.model_validate(normalized_dict)
+            if abs(ev.latitude) > 90.0 or abs(ev.longitude) > 180.0:
+                raise ValidationError.from_exception_data("NormalizedHardwareEvent", [])
+            valid_events.append(ev)
+        except Exception:
+            q_res = await TelemetryIngestionService.ingest_single_packet(
+                db=db,
+                raw_packet=item,
+                allow_registration_only=allow_reg,
+                max_age_days=DEFAULT_MAX_AGE_DAYS,
+            )
+            quarantined_items.append(q_res)
+
+    if valid_events:
+        batch_res = await LocationService.process_hardware_batch(
+            db=db,
+            locations=valid_events,
+            allow_registration_only=allow_reg,
+            max_age_days=DEFAULT_MAX_AGE_DAYS,
+        )
+    else:
+        batch_res = {
+            "accepted": 0,
+            "duplicates": 0,
+            "rejected": 0,
+            "quarantined": 0,
+            "items": [],
+        }
+
+    result = {
+        "accepted": int(batch_res.get("accepted", 0)),
+        "duplicates": int(batch_res.get("duplicates", 0)),
+        "rejected": int(batch_res.get("rejected", 0)) + len(quarantined_items),
+        "quarantined": int(batch_res.get("quarantined", 0)) + len(quarantined_items),
+        "items": list(batch_res.get("items") or []) + quarantined_items,
+    }
+
     await db.commit()
     await _run_watchtower_post_commit(db, result)
     return result
@@ -132,11 +256,11 @@ async def process_hardware_telematics(
     "/traccar",
     response_model=TelematicsBatchResponse,
     dependencies=[Depends(verify_telematics_secret)],
-    status_code=status.HTTP_200_OK
+    status_code=status.HTTP_200_OK,
 )
 async def process_traccar_webhook(
     request: Request,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Ingest GPS event forwarded by Traccar GPS server.
@@ -144,24 +268,25 @@ async def process_traccar_webhook(
     """
     body = await request.json()
     items = body if isinstance(body, list) else [body]
-    
+
     normalized_events: List[NormalizedHardwareEvent] = []
     for raw_item in items:
         if isinstance(raw_item, dict):
             event = TraccarService.parse_forward_payload(raw_item)
             if event.device_imei:
                 normalized_events.append(event)
-                
+
     if not normalized_events:
         return TelematicsBatchResponse(accepted=0, duplicates=0, rejected=len(items), items=[])
 
     active_settings = _get_settings(request)
     allow_reg = getattr(active_settings, "ALLOW_REGISTRATION_ONLY_TELEMATICS", False)
-    
+
     result = await LocationService.process_hardware_batch(
         db=db,
         locations=normalized_events,
-        allow_registration_only=allow_reg
+        allow_registration_only=allow_reg,
+        max_age_days=DEFAULT_MAX_AGE_DAYS,
     )
     await db.commit()
     await _run_watchtower_post_commit(db, result)
@@ -172,12 +297,15 @@ async def process_traccar_webhook(
     "/report",
     response_model=TelematicsBatchResponse,
     dependencies=[Depends(verify_telematics_secret)],
-    status_code=status.HTTP_200_OK
+    status_code=status.HTTP_200_OK,
 )
 async def process_direct_protocol_report(
     request: Request,
-    provider: str = Query("generic", description="Provider/protocol key: generic, teltonika, queclink, ais140, gt06, tk103, mqtt"),
-    db: AsyncSession = Depends(get_db)
+    provider: str = Query(
+        "generic",
+        description="Provider/protocol key: generic, teltonika, queclink, ais140, gt06, tk103, mqtt",
+    ),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Ingests raw vendor payload for specified protocol (GT06, AIS-140, Teltonika, TK103, etc.)
@@ -185,12 +313,15 @@ async def process_direct_protocol_report(
     """
     body = await request.json()
     items = body if isinstance(body, list) else [body]
-    
+
     registry = create_default_registry()
     try:
         provider_instance = registry.get_provider(provider)
     except KeyError:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unsupported provider/protocol '{provider}'")
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Unsupported provider/protocol '{provider}'",
+        )
 
     normalized_events: List[NormalizedHardwareEvent] = []
     for item in items:
@@ -205,7 +336,7 @@ async def process_direct_protocol_report(
                 heading=gps_pos.heading,
                 accuracy=gps_pos.accuracy,
                 ignition_status=gps_pos.ignition,
-                source_metadata=gps_pos.metadata
+                source_metadata=gps_pos.metadata,
             )
             normalized_events.append(norm_event)
         except Exception as e:
@@ -216,12 +347,90 @@ async def process_direct_protocol_report(
 
     active_settings = _get_settings(request)
     allow_reg = getattr(active_settings, "ALLOW_REGISTRATION_ONLY_TELEMATICS", False)
-    
+
     result = await LocationService.process_hardware_batch(
         db=db,
         locations=normalized_events,
-        allow_registration_only=allow_reg
+        allow_registration_only=allow_reg,
+        max_age_days=DEFAULT_MAX_AGE_DAYS,
     )
     await db.commit()
     await _run_watchtower_post_commit(db, result)
     return result
+
+
+# ==============================================================================
+# Tenant-Scoped Telematics DLQ & Deterministic Replay Endpoints
+# ==============================================================================
+
+
+@dlq_router.get(
+    "/dlq",
+    response_model=TelemetryDLQListResponse,
+    summary="List Quarantined Telemetry DLQ Items",
+)
+async def list_telematics_dlq(
+    status_filter: Optional[DLQStatus] = Query("QUARANTINED", alias="status"),
+    failure_stage: Optional[DLQFailureStage] = Query(None),
+    device_id: Optional[str] = Query(None, max_length=128),
+    limit: int = Query(100, ge=1, le=500),
+    current_user: User = Depends(requires_role(*_TELEMATICS_MANAGER_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_read_uow),
+) -> TelemetryDLQListResponse:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+    svc = TelemetryReplayService(db=uow, company_id=current_user.company_id)
+    return await svc.list_dlq_items(
+        status_filter=status_filter,
+        failure_stage=failure_stage,
+        device_id=device_id,
+        limit=limit,
+    )
+
+
+@dlq_router.post(
+    "/dlq/replay",
+    response_model=DLQReplayResponse,
+    summary="Deterministically Replay Quarantined DLQ Packets",
+)
+async def replay_telematics_dlq(
+    payload: Optional[DLQReplayRequest] = Body(default=None),
+    current_user: User = Depends(requires_role(*_TELEMATICS_MANAGER_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_uow),
+) -> DLQReplayResponse:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+    svc = TelemetryReplayService(db=uow, company_id=current_user.company_id)
+    return await svc.replay_dlq(
+        device_id=payload.device_id if payload else None,
+        limit=payload.limit if payload else 100,
+    )
+
+
+@dlq_router.post(
+    "/vehicles/{vehicle_id}/rebuild-projections",
+    response_model=RebuildProjectionsResponse,
+    summary="Deterministically Rebuild Vehicle Projections from OES",
+)
+async def rebuild_vehicle_projections(
+    vehicle_id: int,
+    payload: RebuildProjectionsRequest,
+    current_user: User = Depends(requires_role(*_TELEMATICS_MANAGER_ROLES)),
+    uow: AbstractUnitOfWork = Depends(get_uow),
+) -> RebuildProjectionsResponse:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a company.",
+        )
+    svc = TelemetryReplayService(db=uow, company_id=current_user.company_id)
+    return await svc.rebuild_vehicle_projections(
+        vehicle_id=vehicle_id,
+        from_timestamp=payload.from_timestamp,
+    )

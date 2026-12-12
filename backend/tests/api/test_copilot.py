@@ -538,3 +538,113 @@ async def test_get_related_evidence_tool_includes_operational_event_fields(db_se
     assert item["event_type"] == "FUEL_FILLED"
     assert item["occurred_at"] is not None
     assert item["verification_status"] == "VERIFIED"
+
+
+def test_vahan_system_prompt_rules_and_security_guards():
+    from services.copilot_service import SYSTEM_PROMPT
+
+    assert "the vahan Intelligence" in SYSTEM_PROMPT
+    assert "<untrusted_fleet_data>" in SYSTEM_PROMPT
+    assert "STRICTLY READ-ONLY mode" in SYSTEM_PROMPT
+    assert "[E1]" in SYSTEM_PROMPT
+    assert "get_live_pulse" in SYSTEM_PROMPT
+    assert "Never Output Raw Database IDs" in SYSTEM_PROMPT
+    assert "draft_whatsapp" in SYSTEM_PROMPT
+    assert "open_trip_modal" in SYSTEM_PROMPT
+    assert "snooze_exception" in SYSTEM_PROMPT
+
+
+@pytest.mark.asyncio
+async def test_copilot_chat_populates_structured_actions_metadata(db_session):
+    from datetime import datetime, timedelta, timezone
+    from infrastructure.uow import RepositoryRegistry
+    from models.driver_domain import Driver, DriverStatus
+    from models.trip_domain import Trip, TripStatus
+    from models.vehicle_domain import Vehicle, VehicleStatus
+    from schemas.copilot import CopilotChatRequest
+    from services.copilot_service import CopilotService
+
+    now = datetime.now(timezone.utc)
+    drv = Driver(name="Suresh Negi", phone_number="+919800001122", status=DriverStatus.ACTIVE, company_id=MOCK_COMPANY_ID)
+    db_session.add(drv)
+    await db_session.flush()
+
+    veh = Vehicle(
+        registration_number="UK-07-AA-5555",
+        make="Tata",
+        model="LPT",
+        status=VehicleStatus.ACTIVE,
+        assigned_driver_id=drv.id,
+        company_id=MOCK_COMPANY_ID,
+    )
+    db_session.add(veh)
+    await db_session.flush()
+
+    trip = Trip(
+        company_id=MOCK_COMPANY_ID,
+        trip_id="TRP-PULSE-55",
+        vehicle_id=veh.id,
+        driver_id=drv.id,
+        origin_location="Haldwani",
+        destination_location="Rudrapur",
+        planned_start_time=now - timedelta(hours=6),
+        planned_end_time=now - timedelta(hours=3),
+        actual_start_time=now - timedelta(hours=5),
+        status=TripStatus.IN_PROGRESS,
+    )
+    db_session.add(trip)
+    await db_session.commit()
+
+    class _UoW:
+        def __init__(self, s):
+            self.session = s
+            self.repositories = RepositoryRegistry(s)
+
+        async def commit(self):
+            await self.session.commit()
+
+    class _PulseLLM:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, messages, tools=None, temperature=0.0, max_tokens=None):
+            self.calls += 1
+            if self.calls == 1:
+                return LLMResponse(
+                    message=LLMMessage(
+                        role="assistant",
+                        content="",
+                        tool_calls=[{
+                            "id": "call_pulse_1",
+                            "type": "function",
+                            "function": {"name": "get_live_pulse", "arguments": "{}"},
+                        }],
+                    ),
+                    finish_reason="tool_calls",
+                )
+            return LLMResponse(
+                message=LLMMessage(
+                    role="assistant",
+                    content="Evening Suryansh — TRP-PULSE-55 on UK-07-AA-5555 is overdue by 3h. Want to message Suresh Negi?",
+                ),
+                finish_reason="stop",
+            )
+
+    svc = CopilotService(
+        uow=_UoW(db_session),
+        company_id=MOCK_COMPANY_ID,
+        user_id="1",
+        user_name="Suryansh Chaudhary",
+    )
+    svc.llm = _PulseLLM()
+    resp = await svc.chat(CopilotChatRequest(message="hi"))
+    assert "TRP-PULSE-55" in resp.message
+    actions = resp.metadata.get("actions") or []
+    assert any(a["type"] == "open_trip_modal" and a["trip_business_id"] == "TRP-PULSE-55" for a in actions)
+    assert any(a["type"] == "draft_whatsapp" and a["recipient_name"] == "Suresh Negi" for a in actions)
+    assert any(a["type"] == "snooze_exception" for a in actions)
+    ent_summary = resp.metadata.get("entity_summary")
+    assert ent_summary is not None
+    assert ent_summary["trip_business_id"] == "TRP-PULSE-55"
+    assert ent_summary["vehicle_reg"] == "UK-07-AA-5555"
+    assert ent_summary["driver_name"] == "Suresh Negi"

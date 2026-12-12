@@ -1,16 +1,17 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Paperclip, Mic, Send, Sparkles, MessageSquare, Plus, Trash2,
-  History, PanelLeftClose, PanelLeft, Clock, Calendar,
-  CheckCircle2, Truck, MapPin, User, ChevronRight,
-  X, AlertTriangle, Loader2, Square
+  History, Clock, Calendar, CheckCircle2, Truck, MapPin, User, ChevronRight,
+  X, AlertTriangle, Loader2, Square, Zap
 } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { useLanguage } from '@/i18n/LanguageContext';
 import MarkdownMessage from '@/components/shared/MarkdownMessage';
 import IntelligenceFindingCard from '@/components/shared/IntelligenceFindingCard';
+import CopilotActionButtons from '@/components/shared/CopilotActionButtons';
+import StructuredCopilotCard, { resolveCardEntity } from '@/components/shared/StructuredCopilotCard';
 import EventEvidenceDrawer from '@/components/shared/EventEvidenceDrawer';
 import { useCopilotConversation } from '@/hooks/useCopilotConversation';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
@@ -18,7 +19,7 @@ import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 const SUGGESTED_PROMPTS = [
   "Show me the fleet health overview",
   "Where are both my trucks?",
-  "Schedule a trip for Truck 02 tomorrow",
+  "Which trips are overdue or need updates?",
   "Which vehicles need maintenance?",
   "Show me yesterday's fuel anomalies"
 ];
@@ -42,7 +43,7 @@ function formatRelativeTime(dateStr) {
 }
 
 // ── Message Types ──
-function ChatMessageBubble({ message, onAction, onSelectCitation }) {
+function ChatMessageBubble({ message, onAction, onSelectCitation, onOpenTrip }) {
   const isUser = message.role === 'user';
   const metadata = message.metadata || {};
   const proposals = metadata.proposals || [];
@@ -52,6 +53,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
   const findings = metadata.intelligence_findings || [];
   const citations = metadata.citations || [];
   const expenseDrafts = metadata.expense_drafts || [];
+  const actions = metadata.actions || [];
 
   const citationsByRef = useMemo(() => {
     const map = {};
@@ -62,8 +64,9 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
   }, [citations]);
 
   const textContent = typeof message.content === 'object' ? message.content?.text : message.content;
+  const hasEntityCard = !isUser && Boolean(resolveCardEntity(metadata));
   const hasStructuredCards =
-    locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0 || expenseDrafts.length > 0;
+    hasEntityCard || locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0 || expenseDrafts.length > 0 || actions.length > 0;
 
   return (
     <motion.div
@@ -87,12 +90,33 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
           : 'bg-surface/50 border-border text-content rounded-bl-sm'
       )}>
         {/* Message content */}
-        {(textContent || expenseDrafts.length > 0) && (
-          isUser ? (
+        {isUser ? (
+          textContent && (
             <div className="text-sm leading-relaxed whitespace-pre-wrap font-light">
               {textContent}
             </div>
-          ) : (
+          )
+        ) : hasEntityCard ? (
+          <>
+            <StructuredCopilotCard
+              content={textContent}
+              metadata={metadata}
+              citationsByRef={citationsByRef}
+              onSelectCitation={onSelectCitation}
+              onOpenTrip={onOpenTrip}
+            />
+            {expenseDrafts.length > 0 && (
+              <MarkdownMessage
+                content=""
+                suppressTables
+                citationsByRef={citationsByRef}
+                expenseDrafts={expenseDrafts}
+                onSelectCitation={onSelectCitation}
+              />
+            )}
+          </>
+        ) : (
+          (textContent || expenseDrafts.length > 0) && (
             <MarkdownMessage
               content={textContent}
               suppressTables={hasStructuredCards}
@@ -103,8 +127,8 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
           )
         )}
 
-        {/* ── Interactive GPS Location Cards ── */}
-        {locations.length > 0 && (
+        {/* ── Interactive GPS Location Cards (multi-truck / fallback when no single entity card) ── */}
+        {!hasEntityCard && locations.length > 0 && (
           <div className="space-y-2 pt-1">
             {locations.map((loc, idx) => (
               <div
@@ -199,8 +223,8 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
           </div>
         )}
 
-        {/* ── Structured Driver Availability Cards ── */}
-        {drivers.length > 0 && (
+        {/* ── Structured Driver Availability Cards (multi-driver fallback) ── */}
+        {!hasEntityCard && drivers.length > 0 && (
           <div className="space-y-2 pt-1">
             {drivers.map((drv, idx) => (
               <div key={idx} className="p-3 rounded-xl border border-border/80 bg-white shadow-xs text-content">
@@ -298,7 +322,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
         )}
 
         {/* ── Evidence-Grounded Fleet Intelligence Findings ── */}
-        {findings.length > 0 && (
+        {!hasEntityCard && findings.length > 0 && (
           <div className="space-y-2 pt-1">
             {findings.map((f, idx) => (
               <IntelligenceFindingCard
@@ -310,6 +334,14 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
               />
             ))}
           </div>
+        )}
+
+        {/* ── One-Click Structured Owner Actions ── */}
+        {!isUser && !hasEntityCard && actions.length > 0 && (
+          <CopilotActionButtons
+            actions={actions}
+            onOpenTrip={onOpenTrip}
+          />
         )}
       </div>
     </motion.div>
@@ -350,8 +382,9 @@ function TypingIndicator({ status }) {
 export default function ChatBox() {
   const { t } = useLanguage();
   const location = useLocation();
+  const navigate = useNavigate();
   const [input, setInput] = useState('');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [convToDelete, setConvToDelete] = useState(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [selectedCitation, setSelectedCitation] = useState(null);
@@ -494,127 +527,124 @@ export default function ChatBox() {
   const isEmpty = messages.length === 0;
 
   return (
-    <div className="flex h-[calc(100vh-80px)] w-full max-w-7xl mx-auto overflow-hidden rounded-2xl border border-border/50 shadow-sm bg-surface/20 backdrop-blur-md">
-      {/* ═══════════ HISTORY SIDEBAR ═══════════ */}
-      <AnimatePresence initial={false}>
+    <div className="relative flex h-[calc(100vh-80px)] w-full max-w-7xl mx-auto overflow-hidden rounded-2xl border border-border/50 shadow-sm bg-surface/20 backdrop-blur-md">
+      {/* ═══════════ SLIDE-OVER HISTORY DRAWER ═══════════ */}
+      <AnimatePresence>
         {sidebarOpen && (
-          <motion.aside
-            initial={{ width: 0, opacity: 0 }}
-            animate={{ width: 280, opacity: 1 }}
-            exit={{ width: 0, opacity: 0 }}
-            transition={{ type: 'spring', stiffness: 300, damping: 30 }}
-            className="h-full flex flex-col border-r border-border/60 bg-surface/60 backdrop-blur-xl flex-shrink-0 overflow-hidden"
-          >
-            {/* Sidebar Header */}
-            <div className="p-3.5 border-b border-border/40 flex items-center justify-between gap-2">
-              <button
-                onClick={startNewChat}
-                className="flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold shadow-sm transition-all cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                {t("New Chat")}
-              </button>
-              <button
-                onClick={() => setSidebarOpen(false)}
-                title="Collapse History"
-                className="p-2 rounded-xl text-content-secondary hover:bg-surface-secondary hover:text-content transition-colors cursor-pointer"
-              >
-                <PanelLeftClose className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Conversations List */}
-            <div className="flex-1 overflow-y-auto fg-scrollbar p-2 space-y-1">
-              <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-content-muted flex items-center gap-1.5">
-                <History className="w-3.5 h-3.5" />
-                {t("Past Conversations")}
-              </div>
-
-              {isLoadingHistory ? (
-                <div className="flex items-center justify-center py-8 text-content-muted text-xs gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
-                  <span>Loading history...</span>
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setSidebarOpen(false)}
+              className="fixed inset-0 z-30 bg-black/25 backdrop-blur-[1px]"
+            />
+            <motion.aside
+              initial={{ x: -290, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: -290, opacity: 0 }}
+              transition={{ type: 'spring', stiffness: 320, damping: 30 }}
+              aria-label="Past Conversations Drawer"
+              className="fixed inset-y-0 left-0 z-40 w-[290px] max-w-[85vw] h-full flex flex-col border-r border-border bg-white shadow-2xl"
+            >
+              {/* Drawer Header */}
+              <div className="p-3.5 border-b border-border/50 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-content">
+                  <History className="w-3.5 h-3.5 text-brand-600" />
+                  <span>{t("Past Conversations")}</span>
                 </div>
-              ) : conversations.length === 0 ? (
-                <div className="text-center py-8 px-3 text-content-muted text-xs space-y-1">
-                  <MessageSquare className="w-6 h-6 mx-auto opacity-30" />
-                  <p>No past conversations</p>
-                  <p className="text-[10px]">Start a conversation to see it saved here.</p>
-                </div>
-              ) : (
-                conversations.map((conv) => {
-                  const isActive = conv.id === activeConversationId;
-                  return (
-                    <div
-                      key={conv.id}
-                      className={cn(
-                        "group relative flex items-center justify-between rounded-xl px-2.5 py-2 text-xs transition-all cursor-pointer",
-                        isActive
-                          ? "bg-brand-500/10 border border-brand-500/30 text-brand-700 font-medium shadow-xs"
-                          : "hover:bg-surface-secondary/80 text-content border border-transparent"
-                      )}
-                      onClick={() => selectConversation(conv.id)}
-                    >
-                      <div className="flex items-center gap-2 truncate pr-6">
-                        <MessageSquare className={cn("w-3.5 h-3.5 flex-shrink-0", isActive ? "text-brand-600" : "text-content-muted")} />
-                        <div className="truncate">
-                          <span className="truncate block font-medium">
-                            {conv.title || "Untitled Conversation"}
-                          </span>
-                          <span className="text-[10px] text-content-muted block font-normal">
-                            {formatRelativeTime(conv.updated_at || conv.created_at)}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Delete Action */}
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setConvToDelete(conv);
-                        }}
-                        title="Delete conversation"
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-content-muted hover:text-rose-600 hover:bg-rose-50 transition-all cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Sidebar Footer */}
-            {conversations.length > 0 && (
-              <div className="p-2 border-t border-border/40">
                 <button
-                  onClick={() => setShowClearConfirm(true)}
-                  className="w-full flex items-center justify-center gap-1.5 py-1.5 text-[11px] text-content-muted hover:text-rose-600 hover:bg-rose-50/50 rounded-lg transition-colors cursor-pointer"
+                  type="button"
+                  onClick={() => setSidebarOpen(false)}
+                  aria-label="Close History Drawer"
+                  title="Close History"
+                  className="p-1.5 rounded-lg text-content-secondary hover:bg-surface-secondary hover:text-content transition-colors cursor-pointer"
                 >
-                  <Trash2 className="w-3 h-3" />
-                  {t("Clear All History")}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            )}
-          </motion.aside>
+
+              {/* Conversations List */}
+              <div className="flex-1 overflow-y-auto fg-scrollbar p-2 space-y-1">
+                {isLoadingHistory ? (
+                  <div className="flex items-center justify-center py-8 text-content-muted text-xs gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                    <span>Loading history...</span>
+                  </div>
+                ) : conversations.length === 0 ? (
+                  <div className="text-center py-8 px-3 text-content-muted text-xs space-y-1">
+                    <MessageSquare className="w-6 h-6 mx-auto opacity-30" />
+                    <p>No past conversations</p>
+                    <p className="text-[10px]">Substantive conversations appear here automatically.</p>
+                  </div>
+                ) : (
+                  conversations.map((conv) => {
+                    const isActive = conv.id === activeConversationId;
+                    return (
+                      <div
+                        key={conv.id}
+                        className={cn(
+                          "group relative flex items-center justify-between rounded-xl px-2.5 py-2 text-xs transition-all cursor-pointer",
+                          isActive
+                            ? "bg-brand-500/10 border border-brand-500/30 text-brand-700 font-medium shadow-xs"
+                            : "hover:bg-surface-secondary/80 text-content border border-transparent"
+                        )}
+                        onClick={() => {
+                          selectConversation(conv.id);
+                          setSidebarOpen(false);
+                        }}
+                      >
+                        <div className="flex items-center gap-2 truncate pr-6">
+                          <MessageSquare className={cn("w-3.5 h-3.5 flex-shrink-0", isActive ? "text-brand-600" : "text-content-muted")} />
+                          <div className="truncate">
+                            <span className="truncate block font-medium">
+                              {conv.title || "Untitled Conversation"}
+                            </span>
+                            <span className="text-[10px] text-content-muted block font-normal">
+                              {formatRelativeTime(conv.updated_at || conv.created_at)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Delete Action */}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConvToDelete(conv);
+                          }}
+                          title="Delete conversation"
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-content-muted hover:text-rose-600 hover:bg-rose-50 transition-all cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Drawer Footer */}
+              {conversations.length > 0 && (
+                <div className="p-2 border-t border-border/40">
+                  <button
+                    onClick={() => setShowClearConfirm(true)}
+                    className="w-full flex items-center justify-center gap-1.5 py-1.5 text-[11px] text-content-muted hover:text-rose-600 hover:bg-rose-50/50 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    {t("Clear All History")}
+                  </button>
+                </div>
+              )}
+            </motion.aside>
+          </>
         )}
       </AnimatePresence>
 
       {/* ═══════════ MAIN CHAT CONTAINER ═══════════ */}
-      <div className="flex-1 flex flex-col h-full overflow-hidden bg-transparent">
+      <div className="flex-1 flex flex-col h-full w-full overflow-hidden bg-transparent">
         {/* ── Top Header ── */}
         <div className="flex items-center justify-between px-5 py-3 border-b border-border/40 flex-shrink-0 bg-surface/30 backdrop-blur-md">
           <div className="flex items-center gap-3">
-            {!sidebarOpen && (
-              <button
-                onClick={() => setSidebarOpen(true)}
-                title="Open History"
-                className="p-2 rounded-xl text-content-secondary hover:bg-surface-secondary hover:text-content transition-colors cursor-pointer mr-1"
-              >
-                <PanelLeft className="w-4 h-4" />
-              </button>
-            )}
-
             <div className="w-9 h-9 rounded-xl bg-brand-50 flex items-center justify-center border border-brand-100">
               <img src="/assets/the_vahan_logo.png" alt="the vahan" className="w-5 h-5 object-contain" />
             </div>
@@ -629,13 +659,34 @@ export default function ChatBox() {
             </div>
           </div>
 
-          <button
-            onClick={startNewChat}
-            className="flex items-center gap-1.5 text-xs text-content-secondary hover:text-brand-600 py-1.5 px-3 rounded-lg border border-border/60 hover:border-brand-300 transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{t("New Chat")}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !sidebarOpen;
+                setSidebarOpen(next);
+                if (next) loadConversations();
+              }}
+              aria-label="Toggle History Drawer"
+              title="Past Conversations"
+              className={cn(
+                "p-2 rounded-lg border transition-colors cursor-pointer",
+                sidebarOpen
+                  ? "bg-brand-50 border-brand-200 text-brand-700"
+                  : "border-border/60 text-content-secondary hover:bg-surface-secondary hover:text-content"
+              )}
+            >
+              <History className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={startNewChat}
+              className="flex items-center gap-1.5 text-xs font-medium text-content-secondary hover:text-[#16A34A] py-1.5 px-3 rounded-lg border border-border/60 hover:border-[#16A34A]/40 hover:bg-emerald-50/40 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{t("New Chat")}</span>
+            </button>
+          </div>
         </div>
 
         {/* ── Messages Scroll Area ── */}
@@ -654,7 +705,7 @@ export default function ChatBox() {
                   <span className="font-semibold">{userName}</span>?
                 </h2>
                 <p className="text-xs text-content-secondary font-light">
-                  {t("Ask about vehicle locations, driver status, trips, fuel metrics, or schedule a verified trip.")}
+                  {t("Ask about vehicle locations, driver status, delayed trips, fuel spikes, or pending exceptions.")}
                 </p>
               </div>
 
@@ -683,6 +734,10 @@ export default function ChatBox() {
                   message={msg}
                   onAction={handleSend}
                   onSelectCitation={setSelectedCitation}
+                  onOpenTrip={(act) => {
+                    const route = act.route || (act.trip_id ? `/dashboard/trips/${act.trip_id}` : '/dashboard/trips');
+                    navigate(route);
+                  }}
                 />
               ))}
               <AnimatePresence>
@@ -695,7 +750,7 @@ export default function ChatBox() {
 
         {/* ── Input Bar ── */}
         <div className="flex-shrink-0 px-6 pt-3 pb-4 space-y-2 border-t border-border/40 bg-surface/40 backdrop-blur-md">
-          <div className="max-w-4xl mx-auto">
+          <div className="max-w-[820px] mx-auto w-full">
             {voiceError && (
               <div className="mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
                 <span>{voiceError}</span>
@@ -709,29 +764,8 @@ export default function ChatBox() {
                 </button>
               </div>
             )}
-            <div className="flex items-center justify-between mb-1.5 px-1">
-              <button
-                type="button"
-                onClick={() => setAutoSendVoice((v) => !v)}
-                aria-pressed={autoSendVoice}
-                className={cn(
-                  'text-[11px] px-2.5 py-0.5 rounded-full border transition-colors cursor-pointer',
-                  autoSendVoice
-                    ? 'bg-brand-50 text-brand-700 border-brand-200 font-semibold'
-                    : 'bg-surface/60 text-content-muted border-border hover:text-content'
-                )}
-              >
-                Auto-send voice: {autoSendVoice ? 'On' : 'Off'}
-              </button>
-              {(isRecording || isTranscribing) && (
-                <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-600">
-                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                  {isTranscribing ? 'Transcribing...' : `Recording ${elapsedSec}s / 60s`}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-3 bg-surface/80 backdrop-blur-xl border border-border rounded-2xl px-4 py-3
-              focus-within:border-brand-400 focus-within:shadow-[0_0_20px_rgba(34,197,94,0.15)] transition-all duration-300">
+            <div className="flex items-center gap-2.5 bg-white border border-border rounded-2xl px-4 py-2.5 shadow-2xs
+              focus-within:border-[#16A34A] focus-within:ring-2 focus-within:ring-[#16A34A]/20 transition-all duration-200">
               <input
                 ref={receiptInputRef}
                 type="file"
@@ -749,7 +783,7 @@ export default function ChatBox() {
                 className="p-1.5 rounded-lg hover:bg-surface-secondary text-content-secondary transition-colors flex-shrink-0 cursor-pointer disabled:opacity-50"
               >
                 {isUploadingReceipt ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[#16A34A]" />
                 ) : (
                   <Paperclip className="w-4 h-4" />
                 )}
@@ -759,11 +793,32 @@ export default function ChatBox() {
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder={t("Ask where trucks are, request fleet status, or schedule a trip...")}
+                placeholder={t("Ask where trucks are, check fuel spikes, or review delayed trips...")}
                 rows={1}
                 className="flex-1 bg-transparent border-none outline-none text-sm text-content placeholder:text-content-muted font-light resize-none leading-relaxed max-h-24 overflow-y-auto"
                 style={{ minHeight: '20px' }}
               />
+              {(isRecording || isTranscribing) && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-mono text-rose-600 flex-shrink-0">
+                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                  {isTranscribing ? 'Transcribing...' : `${elapsedSec}s`}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setAutoSendVoice((v) => !v)}
+                aria-pressed={autoSendVoice}
+                aria-label={`Auto-send voice: ${autoSendVoice ? 'On' : 'Off'}`}
+                title={`Auto-send voice: ${autoSendVoice ? 'On' : 'Off'}`}
+                className={cn(
+                  'p-1.5 rounded-lg transition-colors flex-shrink-0 cursor-pointer',
+                  autoSendVoice
+                    ? 'bg-emerald-50 text-[#16A34A] border border-emerald-200'
+                    : 'text-content-muted hover:text-content hover:bg-surface-secondary'
+                )}
+              >
+                <Zap className="w-3.5 h-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={handleToggleVoice}
@@ -778,7 +833,7 @@ export default function ChatBox() {
                 )}
               >
                 {isTranscribing ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[#16A34A]" />
                 ) : (
                   <Mic className={cn('w-4 h-4', isRecording && 'animate-pulse text-rose-600')} />
                 )}
@@ -789,7 +844,7 @@ export default function ChatBox() {
                   onClick={stopStreaming}
                   aria-label="Stop generating"
                   title="Stop generating"
-                  className="p-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white transition-all duration-200 flex-shrink-0 cursor-pointer shadow-sm"
+                  className="p-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white transition-all duration-200 flex-shrink-0 cursor-pointer shadow-sm"
                 >
                   <Square className="w-4 h-4 fill-current" />
                 </button>
@@ -799,9 +854,9 @@ export default function ChatBox() {
                   disabled={!input.trim()}
                   aria-label="Send message"
                   className={cn(
-                    'p-2.5 rounded-xl transition-all duration-200 flex-shrink-0',
+                    'p-2 rounded-xl transition-all duration-200 flex-shrink-0',
                     input.trim()
-                      ? 'bg-brand-500 hover:bg-brand-600 text-white cursor-pointer shadow-sm'
+                      ? 'bg-[#16A34A] hover:bg-[#15803D] text-white cursor-pointer shadow-sm'
                       : 'bg-surface-secondary text-content-muted cursor-not-allowed'
                   )}
                 >
@@ -810,7 +865,7 @@ export default function ChatBox() {
               )}
             </div>
             <p className="text-[10px] text-content-muted text-center font-light mt-1.5">
-              {t("Fleetguard AI retrieves authoritative fleet records and requires explicit confirmation for operational actions.")}
+              {t("the vahan AI retrieves authoritative fleet records and requires explicit confirmation for operational actions.")}
             </p>
           </div>
         </div>

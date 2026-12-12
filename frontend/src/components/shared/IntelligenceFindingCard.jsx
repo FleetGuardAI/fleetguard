@@ -230,7 +230,7 @@ export default function IntelligenceFindingCard({
                 onClick={handleHandoff}
                 className="text-[11px] font-semibold text-brand-700 hover:text-brand-900 bg-white hover:bg-brand-50 px-2.5 py-1 rounded border border-brand-200 flex items-center gap-1 cursor-pointer transition-colors"
               >
-                <span>{finding.action_handoff.action_label || 'View in Fleetguard'}</span>
+                <span>{finding.action_handoff.action_label || 'View in the vahan'}</span>
                 <ArrowUpRight className="w-3 h-3" />
               </button>
             </div>

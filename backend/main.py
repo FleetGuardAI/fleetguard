@@ -274,7 +274,7 @@ from routers.owner_emergency import router as owner_emergency_router
 from routers.notifications import router as notifications_router
 from routers.location import router as location_router
 from routers.route_intelligence import router as route_intelligence_router
-from routers.telematics import router as telematics_router
+from routers.telematics import dlq_router as telematics_dlq_router, router as telematics_router
 from routers.ulip import router as ulip_router
 from routers.iam_domain import router as iam_domain_router
 from routers.audit_center import router as audit_center_router
@@ -597,6 +597,7 @@ app.include_router(notifications_router)
 app.include_router(location_router, prefix="/api")
 app.include_router(route_intelligence_router)
 app.include_router(telematics_router)
+app.include_router(telematics_dlq_router)
 app.include_router(ulip_router)
 
 

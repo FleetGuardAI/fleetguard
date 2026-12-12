@@ -98,6 +98,7 @@ from models.support_domain import SupportTicket, SupportTicketMessage, SupportTi
 from models.conversation import Conversation, ConversationMessage
 from models.operational_memory import FindingResolution
 from models.approval_queue import CopilotApprovalQueueItem
+from models.telemetry_dlq import TelemetryDeadLetterItem
 from models.ulip import ULIPVerificationRecord, FastagTollTransaction
 from models.analytics_reports import (
     SavedReportConfig,
@@ -112,6 +113,7 @@ __all__ = [
     "ConversationMessage",
     "FindingResolution",
     "CopilotApprovalQueueItem",
+    "TelemetryDeadLetterItem",
     "ULIPVerificationRecord",
     "FastagTollTransaction",
     # Auth

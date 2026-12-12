@@ -1,15 +1,17 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Paperclip, Mic, Send, Sparkles, MessageSquare, Plus, Trash2,
   History, Clock, Calendar, CheckCircle2, Truck,
-  MapPin, User, ChevronRight, X, AlertTriangle, Loader2, ArrowLeft, Square
+  MapPin, User, ChevronRight, X, AlertTriangle, Loader2, ArrowLeft, Square, Zap
 } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { useLanguage } from '@/i18n/LanguageContext';
 import MarkdownMessage from '@/components/shared/MarkdownMessage';
 import IntelligenceFindingCard from '@/components/shared/IntelligenceFindingCard';
+import CopilotActionButtons from '@/components/shared/CopilotActionButtons';
+import StructuredCopilotCard, { resolveCardEntity } from '@/components/shared/StructuredCopilotCard';
 import EventEvidenceDrawer from '@/components/shared/EventEvidenceDrawer';
 import MorningBriefCard from '@/components/MorningBriefCard';
 import { useCopilotConversation } from '@/hooks/useCopilotConversation';
@@ -18,7 +20,7 @@ import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 const SUGGESTED_PROMPTS = [
   "Show me the fleet health overview",
   "Where are both my trucks?",
-  "Schedule a trip for Truck 02 tomorrow",
+  "Which trips are overdue or need updates?",
   "Which vehicles need maintenance?"
 ];
 
@@ -41,7 +43,7 @@ function formatRelativeTime(dateStr) {
 }
 
 // ── Message Types ──
-function ChatMessageBubble({ message, onAction, onSelectCitation }) {
+function ChatMessageBubble({ message, onAction, onSelectCitation, onOpenTrip }) {
   const isUser = message.role === 'user';
   const metadata = message.metadata || {};
   const proposals = metadata.proposals || [];
@@ -51,6 +53,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
   const findings = metadata.intelligence_findings || [];
   const citations = metadata.citations || [];
   const expenseDrafts = metadata.expense_drafts || [];
+  const actions = metadata.actions || [];
 
   const citationsByRef = useMemo(() => {
     const map = {};
@@ -61,8 +64,9 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
   }, [citations]);
 
   const textContent = typeof message.content === 'object' ? message.content?.text : message.content;
+  const hasEntityCard = !isUser && Boolean(resolveCardEntity(metadata));
   const hasStructuredCards =
-    locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0 || expenseDrafts.length > 0;
+    hasEntityCard || locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0 || expenseDrafts.length > 0 || actions.length > 0;
 
   return (
     <motion.div
@@ -85,12 +89,34 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
           ? 'bg-fg-green/10 border-fg-green/20 text-content rounded-br-sm'
           : 'bg-surface/50 border-border text-content rounded-bl-sm'
       )}>
-        {(textContent || expenseDrafts.length > 0) && (
-          isUser ? (
+        {isUser ? (
+          textContent && (
             <div className="text-sm leading-relaxed whitespace-pre-wrap font-light">
               {textContent}
             </div>
-          ) : (
+          )
+        ) : hasEntityCard ? (
+          <>
+            <StructuredCopilotCard
+              content={textContent}
+              metadata={metadata}
+              citationsByRef={citationsByRef}
+              onSelectCitation={onSelectCitation}
+              onOpenTrip={onOpenTrip}
+              compact
+            />
+            {expenseDrafts.length > 0 && (
+              <MarkdownMessage
+                content=""
+                suppressTables
+                citationsByRef={citationsByRef}
+                expenseDrafts={expenseDrafts}
+                onSelectCitation={onSelectCitation}
+              />
+            )}
+          </>
+        ) : (
+          (textContent || expenseDrafts.length > 0) && (
             <MarkdownMessage
               content={textContent}
               suppressTables={hasStructuredCards}
@@ -102,7 +128,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
         )}
 
         {/* GPS Telemetry Cards */}
-        {locations.length > 0 && (
+        {!hasEntityCard && locations.length > 0 && (
           <div className="space-y-2 pt-1">
             {locations.map((loc, idx) => (
               <div key={idx} className="p-2.5 rounded-xl border border-border/70 bg-white text-content">
@@ -188,7 +214,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
         )}
 
         {/* ── Structured Driver Availability Cards ── */}
-        {drivers.length > 0 && (
+        {!hasEntityCard && drivers.length > 0 && (
           <div className="space-y-1.5 pt-1">
             {drivers.map((drv, idx) => (
               <div key={idx} className="p-2.5 rounded-xl border border-border/70 bg-white text-content">
@@ -263,7 +289,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
         )}
 
         {/* ── Evidence-Grounded Fleet Intelligence Findings ── */}
-        {findings.length > 0 && (
+        {!hasEntityCard && findings.length > 0 && (
           <div className="space-y-2 pt-1">
             {findings.map((f, idx) => (
               <IntelligenceFindingCard
@@ -275,6 +301,14 @@ function ChatMessageBubble({ message, onAction, onSelectCitation }) {
               />
             ))}
           </div>
+        )}
+
+        {/* ── One-Click Structured Owner Actions ── */}
+        {!isUser && !hasEntityCard && actions.length > 0 && (
+          <CopilotActionButtons
+            actions={actions}
+            onOpenTrip={onOpenTrip}
+          />
         )}
       </div>
     </motion.div>
@@ -315,6 +349,7 @@ function TypingIndicator({ status }) {
 export function AiCopilot() {
   const { t } = useLanguage();
   const location = useLocation();
+  const navigate = useNavigate();
   const [isOpen, setIsOpen] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [input, setInput] = useState('');
@@ -498,21 +533,14 @@ export function AiCopilot() {
               {/* Action Buttons */}
               <div className="flex items-center gap-1">
                 <button
+                  type="button"
                   onClick={() => {
-                    startNewChat();
-                    setShowHistory(false);
-                  }}
-                  title="New Chat"
-                  className="p-1.5 rounded-lg text-content-secondary hover:text-brand-600 hover:bg-surface-secondary transition-colors cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => {
-                    setShowHistory(!showHistory);
-                    if (!showHistory) loadConversations();
+                    const next = !showHistory;
+                    setShowHistory(next);
+                    if (next) loadConversations();
                   }}
                   title="Conversation History"
+                  aria-label="Conversation History"
                   className={cn(
                     "p-1.5 rounded-lg transition-colors cursor-pointer",
                     showHistory ? "bg-brand-50 text-brand-600" : "text-content-secondary hover:bg-surface-secondary hover:text-content"
@@ -521,6 +549,19 @@ export function AiCopilot() {
                   <History className="w-4 h-4" />
                 </button>
                 <button
+                  type="button"
+                  onClick={() => {
+                    startNewChat();
+                    setShowHistory(false);
+                  }}
+                  title="New Chat"
+                  aria-label="New Chat"
+                  className="p-1.5 rounded-lg text-content-secondary hover:text-[#16A34A] hover:bg-surface-secondary transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsOpen(false)}
                   title="Close AI Co-Pilot"
                   className="p-1.5 rounded-lg text-content-secondary hover:bg-surface-secondary transition-colors cursor-pointer"
@@ -530,87 +571,88 @@ export function AiCopilot() {
               </div>
             </div>
 
-            {/* ═══════════ CONTENT (CHAT VS HISTORY) ═══════════ */}
-            {showHistory ? (
-              /* ── Conversation History Overlay ── */
-              <div className="flex-1 flex flex-col overflow-hidden bg-surface/20">
-                <div className="p-3 border-b border-border/40 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setShowHistory(false)}
-                      className="p-1 rounded-md text-content-secondary hover:bg-surface-secondary transition-colors cursor-pointer"
-                    >
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
-                    <span className="text-xs font-semibold text-content">{t("Past Conversations")}</span>
-                  </div>
-                  <button
-                    onClick={() => {
-                      startNewChat();
-                      setShowHistory(false);
-                    }}
-                    className="flex items-center gap-1 text-[11px] text-brand-600 hover:text-brand-700 font-medium cursor-pointer"
+            {/* ═══════════ CONTENT + SLIDE-OVER HISTORY DRAWER ═══════════ */}
+            <div className="relative flex-1 flex flex-col overflow-hidden">
+              <AnimatePresence>
+                {showHistory && (
+                  <motion.div
+                    initial={{ x: '-100%', opacity: 0.4 }}
+                    animate={{ x: 0, opacity: 1 }}
+                    exit={{ x: '-100%', opacity: 0.4 }}
+                    transition={{ type: 'spring', stiffness: 320, damping: 32 }}
+                    className="absolute inset-0 z-20 flex flex-col bg-white"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>New Chat</span>
-                  </button>
-                </div>
-
-                <div className="flex-1 overflow-y-auto fg-scrollbar p-2 space-y-1">
-                  {isLoadingHistory ? (
-                    <div className="flex items-center justify-center py-12 text-content-muted text-xs gap-2">
-                      <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
-                      <span>Loading history...</span>
-                    </div>
-                  ) : conversations.length === 0 ? (
-                    <div className="text-center py-12 px-4 text-content-muted text-xs space-y-1">
-                      <MessageSquare className="w-6 h-6 mx-auto opacity-30" />
-                      <p>No past conversations found</p>
-                    </div>
-                  ) : (
-                    conversations.map((conv) => {
-                      const isActive = conv.id === activeConversationId;
-                      return (
-                        <div
-                          key={conv.id}
-                          className={cn(
-                            "group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs transition-all cursor-pointer",
-                            isActive
-                              ? "bg-brand-500/10 border border-brand-500/30 text-brand-700 font-medium shadow-xs"
-                              : "hover:bg-surface-secondary/80 text-content border border-transparent"
-                          )}
-                          onClick={() => {
-                            selectConversation(conv.id);
-                            setShowHistory(false);
-                          }}
+                    <div className="p-3 border-b border-border/40 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowHistory(false)}
+                          aria-label="Close History"
+                          className="p-1 rounded-md text-content-secondary hover:bg-surface-secondary transition-colors cursor-pointer"
                         >
-                          <div className="truncate pr-4">
-                            <span className="truncate block font-medium">
-                              {conv.title || "Untitled Conversation"}
-                            </span>
-                            <span className="text-[10px] text-content-muted block font-normal">
-                              {formatRelativeTime(conv.updated_at || conv.created_at)}
-                            </span>
-                          </div>
+                          <ArrowLeft className="w-4 h-4" />
+                        </button>
+                        <span className="text-xs font-semibold text-content">{t("Past Conversations")}</span>
+                      </div>
+                    </div>
 
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConvToDelete(conv);
-                            }}
-                            title="Delete"
-                            className="opacity-0 group-hover:opacity-100 p-1 text-content-muted hover:text-rose-600 transition-opacity cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                    <div className="flex-1 overflow-y-auto fg-scrollbar p-2 space-y-1">
+                      {isLoadingHistory ? (
+                        <div className="flex items-center justify-center py-12 text-content-muted text-xs gap-2">
+                          <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                          <span>Loading history...</span>
                         </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            ) : (
-              /* ── Main Chat Area ── */
+                      ) : conversations.length === 0 ? (
+                        <div className="text-center py-12 px-4 text-content-muted text-xs space-y-1">
+                          <MessageSquare className="w-6 h-6 mx-auto opacity-30" />
+                          <p>No past conversations found</p>
+                        </div>
+                      ) : (
+                        conversations.map((conv) => {
+                          const isActive = conv.id === activeConversationId;
+                          return (
+                            <div
+                              key={conv.id}
+                              className={cn(
+                                "group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs transition-all cursor-pointer",
+                                isActive
+                                  ? "bg-brand-500/10 border border-brand-500/30 text-brand-700 font-medium shadow-xs"
+                                  : "hover:bg-surface-secondary/80 text-content border border-transparent"
+                              )}
+                              onClick={() => {
+                                selectConversation(conv.id);
+                                setShowHistory(false);
+                              }}
+                            >
+                              <div className="truncate pr-4">
+                                <span className="truncate block font-medium">
+                                  {conv.title || "Untitled Conversation"}
+                                </span>
+                                <span className="text-[10px] text-content-muted block font-normal">
+                                  {formatRelativeTime(conv.updated_at || conv.created_at)}
+                                </span>
+                              </div>
+
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConvToDelete(conv);
+                                }}
+                                title="Delete"
+                                className="opacity-0 group-hover:opacity-100 p-1 text-content-muted hover:text-rose-600 transition-opacity cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* ── Main Chat Area ── */}
               <>
                 <div className="flex-1 overflow-y-auto fg-scrollbar relative p-3">
                   {isLoading ? (
@@ -665,6 +707,11 @@ export function AiCopilot() {
                           message={msg}
                           onAction={handleSend}
                           onSelectCitation={setSelectedCitation}
+                          onOpenTrip={(act) => {
+                            const route = act.route || (act.trip_id ? `/dashboard/trips/${act.trip_id}` : '/dashboard/trips');
+                            setIsOpen(false);
+                            navigate(route);
+                          }}
                         />
                       ))}
                       <AnimatePresence>
@@ -690,29 +737,8 @@ export function AiCopilot() {
                       </button>
                     </div>
                   )}
-                  <div className="flex items-center justify-between px-1">
-                    <button
-                      type="button"
-                      onClick={() => setAutoSendVoice((v) => !v)}
-                      aria-pressed={autoSendVoice}
-                      className={cn(
-                        'text-[10px] px-2 py-0.5 rounded-full border transition-colors cursor-pointer',
-                        autoSendVoice
-                          ? 'bg-brand-50 text-brand-700 border-brand-200 font-semibold'
-                          : 'bg-surface/60 text-content-muted border-border hover:text-content'
-                      )}
-                    >
-                      Auto-send voice: {autoSendVoice ? 'On' : 'Off'}
-                    </button>
-                    {(isRecording || isTranscribing) && (
-                      <span className="inline-flex items-center gap-1.5 text-[10px] font-mono text-rose-600">
-                        <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                        {isTranscribing ? 'Transcribing...' : `Recording ${elapsedSec}s / 60s`}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 bg-surface/80 backdrop-blur-xl border border-border rounded-xl px-3 py-2
-                    focus-within:border-brand-400 transition-all">
+                  <div className="max-w-[820px] mx-auto w-full flex items-center gap-1.5 bg-white border border-border rounded-xl px-3 py-2
+                    focus-within:border-[#16A34A] focus-within:ring-2 focus-within:ring-[#16A34A]/20 transition-all">
                     <input
                       ref={receiptInputRef}
                       type="file"
@@ -730,7 +756,7 @@ export function AiCopilot() {
                       className="p-1.5 rounded-lg hover:bg-surface-secondary text-content-secondary transition-colors flex-shrink-0 cursor-pointer disabled:opacity-50"
                     >
                       {isUploadingReceipt ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-500" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#16A34A]" />
                       ) : (
                         <Paperclip className="w-3.5 h-3.5" />
                       )}
@@ -745,6 +771,27 @@ export function AiCopilot() {
                       className="flex-1 bg-transparent border-none outline-none text-xs text-content placeholder:text-content-muted font-light resize-none leading-relaxed max-h-20 overflow-y-auto"
                       style={{ minHeight: '18px' }}
                     />
+                    {(isRecording || isTranscribing) && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-mono text-rose-600 flex-shrink-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                        {isTranscribing ? '...' : `${elapsedSec}s`}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setAutoSendVoice((v) => !v)}
+                      aria-pressed={autoSendVoice}
+                      aria-label={`Auto-send voice: ${autoSendVoice ? 'On' : 'Off'}`}
+                      title={`Auto-send voice: ${autoSendVoice ? 'On' : 'Off'}`}
+                      className={cn(
+                        'p-1.5 rounded-lg transition-colors flex-shrink-0 cursor-pointer',
+                        autoSendVoice
+                          ? 'bg-emerald-50 text-[#16A34A] border border-emerald-200'
+                          : 'text-content-muted hover:text-content hover:bg-surface-secondary'
+                      )}
+                    >
+                      <Zap className="w-3 h-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={handleToggleVoice}
@@ -759,7 +806,7 @@ export function AiCopilot() {
                       )}
                     >
                       {isTranscribing ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-500" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#16A34A]" />
                       ) : (
                         <Mic className={cn('w-3.5 h-3.5', isRecording && 'animate-pulse text-rose-600')} />
                       )}
@@ -782,7 +829,7 @@ export function AiCopilot() {
                         className={cn(
                           'p-2 rounded-lg transition-all flex-shrink-0',
                           input.trim()
-                            ? 'bg-brand-500 hover:bg-brand-600 text-white cursor-pointer shadow-xs'
+                            ? 'bg-[#16A34A] hover:bg-[#15803D] text-white cursor-pointer shadow-xs'
                             : 'bg-surface-secondary text-content-muted cursor-not-allowed'
                         )}
                       >
@@ -792,7 +839,7 @@ export function AiCopilot() {
                   </div>
                 </div>
               </>
-            )}
+            </div>
 
             {/* ═══════════ DELETE CONFIRMATION ═══════════ */}
             <AnimatePresence>

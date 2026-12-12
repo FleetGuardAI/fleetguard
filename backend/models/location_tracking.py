@@ -183,6 +183,10 @@ class VehicleCurrentLocation(Base):
     device_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     source_metadata: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
+    @property
+    def last_event_at(self) -> Optional[datetime]:
+        return self.last_timestamp
+
 
 class VehicleLocation(Base):
     """

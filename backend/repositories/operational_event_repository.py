@@ -175,6 +175,7 @@ class OperationalEventRepository:
         payload: Optional[dict[str, Any]] = None,
         event_metadata: Optional[dict[str, Any]] = None,
         notes: Optional[str] = None,
+        external_event_key: Optional[str] = None,
     ) -> OperationalEvent:
         """Create and flush an OperationalEvent inside the caller's active transaction."""
         event = OperationalEvent(
@@ -189,6 +190,7 @@ class OperationalEventRepository:
             payload=payload,
             event_metadata=event_metadata,
             notes=notes,
+            external_event_key=external_event_key,
         )
         return await self.create_event(event)
 

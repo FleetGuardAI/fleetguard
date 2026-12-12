@@ -339,17 +339,51 @@ class LocationService:
 
     @classmethod
     async def process_hardware_batch(
-        cls, 
-        db: AsyncSession, 
-        locations: List[NormalizedHardwareEvent], 
-        allow_registration_only: bool = False
+        cls,
+        db: AsyncSession,
+        locations: List[Any],
+        allow_registration_only: bool = False,
+        *,
+        max_age_days: int = 7,
+        redis_client: Any = None,
+        replay_mode: bool = False,
+        require_vehicle_mapping: bool = False,
     ) -> Dict[str, Any]:
-        result = {
+        result: Dict[str, Any] = {
             "accepted": 0,
             "duplicates": 0,
             "rejected": 0,
-            "items": []
+            "quarantined": 0,
+            "items": [],
         }
+
+        # Real SQLAlchemy AsyncSession -> route through hardened DLQ / dedupe / physics / watermark pipeline
+        if isinstance(db, AsyncSession):
+            from services.telemetry_ingestion_service import TelemetryIngestionService
+
+            for loc in locations:
+                raw_pkt = loc.model_dump(mode="json") if hasattr(loc, "model_dump") else dict(loc)
+                item_res = await TelemetryIngestionService.ingest_single_packet(
+                    db=db,
+                    raw_packet=raw_pkt,
+                    allow_registration_only=allow_registration_only,
+                    redis_client=redis_client,
+                    max_age_days=max_age_days,
+                    replay_mode=replay_mode,
+                    create_dlq_row=True,
+                    require_vehicle_mapping=require_vehicle_mapping,
+                )
+                st = item_res.get("status")
+                if st in ("accepted", "accepted_unassigned"):
+                    result["accepted"] += 1
+                elif st in ("duplicate", "duplicate_ignored"):
+                    result["duplicates"] += 1
+                else:
+                    result["rejected"] += 1
+                    if item_res.get("dlq_id") is not None or st == "quarantined":
+                        result["quarantined"] += 1
+                result["items"].append(item_res)
+            return result
 
         for loc in locations:
             item_status = {"timestamp": loc.timestamp}

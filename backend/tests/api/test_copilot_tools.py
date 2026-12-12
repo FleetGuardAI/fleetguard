@@ -1736,3 +1736,106 @@ async def test_copilot_service_extracts_driver_cards_metadata(db_session):
     assert len(resp.metadata["drivers"]) == 2
     driver_names = {d["name"] for d in resp.metadata["drivers"]}
     assert "Driver Alpha" in driver_names
+
+
+@pytest.mark.asyncio
+async def test_tool_hydration_and_get_live_pulse_actions(db_session):
+    """
+    Test 33: Verifies vehicle_reg / driver_name hydration across list_trips, get_trip_details,
+    list_expenses, list_vehicles, and get_live_pulse structured owner actions.
+    """
+    from infrastructure.uow import RepositoryRegistry
+    from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
+
+    company_id = 918
+    now = datetime.now(timezone.utc)
+
+    driver = Driver(
+        name="Ramesh Yadav",
+        phone_number="+919900112233",
+        status=DriverStatus.ACTIVE,
+        duty_status=DutyStatus.ON_DUTY,
+        company_id=company_id,
+    )
+    db_session.add(driver)
+    await db_session.flush()
+
+    vehicle = Vehicle(
+        registration_number="UK-07-XX-1234",
+        make="Tata",
+        model="Signa 4825",
+        status=VehicleStatus.ACTIVE,
+        assigned_driver_id=driver.id,
+        company_id=company_id,
+    )
+    db_session.add(vehicle)
+    await db_session.flush()
+
+    trip = Trip(
+        company_id=company_id,
+        trip_id="TRP-918-DELAYED",
+        vehicle_id=vehicle.id,
+        driver_id=driver.id,
+        origin_location="Dehradun",
+        destination_location="Delhi",
+        planned_start_time=now - timedelta(hours=8),
+        planned_end_time=now - timedelta(hours=5),
+        actual_start_time=now - timedelta(hours=7),
+        status=TripStatus.IN_PROGRESS,
+        planned_distance=260.0,
+    )
+    db_session.add(trip)
+    await db_session.flush()
+
+    exp = Expense(
+        company_id=company_id,
+        business_id="EXP-918-FUEL",
+        category=ExpenseCategory.FUEL,
+        amount=4800.0,
+        currency="INR",
+        status=ExpenseStatus.APPROVED,
+        expense_date=now - timedelta(hours=2),
+        description="Highway diesel fill",
+        vehicle_id=vehicle.id,
+        driver_id=driver.id,
+        origin_id="EVT-918-01",
+    )
+    db_session.add(exp)
+    await db_session.commit()
+
+    class _UoW:
+        def __init__(self, s):
+            self.session = s
+            self.repositories = RepositoryRegistry(s)
+
+    executor = CopilotToolExecutor(
+        uow=_UoW(db_session),
+        company_id=company_id,
+        user_id="1",
+        user_name="Suryansh Chaudhary",
+    )
+
+    veh_res = json.loads(await executor.execute("list_vehicles", {}))
+    assert veh_res["vehicles"][0]["assigned_driver_name"] == "Ramesh Yadav"
+
+    trips_res = json.loads(await executor.execute("list_trips", {"status": "IN_PROGRESS"}))
+    assert trips_res["trips"][0]["vehicle_reg"] == "UK-07-XX-1234"
+    assert trips_res["trips"][0]["driver_name"] == "Ramesh Yadav"
+
+    detail_res = json.loads(await executor.execute("get_trip_details", {"trip_id": trip.id}))
+    assert detail_res["vehicle_reg"] == "UK-07-XX-1234"
+    assert detail_res["driver_name"] == "Ramesh Yadav"
+    assert "+919900112233" not in json.dumps(detail_res)
+
+    exp_res = json.loads(await executor.execute("list_expenses", {"category": "FUEL"}))
+    assert exp_res["expenses"][0]["vehicle_reg"] == "UK-07-XX-1234"
+    assert exp_res["expenses"][0]["driver_name"] == "Ramesh Yadav"
+
+    pulse_res = json.loads(await executor.execute("get_live_pulse", {"limit": 5}))
+    assert pulse_res["owner_first_name"] == "Suryansh"
+    assert pulse_res["total_exceptions"] >= 1
+    action_types = {a["type"] for a in pulse_res["actions"]}
+    assert "open_trip_modal" in action_types
+    assert "draft_whatsapp" in action_types
+    assert "snooze_exception" in action_types
+    assert "+919900112233" not in json.dumps(pulse_res)

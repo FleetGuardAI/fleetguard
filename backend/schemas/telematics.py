@@ -31,12 +31,18 @@ class NormalizedHardwareEvent(BaseModel):
     source_metadata: Dict[str, Any] = Field(default_factory=dict)
     
 class TelematicsBatchResponseItem(BaseModel):
-    timestamp: datetime
+    timestamp: Optional[datetime] = None
     status: str
     reason: Optional[str] = None
+    error_code: Optional[str] = None
+    dlq_id: Optional[str] = None
+    external_event_key: Optional[str] = None
+    is_late_arrival: Optional[bool] = None
+
 
 class TelematicsBatchResponse(BaseModel):
     accepted: int
     duplicates: int
     rejected: int
+    quarantined: int = 0
     items: list[TelematicsBatchResponseItem]

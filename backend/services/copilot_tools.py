@@ -831,6 +831,25 @@ COPILOT_TOOLS_DEFINITION = [
                 "required": ["vehicle_identifier"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_live_pulse",
+            "description": "Lightweight read-only live operational pulse for greetings or quick check-ins. Returns top overdue trips, missing GPS/receipt gaps, expiring compliance, pending approvals, and one-click owner actions.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": ["integer", "null"],
+                        "nullable": True,
+                        "default": 5,
+                        "description": "Maximum urgent exceptions to return (1-10, default 5)."
+                    }
+                },
+                "required": []
+            }
+        }
     }
 ]
 
@@ -961,6 +980,10 @@ class _AnalyzeTripPerformanceArgs(_StrictToolArgs):
 
 class _GetDataQualityFindingsArgs(_StrictToolArgs):
     limit: Optional[int] = Field(15, ge=1, le=50)
+
+
+class _GetLivePulseArgs(_StrictToolArgs):
+    limit: Optional[int] = Field(5, ge=1, le=10)
 
 
 class _GetTripIntelligenceArgs(_StrictToolArgs):
@@ -1102,6 +1125,7 @@ TOOL_ARGUMENT_SCHEMAS: Dict[str, type[BaseModel]] = {
     "investigate_vehicle_issue": InvestigateVehicleIssueInput,
     "draft_fuel_expense": DraftFuelExpenseInput,
     "get_ulip_compliance_and_tolls": GetUlipComplianceInput,
+    "get_live_pulse": _GetLivePulseArgs,
 }
 READ_ONLY_COPILOT_TOOLS = frozenset(TOOL_ARGUMENT_SCHEMAS.keys())
 _BLOCKED_MUTATION_TOOLS = frozenset({
@@ -1114,6 +1138,248 @@ _BLOCKED_MUTATION_TOOLS = frozenset({
 # ==============================================================================
 # TOOL IMPLEMENTATION HANDLERS
 # ==============================================================================
+
+def derive_owner_actions(parsed_res: Any, func_name: Optional[str] = None, max_actions: int = 4) -> List[Dict[str, Any]]:
+    """
+    Build deduplicated structured one-click owner actions (`draft_whatsapp`,
+    `open_trip_modal`, `snooze_exception`) from a Copilot tool JSON payload.
+    Never exposes raw driver phone numbers.
+    """
+    if not isinstance(parsed_res, dict):
+        return []
+
+    actions: List[Dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    def _add(action: Dict[str, Any]) -> None:
+        if len(actions) >= max_actions:
+            return
+        atype = str(action.get("type") or "").strip()
+        if atype not in ("draft_whatsapp", "open_trip_modal", "snooze_exception"):
+            return
+        dedupe_id = str(
+            action.get("finding_key")
+            or action.get("trip_id")
+            or action.get("trip_business_id")
+            or action.get("vehicle_reg")
+            or action.get("recipient_name")
+            or action.get("label")
+            or ""
+        )
+        key = (atype, dedupe_id.lower())
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        actions.append(action)
+
+    for raw_act in parsed_res.get("actions") or []:
+        if isinstance(raw_act, dict):
+            _add(raw_act)
+
+    if func_name == "get_trip_details" and parsed_res.get("trip_id"):
+        t_id = parsed_res.get("trip_id")
+        t_biz = parsed_res.get("business_id")
+        v_reg = parsed_res.get("vehicle_reg") or "the assigned truck"
+        d_name = parsed_res.get("driver_name")
+        if t_biz:
+            _add({
+                "type": "open_trip_modal",
+                "label": f"Open {t_biz}"[:48],
+                "trip_id": int(t_id),
+                "trip_business_id": str(t_biz),
+                "vehicle_reg": v_reg if v_reg != "the assigned truck" else None,
+                "route": f"/dashboard/trips/{int(t_id)}",
+            })
+        if d_name or v_reg != "the assigned truck":
+            recipient = d_name or "Assigned driver"
+            trip_ref = t_biz or "current trip"
+            _add({
+                "type": "draft_whatsapp",
+                "label": f"WhatsApp {recipient}"[:48],
+                "recipient_name": recipient,
+                "vehicle_reg": v_reg if v_reg != "the assigned truck" else None,
+                "trip_business_id": t_biz,
+                "message_text": f"Hi {recipient}, please share a live status and receipt/GPS update for {v_reg} on {trip_ref}.",
+                "entity_type": "DRIVER" if parsed_res.get("driver_id") else "TRIP",
+                "entity_id": str(parsed_res.get("driver_id") or t_id),
+            })
+
+    if func_name == "list_trips":
+        for tr in parsed_res.get("trips") or []:
+            if not isinstance(tr, dict):
+                continue
+            st = str(tr.get("status") or "").upper()
+            t_id = tr.get("trip_id")
+            t_biz = tr.get("business_id")
+            if t_id and t_biz and st in ("CREATED", "IN_PROGRESS", "DELAYED", "PAUSED"):
+                _add({
+                    "type": "open_trip_modal",
+                    "label": f"Open {t_biz}"[:48],
+                    "trip_id": int(t_id),
+                    "trip_business_id": str(t_biz),
+                    "vehicle_reg": tr.get("vehicle_reg"),
+                    "route": f"/dashboard/trips/{int(t_id)}",
+                })
+                if tr.get("driver_name"):
+                    v_reg = tr.get("vehicle_reg") or "your truck"
+                    _add({
+                        "type": "draft_whatsapp",
+                        "label": f"WhatsApp {tr['driver_name']}"[:48],
+                        "recipient_name": tr["driver_name"],
+                        "vehicle_reg": tr.get("vehicle_reg"),
+                        "trip_business_id": str(t_biz),
+                        "message_text": f"Hi {tr['driver_name']}, please share an update on {t_biz} ({v_reg}).",
+                        "entity_type": "DRIVER",
+                        "entity_id": str(tr.get("driver_id") or t_id),
+                    })
+
+    from services.operational_memory_service import compute_intelligence_finding_key
+
+    cat_to_domain = {
+        "FUEL_EFFICIENCY": "fuel",
+        "MAINTENANCE": "maintenance",
+        "TRIP_OPERATIONS": "trip",
+        "DATA_QUALITY": "document",
+        "FLEET_HEALTH": "fleet",
+    }
+    findings = (
+        parsed_res.get("anomalies")
+        or parsed_res.get("findings")
+        or parsed_res.get("key_findings")
+        or []
+    )
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        etype = str(f.get("entity_type") or "").upper()
+        eid = f.get("entity_id")
+        cat = str(f.get("category") or "FLEET_HEALTH").upper()
+        domain = cat_to_domain.get(cat, "fleet")
+        fkey = f.get("finding_key") or compute_intelligence_finding_key(f)
+
+        if etype == "TRIP" and eid and str(eid).isdigit():
+            t_biz = (str(f.get("entity_name") or "").split(" ")[0]) or f"Trip #{eid}"
+            _add({
+                "type": "open_trip_modal",
+                "label": f"Open {t_biz}"[:48],
+                "trip_id": int(eid),
+                "trip_business_id": t_biz,
+                "route": f"/dashboard/trips/{int(eid)}",
+            })
+
+        sev = str(f.get("severity") or "").upper()
+        if fkey and sev in ("CRITICAL", "HIGH", "MEDIUM"):
+            _add({
+                "type": "snooze_exception",
+                "label": "Snooze 7d",
+                "finding_key": fkey,
+                "domain": domain if domain in ("fuel", "maintenance", "trip", "document") else "fuel",
+                "entity_type": etype or None,
+                "entity_id": str(eid) if eid is not None else None,
+                "snooze_days": 7,
+            })
+
+    return actions[:max_actions]
+
+
+def derive_entity_summary(parsed_res: Any, func_name: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """
+    Extract a compact top-entity strip `{trip_id, trip_business_id, vehicle_reg, route, driver_name, status}`
+    when a tool inspected a concrete trip, vehicle, driver, or top exception.
+    """
+    if not isinstance(parsed_res, dict) or parsed_res.get("error"):
+        return None
+
+    if func_name == "get_trip_details" and parsed_res.get("trip_id"):
+        origin = parsed_res.get("origin_location")
+        dest = parsed_res.get("destination_location")
+        route = f"{origin} → {dest}" if origin and dest else None
+        return {
+            "entity_kind": "trip",
+            "trip_id": parsed_res.get("trip_id"),
+            "trip_business_id": parsed_res.get("business_id"),
+            "vehicle_reg": parsed_res.get("vehicle_reg"),
+            "driver_name": parsed_res.get("driver_name"),
+            "route": route,
+            "status": parsed_res.get("status"),
+        }
+
+    if func_name == "investigate_vehicle_issue" and isinstance(parsed_res.get("vehicle"), dict):
+        veh = parsed_res["vehicle"]
+        recent = (parsed_res.get("trips") or {}).get("recent_trips") or []
+        first_trip = recent[0] if recent else None
+        route = first_trip.get("route") if isinstance(first_trip, dict) else None
+        if isinstance(route, str) and "->" in route:
+            route = route.replace("->", "→")
+        return {
+            "entity_kind": "vehicle",
+            "trip_id": first_trip.get("trip_id") if isinstance(first_trip, dict) else None,
+            "trip_business_id": first_trip.get("business_id") if isinstance(first_trip, dict) else None,
+            "vehicle_reg": veh.get("registration_number"),
+            "driver_name": veh.get("assigned_driver_name") or (
+                first_trip.get("driver_name") if isinstance(first_trip, dict) else None
+            ),
+            "route": route,
+            "status": veh.get("status"),
+        }
+
+    if func_name == "get_vehicle_details" and parsed_res.get("registration_number"):
+        recent = parsed_res.get("recent_trips") or []
+        first_trip = recent[0] if recent else None
+        route = first_trip.get("route") if isinstance(first_trip, dict) else None
+        if isinstance(route, str) and "->" in route:
+            route = route.replace("->", "→")
+        drv = parsed_res.get("assigned_driver") or {}
+        return {
+            "entity_kind": "vehicle",
+            "trip_id": first_trip.get("trip_id") if isinstance(first_trip, dict) else None,
+            "trip_business_id": first_trip.get("business_id") if isinstance(first_trip, dict) else None,
+            "vehicle_reg": parsed_res.get("registration_number"),
+            "driver_name": parsed_res.get("assigned_driver_name") or drv.get("name"),
+            "route": route,
+            "status": parsed_res.get("status"),
+        }
+
+    if func_name == "get_vehicle_location" and parsed_res.get("registration_number"):
+        return {
+            "entity_kind": "vehicle",
+            "vehicle_reg": parsed_res.get("registration_number"),
+            "driver_name": parsed_res.get("assigned_driver"),
+            "status": parsed_res.get("freshness"),
+        }
+
+    if func_name == "list_trips":
+        trips = parsed_res.get("trips") or []
+        if trips:
+            t0 = trips[0]
+            origin = t0.get("origin")
+            dest = t0.get("destination")
+            return {
+                "entity_kind": "trip",
+                "trip_id": t0.get("trip_id"),
+                "trip_business_id": t0.get("business_id"),
+                "vehicle_reg": t0.get("vehicle_reg"),
+                "driver_name": t0.get("driver_name"),
+                "route": f"{origin} → {dest}" if origin and dest else None,
+                "status": t0.get("status"),
+            }
+
+    if func_name == "get_live_pulse":
+        top_ex = (parsed_res.get("top_exceptions") or [None])[0]
+        if isinstance(top_ex, dict) and (top_ex.get("vehicle_reg") or top_ex.get("trip_business_id")):
+            return {
+                "entity_kind": str(top_ex.get("entity_type") or "fleet").lower(),
+                "trip_id": int(top_ex["entity_id"])
+                if str(top_ex.get("entity_type") or "").upper() == "TRIP" and str(top_ex.get("entity_id") or "").isdigit()
+                else None,
+                "trip_business_id": top_ex.get("trip_business_id"),
+                "vehicle_reg": top_ex.get("vehicle_reg"),
+                "driver_name": top_ex.get("driver_name"),
+                "status": str(top_ex.get("severity") or "").upper() or None,
+            }
+
+    return None
+
 
 class CopilotToolExecutor:
     """
@@ -1359,6 +1625,8 @@ class CopilotToolExecutor:
                     vehicle_identifier=validated.vehicle_identifier,
                     period_days=validated.period_days,
                 )
+            elif tool_name == "get_live_pulse":
+                result_json = await self._get_live_pulse(limit=validated.limit or 5)
             else:
                 raise PermissionError(f"Unknown or disallowed tool: '{tool_name}'")
 
@@ -1403,6 +1671,46 @@ class CopilotToolExecutor:
     # --------------------------------------------------------------------------
     # READ-ONLY OPERATIONS
     # --------------------------------------------------------------------------
+
+    async def _hydrate_vehicle_and_driver_maps(
+        self,
+        session: Any,
+        vehicle_ids: Sequence[Any] = (),
+        driver_ids: Sequence[Any] = (),
+    ) -> Tuple[Dict[int, Vehicle], Dict[int, Driver]]:
+        """Batch-fetch tenant-scoped Vehicle and Driver maps without N+1 queries."""
+        vids = {int(v) for v in vehicle_ids if v is not None and str(v).isdigit()}
+        dids = {int(d) for d in driver_ids if d is not None and str(d).isdigit()}
+        vehicles_by_id: Dict[int, Vehicle] = {}
+        drivers_by_id: Dict[int, Driver] = {}
+
+        if vids:
+            v_res = await session.execute(
+                select(Vehicle).where(
+                    Vehicle.company_id == self.company_id,
+                    Vehicle.id.in_(vids),
+                )
+            )
+            for v in v_res.scalars().all():
+                vehicles_by_id[v.id] = v
+
+        extra_dids = {
+            int(v.assigned_driver_id)
+            for v in vehicles_by_id.values()
+            if getattr(v, "assigned_driver_id", None) is not None
+        }
+        all_dids = dids | extra_dids
+        if all_dids:
+            d_res = await session.execute(
+                select(Driver).where(
+                    Driver.company_id == self.company_id,
+                    Driver.id.in_(all_dids),
+                )
+            )
+            for d in d_res.scalars().all():
+                drivers_by_id[d.id] = d
+
+        return vehicles_by_id, drivers_by_id
 
     async def _get_fleet_summary(self) -> str:
         session = self._get_session()
@@ -1462,9 +1770,16 @@ class CopilotToolExecutor:
             limit=min(limit or 20, 100)
         )
 
+        session = self._get_session()
+        _, drivers_by_id = await self._hydrate_vehicle_and_driver_maps(
+            session,
+            driver_ids=[v.assigned_driver_id for v in vehicles if v.assigned_driver_id],
+        )
+
         records = []
         for v in vehicles:
             st = v.status.value if hasattr(v.status, "value") else str(v.status)
+            drv = drivers_by_id.get(v.assigned_driver_id) if v.assigned_driver_id else None
             records.append({
                 "vehicle_id": v.id,
                 "registration_number": v.registration_number,
@@ -1473,7 +1788,8 @@ class CopilotToolExecutor:
                 "year": v.year,
                 "status": st,
                 "fuel_type": v.fuel_type,
-                "assigned_driver_id": v.assigned_driver_id
+                "assigned_driver_id": v.assigned_driver_id,
+                "assigned_driver_name": drv.name if drv else None,
             })
 
         return json.dumps({
@@ -1597,6 +1913,11 @@ class CopilotToolExecutor:
         else:
             diagnostic_notes = "Vehicle is currently in operational status with no critical maintenance flags."
 
+        _, trip_drivers = await self._hydrate_vehicle_and_driver_maps(
+            session,
+            driver_ids=[t.driver_id for t in trips if t.driver_id],
+        )
+
         v_status = vehicle.status.value if hasattr(vehicle.status, "value") else str(vehicle.status)
         details = {
             "vehicle_id": vehicle.id,
@@ -1608,10 +1929,13 @@ class CopilotToolExecutor:
             "status": v_status,
             "fuel_type": vehicle.fuel_type,
             "assigned_driver": driver_info,
+            "assigned_driver_name": driver_info["name"] if driver_info else None,
             "recent_trips": [
                 {
                     "trip_id": t.id,
                     "business_id": t.trip_id,
+                    "vehicle_reg": vehicle.registration_number,
+                    "driver_name": trip_drivers[t.driver_id].name if t.driver_id in trip_drivers else None,
                     "route": f"{t.origin_location} -> {t.destination_location}",
                     "status": t.status.value if hasattr(t.status, "value") else str(t.status)
                 }
@@ -1947,9 +2271,18 @@ class CopilotToolExecutor:
             limit=min(limit or 20, 100)
         )
 
+        session = self._get_session()
+        veh_map, drv_map = await self._hydrate_vehicle_and_driver_maps(
+            session,
+            vehicle_ids=[t.vehicle_id for t in trips if t.vehicle_id],
+            driver_ids=[t.driver_id for t in trips if t.driver_id],
+        )
+
         records = []
         for t in trips:
             st = t.status.value if hasattr(t.status, "value") else str(t.status)
+            v_obj = veh_map.get(t.vehicle_id) if t.vehicle_id else None
+            d_obj = drv_map.get(t.driver_id) if t.driver_id else None
             records.append({
                 "trip_id": t.id,
                 "business_id": t.trip_id,
@@ -1957,7 +2290,9 @@ class CopilotToolExecutor:
                 "destination": t.destination_location,
                 "status": st,
                 "vehicle_id": t.vehicle_id,
+                "vehicle_reg": v_obj.registration_number if v_obj else None,
                 "driver_id": t.driver_id,
+                "driver_name": d_obj.name if d_obj else None,
                 "planned_start_time": t.planned_start_time.isoformat() if t.planned_start_time else None,
                 "planned_distance": t.planned_distance
             })
@@ -1985,6 +2320,15 @@ class CopilotToolExecutor:
         if trip.company_id != self.company_id:
             raise PermissionError("Unauthorized access to trip outside your fleet.")
 
+        session = self._get_session()
+        veh_map, drv_map = await self._hydrate_vehicle_and_driver_maps(
+            session,
+            vehicle_ids=[trip.vehicle_id] if trip.vehicle_id else [],
+            driver_ids=[trip.driver_id] if trip.driver_id else [],
+        )
+        v_obj = veh_map.get(trip.vehicle_id) if trip.vehicle_id else None
+        d_obj = drv_map.get(trip.driver_id) if trip.driver_id else None
+
         st = trip.status.value if hasattr(trip.status, "value") else str(trip.status)
         return json.dumps({
             "trip_id": trip.id,
@@ -1993,7 +2337,9 @@ class CopilotToolExecutor:
             "origin_location": trip.origin_location,
             "destination_location": trip.destination_location,
             "vehicle_id": trip.vehicle_id,
+            "vehicle_reg": v_obj.registration_number if v_obj else None,
             "driver_id": trip.driver_id,
+            "driver_name": d_obj.name if d_obj else None,
             "planned_start_time": trip.planned_start_time.isoformat() if trip.planned_start_time else None,
             "actual_start_time": trip.actual_start_time.isoformat() if trip.actual_start_time else None,
             "planned_distance": trip.planned_distance,
@@ -2370,14 +2716,26 @@ class CopilotToolExecutor:
 
         raw_trips = await self.uow.repositories.trip.get_trips_by_vehicle(vehicle_id, limit=5)
         trips = [t for t in raw_trips if t.company_id == self.company_id]
+        session = self._get_session()
+        _, drv_map = await self._hydrate_vehicle_and_driver_maps(
+            session,
+            driver_ids=[
+                *(t.driver_id for t in trips if t.driver_id),
+                *([vehicle.assigned_driver_id] if vehicle.assigned_driver_id else []),
+            ],
+        )
+        assigned_drv = drv_map.get(vehicle.assigned_driver_id) if vehicle.assigned_driver_id else None
         summary = {
             "vehicle_id": vehicle.id,
             "registration_number": vehicle.registration_number,
+            "assigned_driver_name": assigned_drv.name if assigned_drv else None,
             "status": vehicle.status.value if hasattr(vehicle.status, "value") else str(vehicle.status),
             "recent_trips": [
                 {
                     "trip_id": t.id,
                     "business_id": t.trip_id,
+                    "vehicle_reg": vehicle.registration_number,
+                    "driver_name": drv_map[t.driver_id].name if t.driver_id in drv_map else None,
                     "status": t.status.value if hasattr(t.status, "value") else str(t.status),
                     "distance": t.actual_distance or t.planned_distance,
                 } for t in trips
@@ -2514,6 +2872,12 @@ class CopilotToolExecutor:
         result = await session.execute(stmt)
         expenses = result.scalars().all()
 
+        veh_map, drv_map = await self._hydrate_vehicle_and_driver_maps(
+            session,
+            vehicle_ids=[e.vehicle_id for e in expenses if e.vehicle_id],
+            driver_ids=[e.driver_id for e in expenses if e.driver_id],
+        )
+
         records = []
         total_amount = 0.0
         for exp in expenses:
@@ -2521,6 +2885,8 @@ class CopilotToolExecutor:
             st_val = exp.status.value if hasattr(exp.status, "value") else str(exp.status)
             amount = float(exp.amount)
             total_amount += amount
+            v_obj = veh_map.get(exp.vehicle_id) if exp.vehicle_id else None
+            d_obj = drv_map.get(exp.driver_id) if exp.driver_id else None
             records.append({
                 "expense_id": exp.id,
                 "business_id": exp.business_id,
@@ -2531,7 +2897,9 @@ class CopilotToolExecutor:
                 "expense_date": exp.expense_date.isoformat() if exp.expense_date else None,
                 "description": exp.description,
                 "vehicle_id": exp.vehicle_id,
-                "driver_id": exp.driver_id
+                "vehicle_reg": v_obj.registration_number if v_obj else None,
+                "driver_id": exp.driver_id,
+                "driver_name": d_obj.name if d_obj else None,
             })
 
         return json.dumps({
@@ -2751,6 +3119,15 @@ class CopilotToolExecutor:
             1 for tr in vehicle_trips if tr.status in (TripStatus.IN_PROGRESS, TripStatus.PAUSED, TripStatus.DELAYED)
         )
 
+        _, trip_drv_map = await self._hydrate_vehicle_and_driver_maps(
+            session,
+            driver_ids=[
+                *(tr.driver_id for tr in curr_trips if tr.driver_id),
+                *([vehicle.assigned_driver_id] if vehicle.assigned_driver_id else []),
+            ],
+        )
+        assigned_drv = trip_drv_map.get(vehicle.assigned_driver_id) if vehicle.assigned_driver_id else None
+
         trip_signal: Dict[str, Any] = {}
         trip_findings: List[Dict[str, Any]] = []
         if focus in ("all", "trips"):
@@ -2769,6 +3146,8 @@ class CopilotToolExecutor:
                     {
                         "trip_id": tr.id,
                         "business_id": tr.trip_id,
+                        "vehicle_reg": vehicle.registration_number,
+                        "driver_name": trip_drv_map[tr.driver_id].name if tr.driver_id in trip_drv_map else None,
                         "status": tr.status.value if hasattr(tr.status, "value") else str(tr.status),
                         "route": f"{tr.origin_location} -> {tr.destination_location}",
                         "distance_km": tr.actual_distance or tr.planned_distance,
@@ -2955,6 +3334,7 @@ class CopilotToolExecutor:
                 "make_model": f"{vehicle.make or ''} {vehicle.model or ''}".strip(),
                 "status": vehicle.status.value if hasattr(vehicle.status, "value") else str(vehicle.status),
                 "current_odometer": vehicle.current_odometer,
+                "assigned_driver_name": assigned_drv.name if assigned_drv else None,
             },
             "period_days": period_days,
             "focus": focus,
@@ -2972,6 +3352,38 @@ class CopilotToolExecutor:
             company_id=self.company_id,
             payload=payload,
         )
+        inv_actions: List[Dict[str, Any]] = []
+        primary_trip = curr_trips[0] if curr_trips else None
+        if primary_trip and primary_trip.status in (TripStatus.CREATED, TripStatus.IN_PROGRESS, TripStatus.DELAYED, TripStatus.PAUSED):
+            inv_actions.append({
+                "type": "open_trip_modal",
+                "label": f"Open {primary_trip.trip_id}"[:48],
+                "trip_id": int(primary_trip.id),
+                "trip_business_id": str(primary_trip.trip_id),
+                "vehicle_reg": vehicle.registration_number,
+                "route": f"/dashboard/trips/{int(primary_trip.id)}",
+            })
+        contact_driver = assigned_drv or (
+            trip_drv_map.get(primary_trip.driver_id) if primary_trip and primary_trip.driver_id else None
+        )
+        if contact_driver or stale_gps_gt_24h or (fuel_spend_up and combined_findings):
+            rec_name = contact_driver.name if contact_driver else "Assigned driver"
+            inv_actions.append({
+                "type": "draft_whatsapp",
+                "label": f"WhatsApp {rec_name}"[:48],
+                "recipient_name": rec_name,
+                "vehicle_reg": vehicle.registration_number,
+                "trip_business_id": primary_trip.trip_id if primary_trip else None,
+                "message_text": (
+                    f"Hi {rec_name}, please share GPS/receipt update for {vehicle.registration_number}"
+                    + (f" ({primary_trip.trip_id})" if primary_trip else "")
+                    + "."
+                ),
+                "entity_type": "DRIVER" if contact_driver else "VEHICLE",
+                "entity_id": str(contact_driver.id if contact_driver else vehicle.id),
+            })
+        payload["actions"] = inv_actions
+        payload["actions"] = derive_owner_actions(payload, func_name="investigate_vehicle_issue")
         return json.dumps(payload)
 
     async def _draft_fuel_expense(
@@ -3164,6 +3576,19 @@ class CopilotToolExecutor:
         unassigned_count = sum(1 for t in toll_rows if t.reconciliation_status == "UNASSIGNED")
         ghost_count = sum(1 for t in toll_rows if t.reconciliation_status == "GHOST_TOLL")
 
+        toll_trip_ids = {t.trip_id for t in toll_rows[:15] if t.trip_id is not None}
+        trip_biz_map: Dict[int, str] = {}
+        if toll_trip_ids:
+            tr_rows = (
+                await session.execute(
+                    select(Trip.id, Trip.trip_id).where(
+                        Trip.company_id == self.company_id,
+                        Trip.id.in_(toll_trip_ids),
+                    )
+                )
+            ).all()
+            trip_biz_map = {r.id: r.trip_id for r in tr_rows if r.trip_id}
+
         recent_tolls: List[Dict[str, Any]] = []
         for tx in toll_rows[:15]:
             _append_citation(
@@ -3177,6 +3602,7 @@ class CopilotToolExecutor:
                 "crossed_at": tx.crossed_at.isoformat() if tx.crossed_at else None,
                 "reconciliation_status": tx.reconciliation_status,
                 "trip_id": tx.trip_id,
+                "trip_business_id": trip_biz_map.get(tx.trip_id) if tx.trip_id else None,
             })
 
         vahan_payload = None
@@ -3203,3 +3629,138 @@ class CopilotToolExecutor:
             "recent_tolls": recent_tolls,
             "citations": citations,
         })
+
+    async def _get_live_pulse(self, limit: int = 5) -> str:
+        """
+        Lightweight read-only operational pulse for greetings and quick check-ins.
+        Reuses MorningBriefingService with zero duplicate business logic.
+        """
+        from services.morning_briefing_service import MorningBriefingService
+
+        session = self._get_session()
+        brief_svc = MorningBriefingService(session, self.company_id)
+        safe_limit = max(1, min(int(limit or 5), 10))
+        briefing = await brief_svc.generate_briefing(limit=safe_limit)
+        pending_approvals = await brief_svc.count_pending_approvals()
+
+        first_name = (self.user_name or "there").strip().split()[0]
+
+        veh_ids = [
+            int(it.entity_id)
+            for it in briefing.items
+            if (it.entity_type or "").upper() == "VEHICLE" and str(it.entity_id or "").isdigit()
+        ]
+        trip_ids = [
+            int(it.entity_id)
+            for it in briefing.items
+            if (it.entity_type or "").upper() == "TRIP" and str(it.entity_id or "").isdigit()
+        ]
+        trip_map: Dict[int, Trip] = {}
+        if trip_ids:
+            t_rows = (
+                await session.execute(
+                    select(Trip).where(
+                        Trip.company_id == self.company_id,
+                        Trip.id.in_(trip_ids),
+                    )
+                )
+            ).scalars().all()
+            trip_map = {t.id: t for t in t_rows}
+
+        veh_map, drv_map = await self._hydrate_vehicle_and_driver_maps(
+            session,
+            vehicle_ids=[*veh_ids, *(t.vehicle_id for t in trip_map.values() if t.vehicle_id)],
+            driver_ids=[t.driver_id for t in trip_map.values() if t.driver_id],
+        )
+
+        pulse_items: List[Dict[str, Any]] = []
+        pulse_actions: List[Dict[str, Any]] = []
+        all_citations: List[Dict[str, Any]] = []
+        seen_cids: set[str] = set()
+
+        for it in briefing.items:
+            etype = (it.entity_type or "").upper()
+            eid_int = int(it.entity_id) if str(it.entity_id or "").isdigit() else None
+            trip_obj = trip_map.get(eid_int) if etype == "TRIP" and eid_int else None
+            veh_obj = (
+                veh_map.get(trip_obj.vehicle_id)
+                if trip_obj and trip_obj.vehicle_id
+                else (veh_map.get(eid_int) if etype == "VEHICLE" and eid_int else None)
+            )
+            drv_id = (
+                trip_obj.driver_id
+                if trip_obj and trip_obj.driver_id
+                else (veh_obj.assigned_driver_id if veh_obj else None)
+            )
+            drv_obj = drv_map.get(drv_id) if drv_id else None
+
+            v_reg = veh_obj.registration_number if veh_obj else None
+            d_name = drv_obj.name if drv_obj else None
+            t_biz = trip_obj.trip_id if trip_obj else None
+
+            item_cits = [c.model_dump(mode="json") for c in (it.citations or [])]
+            for c in item_cits:
+                ev_id = str(c.get("event_id") or "")
+                if ev_id and ev_id not in seen_cids and len(all_citations) < 10:
+                    seen_cids.add(ev_id)
+                    all_citations.append(c)
+
+            pulse_items.append({
+                "finding_key": it.id,
+                "domain": it.domain,
+                "severity": it.severity,
+                "title": it.title,
+                "summary": it.summary,
+                "entity_type": it.entity_type,
+                "entity_id": it.entity_id,
+                "vehicle_reg": v_reg,
+                "driver_name": d_name,
+                "trip_business_id": t_biz,
+                "estimated_inr_impact": it.estimated_inr_impact,
+                "citations": item_cits,
+            })
+
+            if trip_obj and t_biz:
+                pulse_actions.append({
+                    "type": "open_trip_modal",
+                    "label": f"Open {t_biz}"[:48],
+                    "trip_id": int(trip_obj.id),
+                    "trip_business_id": str(t_biz),
+                    "vehicle_reg": v_reg,
+                    "route": f"/dashboard/trips/{int(trip_obj.id)}",
+                })
+            if d_name or v_reg:
+                rec_name = d_name or "Assigned driver"
+                plate_label = v_reg or "the assigned truck"
+                pulse_actions.append({
+                    "type": "draft_whatsapp",
+                    "label": f"WhatsApp {rec_name}"[:48],
+                    "recipient_name": rec_name,
+                    "vehicle_reg": v_reg,
+                    "trip_business_id": t_biz,
+                    "message_text": f"Hi {rec_name}, quick check-in for {plate_label}: {it.title}. Please share an update or receipt.",
+                    "entity_type": "DRIVER" if drv_obj else it.entity_type,
+                    "entity_id": str(drv_obj.id if drv_obj else it.entity_id),
+                })
+            pulse_actions.append({
+                "type": "snooze_exception",
+                "label": "Snooze 7d",
+                "finding_key": it.id,
+                "domain": it.domain,
+                "entity_type": it.entity_type,
+                "entity_id": str(it.entity_id),
+                "snooze_days": 7,
+            })
+
+        payload = {
+            "owner_first_name": first_name,
+            "headline": briefing.headline,
+            "total_exceptions": briefing.total_exceptions,
+            "total_estimated_inr_at_risk": briefing.total_estimated_inr_at_risk,
+            "pending_approvals_count": pending_approvals,
+            "top_exceptions": pulse_items,
+            "citations": all_citations,
+            "actions": pulse_actions,
+        }
+        payload["actions"] = derive_owner_actions(payload, func_name="get_live_pulse")
+        return json.dumps(payload)

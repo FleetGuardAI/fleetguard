@@ -69,6 +69,10 @@ class FuelState(Base):
         String(255), nullable=True,
         comment="Reference ID from the origin (e.g., OperationalEvent ID)"
     )
+    last_event_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+        comment="Physical timestamp of the latest event applied to this fuel projection"
+    )
 
     last_updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False

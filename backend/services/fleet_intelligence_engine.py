@@ -954,7 +954,7 @@ class FleetIntelligenceEngine:
             if len(m_list) >= 2:
                 total_repeat += 1
                 v_obj = await session.get(Vehicle, vid)
-                reg = v_obj.registration_number if v_obj else f"Vehicle {vid}"
+                reg = v_obj.registration_number if v_obj else "Assigned truck"
                 sorted_m = sorted(m_list, key=_maint_sort_key, reverse=True)
                 costs = sum(float(r.cost or 0.0) for r in sorted_m)
                 cats = list(set(r.category.value if hasattr(r.category, "value") else str(r.category) for r in sorted_m))
@@ -1079,6 +1079,32 @@ class FleetIntelligenceEngine:
 
         trips = (await session.execute(query)).scalars().all()
 
+        # Batch-hydrate vehicle registrations and driver names so evidence_records avoid raw integer IDs
+        t_vids = {t.vehicle_id for t in trips if t.vehicle_id is not None}
+        t_dids = {t.driver_id for t in trips if t.driver_id is not None}
+        trip_veh_reg_map: Dict[int, str] = {}
+        trip_drv_name_map: Dict[int, str] = {}
+        if t_vids:
+            tv_rows = (
+                await session.execute(
+                    select(Vehicle.id, Vehicle.registration_number).where(
+                        Vehicle.company_id == self.company_id,
+                        Vehicle.id.in_(t_vids),
+                    )
+                )
+            ).all()
+            trip_veh_reg_map = {r.id: r.registration_number for r in tv_rows if r.registration_number}
+        if t_dids:
+            td_rows = (
+                await session.execute(
+                    select(Driver.id, Driver.name).where(
+                        Driver.company_id == self.company_id,
+                        Driver.id.in_(t_dids),
+                    )
+                )
+            ).all()
+            trip_drv_name_map = {r.id: r.name for r in td_rows if r.name}
+
         findings: List[EvidenceGroundedFinding] = []
         finding_trip_map: Dict[str, Trip] = {}
         finding_rank_meta: Dict[str, Tuple[float, float]] = {}
@@ -1114,7 +1140,10 @@ class FleetIntelligenceEngine:
                         observation_period=f"Scheduled {p_start.strftime('%b %d')}",
                         measured_value=f"{delay_hrs} hours overdue",
                         baseline_value=f"Scheduled departure: {p_start.isoformat()}",
-                        evidence_records=[f"Trip {t.trip_id}, vehicle_id={t.vehicle_id}, driver_id={t.driver_id}"],
+                        evidence_records=[
+                            f"Trip {t.trip_id}, Vehicle {trip_veh_reg_map.get(t.vehicle_id) or 'Assigned truck'}, "
+                            f"Driver {trip_drv_name_map.get(t.driver_id) or 'Unassigned'}"
+                        ],
                         data_quality_status=DataQualityStatus.RELIABLE,
                         confidence="HIGH",
                         recommended_action=f"Confirm driver availability or assign an available relief driver to trip {t.trip_id}.",
@@ -1207,7 +1236,10 @@ class FleetIntelligenceEngine:
                         observation_period=f"Active since {act_start.strftime('%b %d')}",
                         measured_value=f"{int(duration_hrs)} hours",
                         baseline_value="Max 48 hours typical long-haul window",
-                        evidence_records=[f"Trip {t.trip_id}, driver_id={t.driver_id}"],
+                        evidence_records=[
+                            f"Trip {t.trip_id}, Vehicle {trip_veh_reg_map.get(t.vehicle_id) or 'Assigned truck'}, "
+                            f"Driver {trip_drv_name_map.get(t.driver_id) or 'Assigned driver'}"
+                        ],
                         data_quality_status=DataQualityStatus.RELIABLE,
                         confidence="HIGH",
                         recommended_action=f"Verify delivery with consignee and mark trip {t.trip_id} completed to release driver and truck.",

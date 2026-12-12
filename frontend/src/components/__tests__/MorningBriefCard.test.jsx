@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import MorningBriefCard from '../MorningBriefCard';
+import MorningBriefCard, { getTimeOfDayBriefingLabel } from '../MorningBriefCard';
 import api from '@/api/client';
 
 vi.mock('@/api/client', () => ({
@@ -94,8 +94,9 @@ describe('MorningBriefCard Component', () => {
       </MemoryRouter>
     );
 
+    const expectedLabel = getTimeOfDayBriefingLabel();
     await waitFor(() => {
-      expect(screen.getByText('Morning Briefing')).toBeInTheDocument();
+      expect(screen.getByText(expectedLabel)).toBeInTheDocument();
     });
 
     expect(screen.getByText(/₹32,700 ₹ at risk/)).toBeInTheDocument();
@@ -125,10 +126,14 @@ describe('MorningBriefCard Component', () => {
       }
     );
 
-    // Open links point to action_handoff
+    // Open overflow menu for first item to access Open link
+    fireEvent.click(screen.getByRole('button', { name: /More actions for Fuel Spend Increased by 65\.0%/i }));
     const openLinks = screen.getAllByRole('link', { name: /Open/i });
     expect(openLinks[0]).toHaveAttribute('href', '/dashboard/expenses');
-    expect(openLinks[1]).toHaveAttribute('href', '/dashboard/maintenance');
+
+    fireEvent.click(screen.getByRole('button', { name: /More actions for Overdue Maintenance: UP-16-AB-1234/i }));
+    const openLinks2 = screen.getAllByRole('link', { name: /Open/i });
+    expect(openLinks2[0]).toHaveAttribute('href', '/dashboard/maintenance');
   });
 
   it('navigates to /dashboard/chatbox with prompt and entity context when no onAskCopilot override is passed', async () => {
@@ -167,12 +172,13 @@ describe('MorningBriefCard Component', () => {
       </MemoryRouter>
     );
 
+    const expectedLabel = getTimeOfDayBriefingLabel();
     await waitFor(() => {
-      expect(screen.getByText('Morning Briefing')).toBeInTheDocument();
+      expect(screen.getByText(expectedLabel)).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Dismiss morning briefing for today/i }));
-    expect(screen.queryByText('Morning Briefing')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss briefing for today/i }));
+    expect(screen.queryByText(expectedLabel)).not.toBeInTheDocument();
 
     const todayKey = `fleetguard_morning_brief_dismissed_${new Date().toISOString().slice(0, 10)}`;
     expect(sessionStorage.getItem(todayKey)).toBe('1');
@@ -212,6 +218,8 @@ describe('MorningBriefCard Component', () => {
     });
     expect(screen.getByText(/Driver explained: AC repair/)).toBeInTheDocument();
 
+    // Open overflow menu for first item to reach Snooze / Explain
+    fireEvent.click(screen.getByRole('button', { name: /More actions for Fuel Spend Increased by 65\.0%/i }));
     const triggers = screen.getAllByRole('button', { name: /Snooze or explain finding/i });
     fireEvent.click(triggers[0]);
 
@@ -236,5 +244,48 @@ describe('MorningBriefCard Component', () => {
       expect(screen.queryByText('Fuel Spend Increased by 65.0%')).not.toBeInTheDocument();
     });
     expect(screen.getByText('Overdue Maintenance: UP-16-AB-1234')).toBeInTheDocument();
+  });
+
+  it('groups overdue trips >7 days into collapsible Stale / Likely Unclosed section', async () => {
+    const briefingWithStale = {
+      ...MOCK_BRIEFING,
+      items: [
+        MOCK_BRIEFING.items[0],
+        {
+          id: 'trip:901:FIND-TRIP-ARR-DELAY-901',
+          domain: 'trip',
+          severity: 'critical',
+          estimated_inr_impact: null,
+          urgency_score: 1200,
+          title: 'Arrival Delayed: TRP-OLD-901 (+1914.0h)',
+          summary: 'Trip TRP-OLD-901 has been open 1914.0 hours past planned arrival.',
+          entity_type: 'TRIP',
+          entity_id: '901',
+          citations: [],
+          suggested_copilot_prompt: 'Inspect TRP-OLD-901',
+          action_handoff: '/dashboard/trips/901',
+        },
+      ],
+    };
+    api.copilot.getMorningBriefing.mockResolvedValue(briefingWithStale);
+
+    render(
+      <MemoryRouter>
+        <MorningBriefCard />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Fuel Spend Increased by 65.0%')).toBeInTheDocument();
+    });
+
+    // Stale item is collapsed by default inside Stale / Likely Unclosed
+    const staleToggle = screen.getByRole('button', { name: /Stale \/ Likely Unclosed/i });
+    expect(staleToggle).toBeInTheDocument();
+    expect(screen.queryByText('Arrival Delayed: TRP-OLD-901 (+1914.0h)')).not.toBeInTheDocument();
+
+    // Expanding reveals it
+    fireEvent.click(staleToggle);
+    expect(screen.getByText('Arrival Delayed: TRP-OLD-901 (+1914.0h)')).toBeInTheDocument();
   });
 });

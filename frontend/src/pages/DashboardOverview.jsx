@@ -245,6 +245,25 @@ export default function DashboardOverview() {
     }
   };
 
+  const quickActionChips = [
+    {
+      label: "Summarize today's delays",
+      prompt: "Summarize today's overdue and delayed trips with concrete next steps",
+    },
+    {
+      label: 'Trips missing GPS',
+      prompt: 'Which active trips or trucks are missing GPS pings or location updates?',
+    },
+    {
+      label: 'Clear stale trips',
+      prompt: 'List unclosed stale trips overdue by more than 7 days so I can clear or snooze them',
+    },
+    {
+      label: 'Fuel spend spikes',
+      prompt: 'Check fuel efficiency anomalies and unusual diesel spend across the fleet',
+    },
+  ];
+
   const userName = user?.name || 'Owner';
 
   const kpiItems = [
@@ -273,13 +292,26 @@ export default function DashboardOverview() {
             </div>
           </div>
 
-          <div className="relative group w-full max-w-5xl">
-            <div className="flex items-center gap-3 bg-white border border-border rounded-2xl px-5 py-3.5 hover:border-brand-300 focus-within:border-brand-400 focus-within:shadow-[0_0_20px_rgba(34,197,94,0.10)] transition-all duration-300">
+          <div className="relative group w-full max-w-5xl space-y-2.5">
+            <div className="flex items-center gap-3 bg-white border border-border rounded-2xl px-5 py-3.5 hover:border-brand-300 focus-within:border-[#16A34A] focus-within:ring-2 focus-within:ring-[#16A34A]/15 transition-all duration-300">
               <Search className="w-5 h-5 text-content-muted flex-shrink-0" />
               <input type="text" value={searchValue} onChange={(e) => setSearchValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSearchSubmit()} placeholder={`Ask something, ${userName}...`} className="flex-1 bg-transparent border-none outline-none text-sm text-content placeholder:text-content-muted font-light" />
-              <button onClick={handleSearchSubmit} className="p-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-white transition-colors shadow-sm">
+              <button onClick={handleSearchSubmit} className="p-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white transition-colors shadow-sm cursor-pointer">
                 <Send className="w-4 h-4" />
               </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pl-1">
+              {quickActionChips.map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => navigate('/dashboard/chatbox', { state: { initialMessage: chip.prompt } })}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-border/80 bg-white hover:bg-emerald-50/70 hover:border-[#16A34A]/40 text-xs font-medium text-content-secondary hover:text-[#16A34A] transition-colors cursor-pointer shadow-2xs"
+                >
+                  <Sparkles className="w-3 h-3 text-[#16A34A]" />
+                  <span>{chip.label}</span>
+                </button>
+              ))}
             </div>
           </div>
         </div>

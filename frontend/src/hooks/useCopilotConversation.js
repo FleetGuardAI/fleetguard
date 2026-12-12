@@ -1,6 +1,21 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import api from '@/api/client';
 
+const TRIVIAL_GREETING_RE = /^(?:hi+|hey+|hello+|namaste|hola|yo+|hlo+|good\s*(?:morning|afternoon|evening))[\s!?.]*$/i;
+
+export function isTrivialConversation(conv) {
+  if (!conv) return true;
+  const msgCount = Number(conv.message_count ?? 0);
+  if (msgCount > 2) return false;
+  const sample = String(conv.last_message_preview || conv.title || '')
+    .split('\n')
+    .filter((ln) => !ln.startsWith('[Context:') && !ln.startsWith('[Vehicle Verified:') && !ln.startsWith('[Trip Verified:'))
+    .join(' ')
+    .trim();
+  if (!sample) return msgCount <= 1;
+  return sample.length < 3 || TRIVIAL_GREETING_RE.test(sample);
+}
+
 export function useCopilotConversation() {
   const [conversations, setConversations] = useState([]);
   const [activeConversationId, setActiveConversationId] = useState(null);
@@ -46,9 +61,10 @@ export function useCopilotConversation() {
     setIsLoadingHistory(true);
     try {
       const data = await api.copilot.getConversations(limit, offset);
-      setConversations(data?.conversations || []);
-      setTotalConversations(data?.total_count || data?.total || 0);
-      return data?.conversations || [];
+      const filtered = (data?.conversations || []).filter((c) => !isTrivialConversation(c));
+      setConversations(filtered);
+      setTotalConversations(filtered.length);
+      return filtered;
     } catch (err) {
       console.warn('Failed to load conversation history:', err);
       return [];
