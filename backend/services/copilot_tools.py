@@ -8,6 +8,7 @@ import re
 import difflib
 import json
 import logging
+import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Tuple, Sequence, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -850,6 +851,51 @@ COPILOT_TOOLS_DEFINITION = [
                 "required": []
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recommend_dispatch_assignment",
+            "description": "Read-only dispatch recommender that scores and ranks compliant truck + driver pairings for a route using local ULIP VAHAN/SARATHI snapshots, GPS proximity, completed trip margins, and reliability signals without mutating the database.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "origin_city": {
+                        "type": "string",
+                        "description": "Origin city name (e.g. 'Delhi')."
+                    },
+                    "destination_city": {
+                        "type": "string",
+                        "description": "Destination city name (e.g. 'Mumbai')."
+                    },
+                    "origin_lat": {
+                        "type": ["number", "null"],
+                        "nullable": True,
+                        "default": None,
+                        "description": "Optional origin latitude (-90 to 90) for GPS deadhead distance calculation."
+                    },
+                    "origin_lng": {
+                        "type": ["number", "null"],
+                        "nullable": True,
+                        "default": None,
+                        "description": "Optional origin longitude (-180 to 180) for GPS deadhead distance calculation."
+                    },
+                    "required_vehicle_class": {
+                        "type": ["string", "null"],
+                        "nullable": True,
+                        "default": None,
+                        "description": "Optional vehicle class requirement (e.g. 'HMV', 'TRANS', 'HEAVY_DUTY', 'TRAILER', 'TANKER')."
+                    },
+                    "limit": {
+                        "type": ["integer", "null"],
+                        "nullable": True,
+                        "default": 3,
+                        "description": "Maximum ranked pairings to return (1-5, default 3)."
+                    }
+                },
+                "required": ["origin_city", "destination_city"]
+            }
+        }
     }
 ]
 
@@ -1102,6 +1148,35 @@ class GetUlipComplianceInput(BaseModel):
         return 30 if v is None or v == "" else v
 
 
+class RecommendDispatchInput(_StrictToolArgs):
+    origin_city: str = Field(..., min_length=2, max_length=100)
+    destination_city: str = Field(..., min_length=2, max_length=100)
+    origin_lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    origin_lng: Optional[float] = Field(default=None, ge=-180, le=180)
+    required_vehicle_class: Optional[str] = Field(default=None, max_length=32)
+    limit: int = Field(default=3, ge=1, le=5)
+
+    @field_validator("origin_city", "destination_city", mode="before")
+    @classmethod
+    def _clean_city(cls, v: Any) -> str:
+        if v is None:
+            raise ValueError("City name is required.")
+        s = str(v).strip()
+        if len(s) < 2:
+            raise ValueError("City name must be at least 2 characters.")
+        return s
+
+    @field_validator("required_vehicle_class", mode="before")
+    @classmethod
+    def _clean_vehicle_class(cls, v: Any) -> Optional[str]:
+        return _clean_opt_str(v)
+
+    @field_validator("limit", mode="before")
+    @classmethod
+    def _default_limit(cls, v: Any) -> int:
+        return 3 if v is None or v == "" else v
+
+
 TOOL_ARGUMENT_SCHEMAS: Dict[str, type[BaseModel]] = {
     "get_fleet_summary": _NoArgsSchema,
     "list_vehicles": _ListVehiclesArgs,
@@ -1126,6 +1201,7 @@ TOOL_ARGUMENT_SCHEMAS: Dict[str, type[BaseModel]] = {
     "draft_fuel_expense": DraftFuelExpenseInput,
     "get_ulip_compliance_and_tolls": GetUlipComplianceInput,
     "get_live_pulse": _GetLivePulseArgs,
+    "recommend_dispatch_assignment": RecommendDispatchInput,
 }
 READ_ONLY_COPILOT_TOOLS = frozenset(TOOL_ARGUMENT_SCHEMAS.keys())
 _BLOCKED_MUTATION_TOOLS = frozenset({
@@ -1364,6 +1440,17 @@ def derive_entity_summary(parsed_res: Any, func_name: Optional[str] = None) -> O
                 "status": t0.get("status"),
             }
 
+    if func_name == "recommend_dispatch_assignment":
+        top_rec = (parsed_res.get("recommendations") or [None])[0]
+        if isinstance(top_rec, dict) and top_rec.get("vehicle_reg"):
+            return {
+                "entity_kind": "dispatch",
+                "vehicle_id": top_rec.get("vehicle_id"),
+                "vehicle_reg": top_rec.get("vehicle_reg"),
+                "driver_name": top_rec.get("driver_name"),
+                "status": str((top_rec.get("breakdown") or {}).get("compliance_status") or "COMPLIANT"),
+            }
+
     if func_name == "get_live_pulse":
         top_ex = (parsed_res.get("top_exceptions") or [None])[0]
         if isinstance(top_ex, dict) and (top_ex.get("vehicle_reg") or top_ex.get("trip_business_id")):
@@ -1388,7 +1475,18 @@ class CopilotToolExecutor:
     """
 
     def __init__(self, uow: Any, company_id: int, user_id: str, user_name: str = "Fleet Manager"):
-        self.uow = uow
+        if hasattr(uow, "execute") and not hasattr(uow, "repositories"):
+            from infrastructure.uow import RepositoryRegistry
+
+            class _SessionOnlyUoW:
+                def __init__(self, sess: Any):
+                    self.session = sess
+                    self._session = sess
+                    self.repositories = RepositoryRegistry(sess)
+
+            self.uow = _SessionOnlyUoW(uow)
+        else:
+            self.uow = uow
         self.company_id = int(company_id)
         self.user_id = str(user_id)
         self.user_name = user_name
@@ -1627,6 +1725,15 @@ class CopilotToolExecutor:
                 )
             elif tool_name == "get_live_pulse":
                 result_json = await self._get_live_pulse(limit=validated.limit or 5)
+            elif tool_name == "recommend_dispatch_assignment":
+                result_json = await self._recommend_dispatch_assignment(
+                    origin_city=validated.origin_city,
+                    destination_city=validated.destination_city,
+                    origin_lat=validated.origin_lat,
+                    origin_lng=validated.origin_lng,
+                    required_vehicle_class=validated.required_vehicle_class,
+                    limit=validated.limit,
+                )
             else:
                 raise PermissionError(f"Unknown or disallowed tool: '{tool_name}'")
 
@@ -3763,4 +3870,125 @@ class CopilotToolExecutor:
             "actions": pulse_actions,
         }
         payload["actions"] = derive_owner_actions(payload, func_name="get_live_pulse")
+        return json.dumps(payload)
+
+    async def _recommend_dispatch_assignment(
+        self,
+        *,
+        origin_city: str,
+        destination_city: str,
+        origin_lat: Optional[float] = None,
+        origin_lng: Optional[float] = None,
+        required_vehicle_class: Optional[str] = None,
+        limit: int = 3,
+    ) -> str:
+        from services.dispatch_recommender_service import DispatchRecommenderService
+
+        session = self._get_session()
+        svc = DispatchRecommenderService(session, self.company_id)
+        rec_res = await svc.recommend(
+            origin_city=origin_city,
+            destination_city=destination_city,
+            origin_lat=origin_lat,
+            origin_lng=origin_lng,
+            required_vehicle_class=required_vehicle_class,
+            limit=limit,
+        )
+
+        # Single tenant-scoped batch fetch for OperationalEvent CitationPointers
+        unique_uuids: set[uuid.UUID] = set()
+        cit_labels: Dict[str, str] = {}
+        for cand in rec_res.recommendations:
+            for ev_id in cand.citation_event_ids:
+                try:
+                    uid = uuid.UUID(str(ev_id))
+                    unique_uuids.add(uid)
+                    if str(uid) not in cit_labels:
+                        cit_labels[str(uid)] = f"Dispatch · {cand.vehicle_reg}"
+                except (ValueError, TypeError):
+                    continue
+
+        events_by_id: Dict[str, Any] = {}
+        if unique_uuids:
+            ev_rows = (
+                await session.execute(
+                    select(
+                        OperationalEvent.id,
+                        OperationalEvent.event_type,
+                        OperationalEvent.occurred_at,
+                        OperationalEvent.verification_status,
+                    ).where(
+                        OperationalEvent.company_id == self.company_id,
+                        OperationalEvent.id.in_(unique_uuids),
+                    )
+                )
+            ).all()
+            events_by_id = {str(r.id): r for r in ev_rows}
+
+        citations: List[Dict[str, Any]] = []
+        seen_ev_ids: set[str] = set()
+        recommendations_out: List[Dict[str, Any]] = []
+        dispatch_drafts: List[Dict[str, Any]] = []
+        actions_out: List[Dict[str, Any]] = []
+
+        for cand in rec_res.recommendations:
+            for ev_id in cand.citation_event_ids:
+                ev = events_by_id.get(str(ev_id))
+                if ev is None:
+                    continue
+                ev_str = str(ev.id)
+                if ev_str in seen_ev_ids or len(citations) >= 15:
+                    continue
+                seen_ev_ids.add(ev_str)
+                ev_type = ev.event_type.value if hasattr(ev.event_type, "value") else str(ev.event_type)
+                ver_status = (
+                    ev.verification_status.value
+                    if hasattr(ev.verification_status, "value")
+                    else str(ev.verification_status)
+                )
+                citations.append({
+                    "event_id": ev_str,
+                    "event_type": ev_type,
+                    "occurred_at": ev.occurred_at.isoformat() if ev.occurred_at else None,
+                    "verification_status": ver_status,
+                    "label": cit_labels.get(ev_str, f"Dispatch · {cand.vehicle_reg}")[:48],
+                })
+
+            recommendations_out.append({
+                "rank": cand.rank,
+                "vehicle_id": cand.vehicle_id,
+                "vehicle_reg": cand.vehicle_reg,
+                "driver_id": cand.driver_id,
+                "driver_name": cand.driver_name,
+                "total_score": cand.total_score,
+                "breakdown": cand.breakdown.model_dump(mode="json"),
+                "verified_event_count": len(cand.citation_event_ids),
+            })
+
+            draft_payload = {
+                "type": "open_trip_modal",
+                "label": f"Assign {cand.vehicle_reg} · {cand.driver_name}"[:48],
+                "vehicle_id": cand.vehicle_id,
+                "vehicle_reg": cand.vehicle_reg,
+                "driver_id": cand.driver_id,
+                "driver_name": cand.driver_name,
+                "origin_city": rec_res.origin_city,
+                "destination_city": rec_res.destination_city,
+                "rank": cand.rank,
+                "total_score": cand.total_score,
+                "route": f"/dashboard/trips/new?vehicle_id={cand.vehicle_id}&driver_id={cand.driver_id}",
+            }
+            dispatch_drafts.append(draft_payload)
+            if cand.rank == 1:
+                actions_out.append(draft_payload)
+
+        payload: Dict[str, Any] = {
+            "origin_city": rec_res.origin_city,
+            "destination_city": rec_res.destination_city,
+            "recommendations": recommendations_out,
+            "excluded_nearby": [e.model_dump(mode="json") for e in rec_res.excluded_nearby],
+            "citations": citations,
+            "dispatch_drafts": dispatch_drafts,
+            "actions": actions_out,
+        }
         return json.dumps(payload)

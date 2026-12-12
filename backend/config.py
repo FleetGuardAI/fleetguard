@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: Optional[str] = None
     GEMINI_API_KEY: Optional[str] = None
     OPENAI_MODEL: str = "gpt-4o"
+    OPENAI_FAST_MODEL: str = "gpt-4o-mini"
+    OPENAI_REASONING_MODEL: str = "gpt-4o"
     OPENAI_STT_MODEL: str = "gpt-4o-mini-transcribe"
     OPENAI_TTS_MODEL: str = "gpt-4o-mini-tts"
     LLM_BASE_URL: Optional[str] = None
@@ -42,6 +44,8 @@ class Settings(BaseSettings):
     COPILOT_MAX_CONTEXT_TOKENS: int = 12000
     COPILOT_ENABLE_SUMMARIZATION: bool = True
     COPILOT_MAX_SUMMARY_TOKENS: int = 250
+    COPILOT_FAST_MODEL: Optional[str] = None
+    COPILOT_REASONING_MODEL: Optional[str] = None
 
     # --- Fleet Intelligence Engine ---
     INTELLIGENCE_GPS_STALE_MINUTES: int = 15

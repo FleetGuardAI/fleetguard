@@ -47,6 +47,7 @@ class LLMProvider(ABC):
         tools: Optional[List[Dict[str, Any]]] = None,
         temperature: float = 0.0,
         max_tokens: Optional[int] = None,
+        model: Optional[str] = None,
     ) -> LLMResponse:
         """
         Sends a sequence of messages to the LLM and returns its response.
@@ -61,6 +62,7 @@ class LLMProvider(ABC):
         tools: Optional[List[Dict[str, Any]]] = None,
         temperature: float = 0.0,
         max_tokens: Optional[int] = None,
+        model: Optional[str] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
         Streams completion chunks from the LLM.

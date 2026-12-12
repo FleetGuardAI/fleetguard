@@ -37,6 +37,7 @@ class Conversation(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False, default="New Conversation")
     summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     summary_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    conversation_metadata: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
     is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 

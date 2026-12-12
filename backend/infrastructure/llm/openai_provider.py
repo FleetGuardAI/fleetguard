@@ -54,6 +54,7 @@ class OpenAIProvider(LLMProvider):
         max_tokens: Optional[int],
         *,
         stream: bool = False,
+        model: Optional[str] = None,
     ) -> Dict[str, Any]:
         oai_messages = []
         for msg in messages:
@@ -67,7 +68,7 @@ class OpenAIProvider(LLMProvider):
             oai_messages.append(m)
 
         kwargs: Dict[str, Any] = {
-            "model": self.model,
+            "model": model or self.model,
             "messages": oai_messages,
             "temperature": temperature,
         }
@@ -101,8 +102,16 @@ class OpenAIProvider(LLMProvider):
         tools: Optional[List[Dict[str, Any]]] = None,
         temperature: float = 0.0,
         max_tokens: Optional[int] = None,
+        model: Optional[str] = None,
     ) -> LLMResponse:
-        kwargs = self._build_completion_kwargs(messages, tools, temperature, max_tokens, stream=False)
+        kwargs = self._build_completion_kwargs(
+            messages,
+            tools,
+            temperature,
+            max_tokens,
+            stream=False,
+            model=model,
+        )
         try:
             response = await self.client.chat.completions.create(**kwargs)
             choice = response.choices[0]
@@ -272,8 +281,16 @@ class OpenAIProvider(LLMProvider):
         tools: Optional[List[Dict[str, Any]]] = None,
         temperature: float = 0.0,
         max_tokens: Optional[int] = None,
+        model: Optional[str] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
-        kwargs = self._build_completion_kwargs(messages, tools, temperature, max_tokens, stream=True)
+        kwargs = self._build_completion_kwargs(
+            messages,
+            tools,
+            temperature,
+            max_tokens,
+            stream=True,
+            model=model,
+        )
         tool_calls_by_index: Dict[int, Dict[str, Any]] = {}
         finish_reason: Optional[str] = None
 

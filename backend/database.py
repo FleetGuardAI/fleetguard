@@ -3,6 +3,7 @@ FleetGuard — Database Engine & Session Management
 Async SQLAlchemy setup with session dependency injection for FastAPI.
 """
 
+from contextlib import asynccontextmanager
 from fastapi import Request
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
@@ -11,7 +12,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase, Session
-from typing import AsyncGenerator, Any, Optional
+from typing import AsyncGenerator, AsyncIterator, Any, Optional
 
 from config import settings
 
@@ -302,6 +303,37 @@ async def get_read_uow(request: Request) -> AsyncGenerator[Any, None]:
             await session.rollback()
             raise
         finally:
+            await session.close()
+
+
+@asynccontextmanager
+async def open_read_uow(company_id: Optional[int] = None) -> AsyncIterator[Any]:
+    """
+    Open an independent, short-lived read-only UoW scoped to `company_id`.
+    Applies `bind_session_tenant` so Postgres RLS (`SET LOCAL app.current_company_id`)
+    holds on this dedicated connection without sharing an AsyncSession across coroutines.
+    """
+    from infrastructure.uow import AbstractUnitOfWork, RepositoryRegistry
+
+    class _ScopedReadUoW(AbstractUnitOfWork):
+        def __init__(self, session: AsyncSession):
+            self._session = session
+            self.session = session
+            self.repositories = RepositoryRegistry(session)
+
+        async def commit(self):
+            await self._session.commit()
+
+        async def rollback(self):
+            await self._session.rollback()
+
+    async with async_session_factory() as session:
+        await bind_session_tenant(session, company_id)
+        uow = _ScopedReadUoW(session)
+        try:
+            yield uow
+        finally:
+            await session.rollback()
             await session.close()
 
 

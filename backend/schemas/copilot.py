@@ -10,7 +10,10 @@ from schemas.fleet_intelligence import CitationPointer
 
 
 class CopilotContext(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     screen: Optional[str] = Field(None, max_length=100, description="The screen the user is currently viewing.")
+    routeContext: Optional[str] = Field(None, max_length=200, description="Current frontend route path, e.g. /vehicles/12.")
     entity_type: Optional[Literal["trip", "vehicle", "driver", "fleet", "expense"]] = Field(
         None, description="The type of entity (e.g., 'trip', 'vehicle', 'fleet')."
     )
@@ -18,9 +21,12 @@ class CopilotContext(BaseModel):
 
 
 class CopilotChatRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     message: str = Field(..., min_length=1, max_length=4000, description="The user's message.")
     language: Optional[str] = Field("en", description="Preferred response language (en, hi)")
     conversation_id: Optional[str] = Field(None, max_length=64, description="An optional UUID to continue an existing conversation.")
+    route_context: Optional[str] = Field(None, alias="routeContext", max_length=200, description="Current frontend route path, e.g. /vehicles/12.")
     context: Optional[CopilotContext] = Field(None, description="Optional context about what the user is currently viewing.")
 
     @field_validator("language", mode="before")

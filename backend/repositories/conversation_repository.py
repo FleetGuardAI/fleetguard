@@ -119,6 +119,23 @@ class ConversationRepository:
             await self.db.flush()
         return conv
 
+    async def update_metadata(
+        self,
+        conversation_id: str,
+        user_id: int,
+        company_id: int,
+        metadata_patch: Dict[str, Any],
+    ) -> Optional[Conversation]:
+        """Safely merges JSON metadata updates onto a tenant- and user-owned Conversation."""
+        conv = await self.get_conversation(conversation_id, user_id, company_id)
+        if conv:
+            merged = dict(getattr(conv, "conversation_metadata", None) or {})
+            merged.update(metadata_patch)
+            conv.conversation_metadata = merged
+            conv.updated_at = datetime.now(timezone.utc)
+            await self.db.flush()
+        return conv
+
     async def delete_conversation(
         self,
         conversation_id: str,

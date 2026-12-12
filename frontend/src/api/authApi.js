@@ -3,31 +3,7 @@
  * Integrates with FastAPI backend HttpOnly cookie + double-submit CSRF layer.
  */
 
-import * as clientApi from './client';
-
-const rawApiUrl = (import.meta.env.VITE_API_URL || '/api').trim();
-const trimmedBase = rawApiUrl.replace(/\/+$/, '');
-const API_BASE = (trimmedBase && !trimmedBase.endsWith('/api'))
-  ? `${trimmedBase}/api`
-  : (trimmedBase || '/api');
-
-const hasExport = (name) => Object.prototype.hasOwnProperty.call(clientApi, name);
-const captureCsrfFromResponse = (res) =>
-  hasExport('captureCsrfFromResponse') && typeof clientApi.captureCsrfFromResponse === 'function'
-    ? clientApi.captureCsrfFromResponse(res)
-    : undefined;
-const clearLegacyAuthStorage = () =>
-  hasExport('clearLegacyAuthStorage') && typeof clientApi.clearLegacyAuthStorage === 'function'
-    ? clientApi.clearLegacyAuthStorage()
-    : undefined;
-const getCsrfHeaders = (method) =>
-  hasExport('getCsrfHeaders') && typeof clientApi.getCsrfHeaders === 'function'
-    ? clientApi.getCsrfHeaders(method)
-    : {};
-const refreshSessionCookie = () =>
-  hasExport('refreshSessionCookie') && typeof clientApi.refreshSessionCookie === 'function'
-    ? clientApi.refreshSessionCookie()
-    : Promise.resolve(false);
+import { API_BASE, captureCsrfFromResponse, clearLegacyAuthStorage, getCsrfHeaders, refreshSessionCookie } from './client';
 
 let cachedUserProfile = null;
 
