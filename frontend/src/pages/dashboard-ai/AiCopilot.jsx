@@ -53,6 +53,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation, onOpenTrip }) 
   const findings = metadata.intelligence_findings || [];
   const citations = metadata.citations || [];
   const expenseDrafts = metadata.expense_drafts || [];
+  const whatsappDrafts = metadata.whatsapp_drafts || [];
   const actions = metadata.actions || [];
 
   const citationsByRef = useMemo(() => {
@@ -66,7 +67,7 @@ function ChatMessageBubble({ message, onAction, onSelectCitation, onOpenTrip }) 
   const textContent = typeof message.content === 'object' ? message.content?.text : message.content;
   const hasEntityCard = !isUser && Boolean(resolveCardEntity(metadata));
   const hasStructuredCards =
-    hasEntityCard || locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0 || expenseDrafts.length > 0 || actions.length > 0;
+    hasEntityCard || locations.length > 0 || proposals.length > 0 || drivers.length > 0 || findings.length > 0 || expenseDrafts.length > 0 || whatsappDrafts.length > 0 || actions.length > 0;
 
   return (
     <motion.div
@@ -304,9 +305,10 @@ function ChatMessageBubble({ message, onAction, onSelectCitation, onOpenTrip }) 
         )}
 
         {/* ── One-Click Structured Owner Actions ── */}
-        {!isUser && !hasEntityCard && actions.length > 0 && (
+        {!isUser && !hasEntityCard && (actions.length > 0 || whatsappDrafts.length > 0) && (
           <CopilotActionButtons
             actions={actions}
+            whatsappDrafts={whatsappDrafts}
             onOpenTrip={onOpenTrip}
           />
         )}

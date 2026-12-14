@@ -1252,6 +1252,19 @@ def derive_owner_actions(parsed_res: Any, func_name: Optional[str] = None, max_a
         if isinstance(raw_act, dict):
             _add(raw_act)
 
+    raw_wa_list = []
+    if isinstance(parsed_res.get("whatsapp_draft"), dict):
+        raw_wa_list.append(parsed_res["whatsapp_draft"])
+    if isinstance(parsed_res.get("whatsapp_drafts"), list):
+        raw_wa_list.extend(d for d in parsed_res["whatsapp_drafts"] if isinstance(d, dict))
+    for wa in raw_wa_list:
+        rec = wa.get("recipient_name") or "Driver"
+        _add({
+            **wa,
+            "type": "draft_whatsapp",
+            "label": str(wa.get("label") or f"WhatsApp {rec}")[:48],
+        })
+
     if func_name == "get_trip_details" and parsed_res.get("trip_id"):
         t_id = parsed_res.get("trip_id")
         t_biz = parsed_res.get("business_id")

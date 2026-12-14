@@ -147,8 +147,14 @@ def validate_and_sanitize_image(content: bytes) -> Tuple[bytes, str]:
                     img = img.convert("RGB")
                 img.save(out_buf, format="JPEG", quality=92, optimize=True)
             elif detected_mime == "image/png":
+                if img.mode in ("CMYK", "YCbCr", "LAB", "HSV"):
+                    img = img.convert("RGB")
+                elif img.mode in ("I", "I;16", "F", "1"):
+                    img = img.convert("L")
                 img.save(out_buf, format="PNG", optimize=True)
             elif detected_mime == "image/webp":
+                if img.mode in ("CMYK", "I", "I;16", "F", "1"):
+                    img = img.convert("RGBA")
                 img.save(out_buf, format="WEBP", quality=92)
             else:
                 out_buf.write(content)
@@ -555,9 +561,11 @@ class StorageService:
             )
             logger.info(f"File stored in Supabase: {object_path} ({len(sanitized_content)} bytes)")
             return object_path
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"Failed to upload to Supabase: {e}")
-            raise HTTPException(status_code=500, detail="Failed to upload file to storage")
+            raise HTTPException(status_code=503, detail="Document storage temporarily unavailable. Please retry.")
 
     async def upload_bytes(
         self,
@@ -585,9 +593,11 @@ class StorageService:
             )
             logger.info(f"Bytes stored in Supabase: {object_path} ({len(sanitized_content)} bytes)")
             return object_path
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"Failed to upload bytes to Supabase: {e}")
-            raise HTTPException(status_code=500, detail="Failed to upload data to storage")
+            raise HTTPException(status_code=503, detail="Document storage temporarily unavailable. Please retry.")
 
     @staticmethod
     def is_safe_raster_image(object_path: str) -> bool:

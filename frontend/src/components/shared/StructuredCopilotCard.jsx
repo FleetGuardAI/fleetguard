@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, MapPin, Navigation, Truck, User } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import MarkdownMessage from '@/components/shared/MarkdownMessage';
-import CopilotActionButtons from '@/components/shared/CopilotActionButtons';
+import CopilotActionButtons, { mergeActionsWithWhatsappDrafts } from '@/components/shared/CopilotActionButtons';
 
 function normalizeStatusStyle(rawStatus) {
   const s = String(rawStatus || '').trim().toUpperCase();
@@ -152,7 +152,13 @@ export default function StructuredCopilotCard({
 
   const entity = useMemo(() => resolveCardEntity(metadata), [metadata]);
   const { verdict, bullets, hasOverflow } = useMemo(() => splitVerdictAndBullets(content), [content]);
-  const actions = Array.isArray(metadata?.actions) ? metadata.actions.slice(0, 2) : [];
+  const whatsappDrafts = Array.isArray(metadata?.whatsapp_drafts) ? metadata.whatsapp_drafts : [];
+  const actions = useMemo(() => {
+    const merged = mergeActionsWithWhatsappDrafts(metadata?.actions, whatsappDrafts);
+    if (merged.length <= 3) return merged;
+    const primary = merged.filter((a) => a.type === 'draft_whatsapp' || a.type === 'open_trip_modal').slice(0, 3);
+    return primary.length > 0 ? primary : merged.slice(0, 3);
+  }, [metadata?.actions, whatsappDrafts]);
 
   if (!entity) return null;
 
@@ -270,9 +276,13 @@ export default function StructuredCopilotCard({
       )}
 
       {/* Bottom Action Strip */}
-      {actions.length > 0 && (
+      {(actions.length > 0 || whatsappDrafts.length > 0) && (
         <div className="pt-1.5 border-t border-border/50">
-          <CopilotActionButtons actions={actions} onOpenTrip={onOpenTrip} />
+          <CopilotActionButtons
+            actions={actions}
+            whatsappDrafts={whatsappDrafts}
+            onOpenTrip={onOpenTrip}
+          />
         </div>
       )}
     </div>

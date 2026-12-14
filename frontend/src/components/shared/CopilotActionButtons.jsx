@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -7,41 +7,113 @@ import {
   ExternalLink,
   MessageSquare,
   Route,
+  Send,
   X,
 } from 'lucide-react';
 import api from '@/api/client';
 import { cn } from '@/utils/cn';
 
+const SUPPORTED_ACTION_TYPES = ['draft_whatsapp', 'open_trip_modal', 'snooze_exception'];
+
+export function getActionKey(act, idx) {
+  return `${act.type}:${act.finding_key || act.trip_id || act.trip_business_id || act.recipient_name || idx}`;
+}
+
+/**
+ * Merge metadata.actions with metadata.whatsapp_drafts cleanly without duplicates.
+ */
+export function mergeActionsWithWhatsappDrafts(actions = [], whatsappDrafts = []) {
+  const merged = [];
+  const seen = new Set();
+
+  const addItem = (item) => {
+    if (!item || typeof item !== 'object') return;
+    const type = SUPPORTED_ACTION_TYPES.includes(item.type) ? item.type : (item.message_text ? 'draft_whatsapp' : null);
+    if (!type) return;
+    const normalized = type === item.type ? item : { ...item, type };
+    const dedupeId = String(
+      normalized.finding_key ||
+        normalized.trip_id ||
+        normalized.trip_business_id ||
+        normalized.vehicle_reg ||
+        normalized.recipient_name ||
+        normalized.label ||
+        ''
+    ).toLowerCase();
+    const msgSig = type === 'draft_whatsapp' ? String(normalized.message_text || '').trim().toLowerCase() : '';
+    const key = `${type}:${dedupeId}:${msgSig}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(normalized);
+  };
+
+  if (Array.isArray(actions)) {
+    actions.forEach(addItem);
+  }
+  if (Array.isArray(whatsappDrafts)) {
+    whatsappDrafts.forEach((draft) => {
+      if (!draft || typeof draft !== 'object') return;
+      const recipient = draft.recipient_name || 'Driver';
+      addItem({
+        ...draft,
+        type: 'draft_whatsapp',
+        label: draft.label || `WhatsApp ${recipient}`,
+      });
+    });
+  }
+  return merged;
+}
+
+function buildWhatsappUrl(action, text) {
+  const rawPhone = String(action?.phone_number || action?.recipient_phone || '').replace(/[^\d]/g, '');
+  const encodedText = encodeURIComponent(text || '');
+  return rawPhone ? `https://wa.me/${rawPhone}?text=${encodedText}` : `https://wa.me/?text=${encodedText}`;
+}
+
 /**
  * Renders structured one-click action buttons emitted in Copilot message metadata:
- *   - draft_whatsapp: opens an editable inline WhatsApp draft with wa.me & copy
+ *   - draft_whatsapp: opens an editable inline WhatsApp draft card with Send & Copy
  *   - open_trip_modal: navigates to the trip detail route (/dashboard/trips/:id)
  *   - snooze_exception: calls api.copilot.saveFindingResolution (SNOOZED)
  */
 export default function CopilotActionButtons({
   actions = [],
+  whatsappDrafts = [],
+  autoOpenWhatsapp,
   onOpenTrip,
   onSnoozed,
+  onSendWhatsapp,
   className = '',
 }) {
-  const [activeWhatsappKey, setActiveWhatsappKey] = useState(null);
+  const validActions = useMemo(
+    () => mergeActionsWithWhatsappDrafts(actions, whatsappDrafts),
+    [actions, whatsappDrafts]
+  );
+
+  const shouldAutoOpen =
+    typeof autoOpenWhatsapp === 'boolean'
+      ? autoOpenWhatsapp
+      : Array.isArray(whatsappDrafts) && whatsappDrafts.length > 0;
+
+  const firstWhatsappKey = useMemo(() => {
+    if (!shouldAutoOpen) return null;
+    const idx = validActions.findIndex((a) => a.type === 'draft_whatsapp');
+    return idx >= 0 ? getActionKey(validActions[idx], idx) : null;
+  }, [shouldAutoOpen, validActions]);
+
+  const [activeWhatsappKey, setActiveWhatsappKey] = useState(firstWhatsappKey);
   const [draftMessages, setDraftMessages] = useState({});
   const [copiedKey, setCopiedKey] = useState(null);
+  const [sentKeys, setSentKeys] = useState({});
   const [snoozeState, setSnoozeState] = useState({});
 
-  const validActions = Array.isArray(actions)
-    ? actions.filter(
-        (a) =>
-          a &&
-          typeof a === 'object' &&
-          ['draft_whatsapp', 'open_trip_modal', 'snooze_exception'].includes(a.type)
-      )
-    : [];
+  useEffect(() => {
+    if (shouldAutoOpen && firstWhatsappKey && activeWhatsappKey == null) {
+      setActiveWhatsappKey(firstWhatsappKey);
+    }
+  }, [shouldAutoOpen, firstWhatsappKey, activeWhatsappKey]);
 
   if (validActions.length === 0) return null;
-
-  const getActionKey = (act, idx) =>
-    `${act.type}:${act.finding_key || act.trip_id || act.trip_business_id || act.recipient_name || idx}`;
 
   const handleOpenTrip = (act) => {
     if (typeof onOpenTrip === 'function') {
@@ -104,6 +176,15 @@ export default function CopilotActionButtons({
       // Ignore clipboard failures cleanly
     }
   };
+
+  const handleSendClick = () => {
+    if (!activeWhatsappAction || !activeWhatsappKey) return;
+    setSentKeys((prev) => ({ ...prev, [activeWhatsappKey]: true }));
+    onSendWhatsapp?.(activeWhatsappAction, activeDraftText);
+  };
+
+  const waUrl = activeWhatsappAction ? buildWhatsappUrl(activeWhatsappAction, activeDraftText) : '#';
+  const isSent = Boolean(activeWhatsappKey && sentKeys[activeWhatsappKey]);
 
   return (
     <div className={cn('space-y-2 pt-1.5', className)} data-testid="copilot-action-buttons">
@@ -253,13 +334,24 @@ export default function CopilotActionButtons({
               )}
             </button>
             <a
-              href={`https://wa.me/?text=${encodeURIComponent(activeDraftText)}`}
+              href={waUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition-colors"
+              onClick={handleSendClick}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition-colors"
             >
-              <span>Open WhatsApp</span>
-              <ExternalLink className="w-3 h-3" />
+              {isSent ? (
+                <>
+                  <Check className="w-3 h-3" />
+                  <span>Sent on WhatsApp</span>
+                </>
+              ) : (
+                <>
+                  <Send className="w-3 h-3" />
+                  <span>Send on WhatsApp</span>
+                </>
+              )}
+              <ExternalLink className="w-3 h-3 opacity-85" />
             </a>
           </div>
         </div>

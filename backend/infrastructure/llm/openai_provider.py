@@ -2,6 +2,8 @@ import base64
 import inspect
 import json
 import logging
+import re
+from datetime import datetime
 from typing import List, Dict, Any, Optional, AsyncIterator, Type
 from pydantic import BaseModel, ValidationError
 import openai
@@ -12,6 +14,7 @@ from infrastructure.llm.provider import (
     LLMProvider,
     LLMMessage,
     LLMResponse,
+    LLMProviderError,
     LLMValidationError,
     LLMServiceUnavailableError,
     TModel,
@@ -43,8 +46,13 @@ class OpenAIProvider(LLMProvider):
             
         masked_key = f"{api_key[:8]}...{api_key[-4:]}" if api_key else "None"
         logger.info(f"Initializing AsyncOpenAI: base_url={base_url}, model={model}, key={masked_key}")
-        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=30.0)
+        self.client = (
+            AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=30.0)
+            if api_key
+            else None
+        )
         self.model = model
+        self.vision_model = getattr(settings, "OPENAI_VISION_MODEL", None) or model
 
     def _build_completion_kwargs(
         self,
@@ -82,11 +90,14 @@ class OpenAIProvider(LLMProvider):
 
     @staticmethod
     def _map_openai_error(exc: Exception) -> Exception:
-        if isinstance(exc, openai.BadRequestError):
-            logger.error("OpenAI/Groq chat completion bad request (tool schema or argument validation failure): %s", exc)
+        if isinstance(exc, (openai.BadRequestError, openai.NotFoundError, openai.UnprocessableEntityError)):
+            logger.error("OpenAI/Groq chat completion bad request (model/tool/image parameter failure): %s", exc)
             return LLMValidationError(
-                "The AI provider could not process the tool parameters for this request. Please try rephrasing your inquiry."
+                "The configured AI model could not process this request or image format. Please check model settings or rephrase."
             )
+        if isinstance(exc, (openai.AuthenticationError, openai.PermissionDeniedError)):
+            logger.error("OpenAI/Groq authentication failure: %s", exc)
+            return LLMServiceUnavailableError("AI provider authentication failed. Check API key configuration.")
         if isinstance(exc, (openai.APIConnectionError, openai.APITimeoutError)):
             logger.error("OpenAI/Groq API connection or timeout error: %s", exc)
             return LLMServiceUnavailableError("AI provider service temporarily unavailable due to connection timeout.")
@@ -104,6 +115,8 @@ class OpenAIProvider(LLMProvider):
         max_tokens: Optional[int] = None,
         model: Optional[str] = None,
     ) -> LLMResponse:
+        if self.client is None:
+            raise LLMServiceUnavailableError("AI provider API key is not configured.")
         kwargs = self._build_completion_kwargs(
             messages,
             tools,
@@ -144,12 +157,82 @@ class OpenAIProvider(LLMProvider):
         except Exception as e:
             raise self._map_openai_error(e) from e
 
+    @staticmethod
+    def _sanitize_vision_payload(parsed: Any, schema: Type[TModel]) -> Any:
+        """
+        Normalize partial/noisy OCR JSON payloads before strict Pydantic validation so
+        malformed numeric strings, <=0 amounts, or unparseable dates become None +
+        low_confidence_fields entries instead of failing the entire upload.
+        """
+        if not isinstance(parsed, dict):
+            return parsed
+
+        allowed_fields = set(getattr(schema, "model_fields", {}).keys())
+        cleaned: Dict[str, Any] = {
+            k: v for k, v in parsed.items() if not allowed_fields or k in allowed_fields
+        }
+        low_conf = [
+            str(x) for x in (cleaned.get("low_confidence_fields") or []) if isinstance(x, str)
+        ]
+
+        def _mark_low(field: str) -> None:
+            if field in allowed_fields and field not in low_conf:
+                low_conf.append(field)
+
+        for num_field, upper in (("amount_inr", 500000.0), ("liters", 2000.0), ("rate_per_liter", 500.0)):
+            if num_field in cleaned and cleaned[num_field] is not None:
+                raw_v = cleaned[num_field]
+                try:
+                    num_str = re.sub(r"[^0-9.\-]", "", str(raw_v)) if isinstance(raw_v, str) else raw_v
+                    val = float(num_str) if num_str not in ("", None) else 0.0
+                    if 0.0 < val < upper:
+                        cleaned[num_field] = val
+                    else:
+                        cleaned[num_field] = None
+                        _mark_low(num_field)
+                except (TypeError, ValueError):
+                    cleaned[num_field] = None
+                    _mark_low(num_field)
+
+        if "odometer_km" in cleaned and cleaned["odometer_km"] is not None:
+            raw_odo = cleaned["odometer_km"]
+            try:
+                odo_str = re.sub(r"[^0-9]", "", str(raw_odo)) if isinstance(raw_odo, str) else raw_odo
+                odo_val = int(float(odo_str)) if odo_str not in ("", None) else -1
+                if odo_val >= 0:
+                    cleaned["odometer_km"] = odo_val
+                else:
+                    cleaned["odometer_km"] = None
+                    _mark_low("odometer_km")
+            except (TypeError, ValueError):
+                cleaned["odometer_km"] = None
+                _mark_low("odometer_km")
+
+        if "occurred_at" in cleaned and cleaned["occurred_at"] is not None:
+            raw_dt = str(cleaned["occurred_at"]).strip()
+            if not raw_dt:
+                cleaned["occurred_at"] = None
+            else:
+                try:
+                    datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
+                except ValueError:
+                    cleaned["occurred_at"] = None
+                    _mark_low("occurred_at")
+
+        if "low_confidence_fields" in allowed_fields:
+            cleaned["low_confidence_fields"] = low_conf
+        return cleaned
+
     async def extract_structured_from_image(
         self,
         image_bytes: bytes,
         mime_type: str,
         schema: Type[TModel],
     ) -> TModel:
+        if self.client is None:
+            raise LLMServiceUnavailableError("AI Vision API key is not configured.")
+
+        vision_model = getattr(self, "vision_model", None) or self.model
         b64_data = base64.b64encode(image_bytes).decode("ascii")
         data_url = f"data:{mime_type};base64,{b64_data}"
         schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=True)
@@ -173,7 +256,7 @@ class OpenAIProvider(LLMProvider):
         try:
             try:
                 response = await self.client.chat.completions.create(
-                    model=self.model,
+                    model=vision_model,
                     messages=oai_messages,
                     temperature=0.0,
                     max_tokens=600,
@@ -181,7 +264,7 @@ class OpenAIProvider(LLMProvider):
                 )
             except openai.BadRequestError:
                 response = await self.client.chat.completions.create(
-                    model=self.model,
+                    model=vision_model,
                     messages=oai_messages,
                     temperature=0.0,
                     max_tokens=600,
@@ -200,7 +283,10 @@ class OpenAIProvider(LLMProvider):
 
         try:
             parsed = json.loads(raw_text)
-            return schema.model_validate(parsed)
+            if not isinstance(parsed, dict):
+                raise TypeError("Vision response JSON must be an object.")
+            sanitized = self._sanitize_vision_payload(parsed, schema)
+            return schema.model_validate(sanitized)
         except (json.JSONDecodeError, ValidationError, TypeError) as exc:
             logger.warning("Vision receipt extraction returned invalid JSON/schema: %s", exc)
             raise LLMValidationError(
@@ -214,6 +300,8 @@ class OpenAIProvider(LLMProvider):
         mime_type: str,
         prompt: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if self.client is None:
+            raise LLMServiceUnavailableError("AI STT API key is not configured.")
         kwargs: Dict[str, Any] = {
             "model": settings.OPENAI_STT_MODEL,
             "file": (filename, audio_bytes, mime_type),
@@ -251,6 +339,8 @@ class OpenAIProvider(LLMProvider):
         voice: str = "alloy",
         response_format: str = "mp3",
     ) -> bytes:
+        if self.client is None:
+            raise LLMServiceUnavailableError("AI TTS API key is not configured.")
         try:
             response = await self.client.audio.speech.create(
                 model=settings.OPENAI_TTS_MODEL,
@@ -283,6 +373,8 @@ class OpenAIProvider(LLMProvider):
         max_tokens: Optional[int] = None,
         model: Optional[str] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
+        if self.client is None:
+            raise LLMServiceUnavailableError("AI provider API key is not configured.")
         kwargs = self._build_completion_kwargs(
             messages,
             tools,

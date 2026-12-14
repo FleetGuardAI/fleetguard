@@ -12,11 +12,12 @@ import uuid
 @pytest.fixture(scope="module")
 def access_token(client):
     # Self-register a test user rather than depending on seed data
-    uid = str(uuid.uuid4())[:8]
+    uid = uuid.uuid4().hex[:8]
+    phone_suffix = f"{uuid.uuid4().int % 10**8:08d}"
     reg = client.post("/api/v1/auth/register", json={
         "company_name": f"TestCo HW {uid}",
         "owner_name": f"Owner HW {uid}",
-        "mobile_number": f"55{uid}00",
+        "mobile_number": f"96{phone_suffix}",
         "email": f"hw_{uid}@test.com",
         "password": "password123",
         "confirm_password": "password123"
@@ -26,12 +27,22 @@ def access_token(client):
     pytest.skip(f"Could not register test user: {reg.text}")
 
 def test_create_hardware_asset_success(client: TestClient, access_token: str):
-    # Get a valid vehicle first
-    res = client.get("/api/v1/vehicles", headers={"Authorization": f"Bearer {access_token}"})
-    if res.status_code != 200 or not res.json():
-        pytest.skip("No vehicles found to assign hardware to")
-    
-    vehicle_id = res.json()[0]["id"]
+    # Ensure a valid vehicle exists for the newly registered company
+    headers = {"Authorization": f"Bearer {access_token}"}
+    res = client.get("/api/v1/vehicles", headers=headers)
+    assert res.status_code == 200, res.text
+    vehicles = res.json()
+    if not vehicles:
+        plate_num = f"UP16HW{uuid.uuid4().int % 9000 + 1000}"
+        create_v = client.post(
+            "/api/v1/vehicles",
+            json={"registration_number": plate_num, "make": "Tata", "model": "Prima"},
+            headers=headers,
+        )
+        assert create_v.status_code in (200, 201), create_v.text
+        vehicle_id = create_v.json()["id"]
+    else:
+        vehicle_id = vehicles[0]["id"]
     
     payload = {
         "api_key": "sec_test123",

@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from database import bind_session_tenant, get_uow
+from infrastructure.llm.provider import LLMProviderError, LLMServiceUnavailableError, LLMValidationError
 from infrastructure.uow import AbstractUnitOfWork
 from models.approval_queue import CopilotApprovalQueueItem
 from models.driver_domain import Driver, DriverStatus
@@ -119,14 +120,36 @@ async def submit_driver_receipt(
         )
 
     vehicle_id, trip_id = await resolve_driver_assignment(session, driver.company_id, driver.id)
-    draft = await ReceiptExtractionService(
-        db=uow,
-        company_id=driver.company_id,
-        user_id=current_user.id,
-    ).extract_receipt(
-        file=file,
-        context_vehicle_id=str(vehicle_id) if vehicle_id is not None else None,
-    )
+    try:
+        draft = await ReceiptExtractionService(
+            db=uow,
+            company_id=driver.company_id,
+            user_id=current_user.id,
+        ).extract_receipt(
+            file=file,
+            context_vehicle_id=str(vehicle_id) if vehicle_id is not None else None,
+        )
+    except HTTPException:
+        await uow.rollback()
+        raise
+    except LLMValidationError as ve:
+        await uow.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(ve) or "Could not read receipt image cleanly.",
+        )
+    except (LLMServiceUnavailableError, LLMProviderError) as se:
+        await uow.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(se) or "Receipt Vision service is temporarily unavailable.",
+        )
+    except Exception:
+        await uow.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Could not process the receipt image. Please upload a clear PNG or JPG image.",
+        )
     gps_match = await evaluate_gps_match(session, driver.company_id, vehicle_id, gps_lat, gps_lng)
 
     draft_payload = draft.model_dump(mode="json")

@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     # --- Application ---
     APP_NAME: str = "FleetGuard TMS"
     APP_VERSION: str = "0.1.0"
+    APP_ENV: str = "development"
     DEBUG: bool = False
 
     # --- Database ---
@@ -34,6 +35,7 @@ class Settings(BaseSettings):
     OPENAI_MODEL: str = "gpt-4o"
     OPENAI_FAST_MODEL: str = "gpt-4o-mini"
     OPENAI_REASONING_MODEL: str = "gpt-4o"
+    OPENAI_VISION_MODEL: Optional[str] = None
     OPENAI_STT_MODEL: str = "gpt-4o-mini-transcribe"
     OPENAI_TTS_MODEL: str = "gpt-4o-mini-tts"
     LLM_BASE_URL: Optional[str] = None
@@ -193,15 +195,43 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _resolve_cookie_defaults(self) -> "Settings":
+        import logging
         import os
         import sys
+        is_test_env = (
+            os.environ.get("TESTING", "").lower() == "true"
+            or "pytest" in sys.modules
+            or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        )
         if self.COOKIE_SECURE is None:
-            is_test_env = (
-                os.environ.get("TESTING", "").lower() == "true"
-                or "pytest" in sys.modules
-                or bool(os.environ.get("PYTEST_CURRENT_TEST"))
-            )
             self.COOKIE_SECURE = not (self.DEBUG or is_test_env)
+
+        is_production = (self.APP_ENV or "").strip().lower() == "production"
+        has_bad_cors = (not self.CORS_ORIGINS) or any(
+            "localhost" in origin.lower() or "127.0.0.1" in origin
+            for origin in self.CORS_ORIGINS
+        )
+        missing_redis = not (self.REDIS_URL and str(self.REDIS_URL).strip())
+
+        if is_production:
+            if has_bad_cors:
+                raise ValueError(
+                    "CORS_ORIGINS must not be empty or contain localhost / 127.0.0.1 when APP_ENV='production'."
+                )
+            if missing_redis:
+                raise ValueError(
+                    "REDIS_URL must be configured when APP_ENV='production' to avoid single-process in-memory rate-limit/cooldown fallbacks."
+                )
+        elif (not self.DEBUG) and (not is_test_env):
+            cfg_logger = logging.getLogger("fleetguard.config")
+            if has_bad_cors:
+                cfg_logger.critical(
+                    "Startup config alert: DEBUG=False outside pytest with empty or localhost CORS_ORIGINS."
+                )
+            if missing_redis:
+                cfg_logger.critical(
+                    "Startup config alert: DEBUG=False outside pytest with unset REDIS_URL (falling back to in-memory rate limits/cooldowns)."
+                )
         return self
 
 

@@ -231,6 +231,12 @@ export function useCopilotConversation() {
                 citations: Array.isArray(data?.citations) ? data.citations : [],
               };
               upsertAssistantMessage(streamedText, streamedMetadata, currentMessageId, true);
+            } else if (eventName === 'metadata') {
+              streamedMetadata = {
+                ...streamedMetadata,
+                ...(data || {}),
+              };
+              upsertAssistantMessage(streamedText, streamedMetadata, currentMessageId, true);
             } else if (eventName === 'token') {
               setStreamStatus(null);
               streamedText += data?.delta || '';
@@ -239,7 +245,10 @@ export function useCopilotConversation() {
               setStreamStatus(null);
               donePayload = data || {};
               const canonicalId = data?.message_id || currentMessageId;
-              const canonicalMeta = data?.metadata || streamedMetadata;
+              const canonicalMeta = {
+                ...streamedMetadata,
+                ...(data?.metadata || {}),
+              };
               upsertAssistantMessage(streamedText, canonicalMeta, canonicalId, false);
               if (data?.conversation_id && data.conversation_id !== activeConversationId) {
                 setActiveConversationId(data.conversation_id);

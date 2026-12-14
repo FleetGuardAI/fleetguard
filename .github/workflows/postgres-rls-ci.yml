@@ -68,6 +68,7 @@ jobs:
           echo "RLS_OWNER_SYNC_URL=postgresql://fleetguard_migrator:migrator_ci_password@localhost:5432/fleetguard_rls_test" >> "$GITHUB_ENV"
           echo "RLS_OWNER_DATABASE_URL=postgresql+asyncpg://fleetguard_migrator:migrator_ci_password@localhost:5432/fleetguard_rls_test" >> "$GITHUB_ENV"
           echo "RLS_APP_DATABASE_URL=postgresql+asyncpg://fleetguard_app:app_ci_password@localhost:5432/fleetguard_rls_test" >> "$GITHUB_ENV"
+          echo "POSTGRES_TEST_URL=postgresql+asyncpg://fleetguard_app:app_ci_password@localhost:5432/fleetguard_rls_test" >> "$GITHUB_ENV"
 
       - name: Run Alembic migrations as owner/migrator role
         env:
@@ -85,9 +86,11 @@ jobs:
           echo "fleetguard_app flags (rolsuper|rolbypassrls): $ROLE_FLAGS"
           test "$ROLE_FLAGS" = "f|f"
 
-      - name: Run PostgreSQL RLS integration suite (0 skips allowed)
+      - name: Run PostgreSQL RLS & verification integration suite (0 skips allowed)
         env:
           REQUIRE_POSTGRES_RLS: "1"
+          DATABASE_URL: postgresql+asyncpg://fleetguard_app:app_ci_password@localhost:5432/fleetguard_rls_test
+          POSTGRES_TEST_URL: postgresql+asyncpg://fleetguard_app:app_ci_password@localhost:5432/fleetguard_rls_test
         run: |
-          python -m pytest tests/security/test_postgres_rls.py -m postgres_rls --strict-markers --junitxml=junit-postgres-rls.xml -v
-          python -c "import xml.etree.ElementTree as ET; root = ET.parse('junit-postgres-rls.xml').getroot(); suite = root.find('testsuite') if root.tag == 'testsuites' else root; tests = int(suite.attrib['tests']); skipped = int(suite.attrib.get('skipped', 0)); failures = int(suite.attrib.get('failures', 0)); errors = int(suite.attrib.get('errors', 0)); print(f'postgres_rls summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}'); assert tests >= 5 and skipped == 0 and failures == 0 and errors == 0, 'postgres_rls suite had skips or failures'"
+          python -m pytest tests/security/test_postgres_rls.py tests/security/test_postgres_verification.py --strict-markers --junitxml=junit-postgres-rls.xml -v -rs
+          python -c "import xml.etree.ElementTree as ET; root = ET.parse('junit-postgres-rls.xml').getroot(); suite = root.find('testsuite') if root.tag == 'testsuites' else root; tests = int(suite.attrib['tests']); skipped = int(suite.attrib.get('skipped', 0)); failures = int(suite.attrib.get('failures', 0)); errors = int(suite.attrib.get('errors', 0)); print(f'postgres_rls summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}'); assert tests >= 10 and skipped == 0 and failures == 0 and errors == 0, 'postgres RLS/verification suite had skips or failures'"

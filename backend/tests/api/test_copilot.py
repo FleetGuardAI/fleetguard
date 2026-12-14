@@ -643,6 +643,9 @@ async def test_copilot_chat_populates_structured_actions_metadata(db_session):
     assert any(a["type"] == "open_trip_modal" and a["trip_business_id"] == "TRP-PULSE-55" for a in actions)
     assert any(a["type"] == "draft_whatsapp" and a["recipient_name"] == "Suresh Negi" for a in actions)
     assert any(a["type"] == "snooze_exception" for a in actions)
+    wa_drafts = resp.metadata.get("whatsapp_drafts") or []
+    assert len(wa_drafts) == 1
+    assert wa_drafts[0]["recipient_name"] == "Suresh Negi"
     ent_summary = resp.metadata.get("entity_summary")
     assert ent_summary is not None
     assert ent_summary["trip_business_id"] == "TRP-PULSE-55"

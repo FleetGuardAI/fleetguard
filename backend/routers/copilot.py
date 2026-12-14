@@ -55,7 +55,7 @@ from schemas.copilot import (
     VoiceTranscribeResponse,
 )
 from infrastructure.llm.openai_provider import OpenAIProvider
-from infrastructure.llm.provider import LLMValidationError, LLMServiceUnavailableError
+from infrastructure.llm.provider import LLMProviderError, LLMValidationError, LLMServiceUnavailableError
 from services.approval_queue_service import ApprovalQueueService
 from services.copilot_service import CopilotService
 from services.morning_briefing_service import MorningBriefingService
@@ -487,11 +487,34 @@ async def extract_receipt_draft(
         company_id=current_user.company_id,
         user_id=current_user.id,
     )
-    draft = await service.extract_receipt(
-        file=file,
-        conversation_id=conv_id,
-        context_vehicle_id=vehicle_id,
-    )
+    try:
+        draft = await service.extract_receipt(
+            file=file,
+            conversation_id=conv_id,
+            context_vehicle_id=vehicle_id,
+        )
+    except HTTPException:
+        await uow.rollback()
+        raise
+    except LLMValidationError as ve:
+        await uow.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(ve) or "Could not extract fuel receipt fields cleanly. Please try a clearer image.",
+        )
+    except (LLMServiceUnavailableError, LLMProviderError) as se:
+        await uow.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(se) or "Receipt Vision service is temporarily unavailable.",
+        )
+    except Exception as exc:
+        logger.error("Unexpected receipt extraction failure: %s", exc, exc_info=True)
+        await uow.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Could not process the receipt image cleanly. Please upload a clearer PNG/JPG photo or enter details manually.",
+        )
 
     if conv_id:
         await uow.repositories.conversation.add_message(

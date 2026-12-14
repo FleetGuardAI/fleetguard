@@ -58,7 +58,7 @@ describe('CopilotActionButtons Component', () => {
 
     fireEvent.change(textarea, { target: { value: 'Hi Ramesh, call dispatch ASAP' } });
 
-    const waLink = screen.getByRole('link', { name: /Open WhatsApp/i });
+    const waLink = screen.getByRole('link', { name: /Send on WhatsApp/i });
     expect(waLink).toHaveAttribute(
       'href',
       'https://wa.me/?text=Hi%20Ramesh%2C%20call%20dispatch%20ASAP'
@@ -103,5 +103,32 @@ describe('CopilotActionButtons Component', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Snoozed 7d/i })).toBeDisabled();
     });
+  });
+
+  it('auto-renders inline WhatsApp draft card with visible Send button when whatsappDrafts is provided', () => {
+    render(
+      <CopilotActionButtons
+        whatsappDrafts={[
+          {
+            recipient_name: 'Ramesh Yadav',
+            vehicle_reg: 'UK-07-XX-1234',
+            message_text: 'Please send photo',
+          },
+        ]}
+      />
+    );
+
+    const textarea = screen.getByLabelText('WhatsApp draft text');
+    expect(textarea).toHaveValue('Please send photo');
+
+    const waLink = screen.getByRole('link', { name: /Send on WhatsApp/i });
+    expect(waLink).toHaveAttribute(
+      'href',
+      'https://wa.me/?text=Please%20send%20photo'
+    );
+    expect(waLink).toHaveAttribute('target', '_blank');
+
+    fireEvent.click(waLink);
+    expect(screen.getByRole('link', { name: /Sent on WhatsApp/i })).toBeInTheDocument();
   });
 });

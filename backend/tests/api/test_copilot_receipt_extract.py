@@ -12,8 +12,10 @@ Tests for FleetGuard Copilot Receipt-to-Expense Draft & Confirm flow:
 """
 
 import io
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -25,6 +27,7 @@ from sqlalchemy import delete, func, select
 import database
 from config import settings
 from infrastructure.llm.openai_provider import OpenAIProvider
+from infrastructure.llm.provider import LLMServiceUnavailableError, LLMValidationError
 from main import app
 from models.auth_session import AuthSession
 from models.company import Company, CompanyStatus
@@ -467,5 +470,119 @@ async def test_receipt_extract_enforces_driver_rbac_and_csrf():
                 headers={"Authorization": f"Bearer {seeded['drv_token']}"},
             )
             assert drv_res.status_code == 403
+    finally:
+        await _cleanup_tenants([seeded["comp_a_id"], seeded["comp_b_id"]])
+
+
+@pytest.mark.asyncio
+async def test_receipt_extract_handles_rgba_png_and_noisy_ocr_coercion():
+    seeded = await _seed_two_tenants(reg_a="UP-16-AB-1234")
+    try:
+        rgba_buf = io.BytesIO()
+        Image.new("RGBA", (8, 8), color=(16, 180, 90, 200)).save(rgba_buf, format="PNG")
+        rgba_png = rgba_buf.getvalue()
+
+        probe = Response()
+        csrf_token = set_auth_cookies(probe, access_token=seeded["mgr_token"], remember_me=False)
+
+        noisy_json = json.dumps(
+            {
+                "vehicle_reg_raw": "up 16 ab 1234",
+                "amount_inr": "₹1,450",
+                "liters": "15.0 L",
+                "rate_per_liter": 0,
+                "occurred_at": "illegible-date",
+                "pump_name": "Nayara Fuel",
+                "odometer_km": "125,000 km",
+                "unexpected_extra_key": "ignored",
+            }
+        )
+        fake_response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=noisy_json))]
+        )
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            client.cookies.set(settings.AUTH_COOKIE_NAME, seeded["mgr_token"])
+            client.cookies.set(settings.CSRF_COOKIE_NAME, csrf_token)
+
+            with patch(
+                "openai.resources.chat.completions.AsyncCompletions.create",
+                new=AsyncMock(return_value=fake_response),
+            ):
+                res = await client.post(
+                    "/api/v1/copilot/receipts/extract",
+                    files={"file": ("rgba_receipt.png", rgba_png, "image/png")},
+                    headers={"X-CSRF-Token": csrf_token},
+                )
+
+            assert res.status_code == 200, res.text
+            data = res.json()
+            assert data["matched_vehicle_id"] == seeded["veh_a_id"]
+            assert data["amount_inr"] == 1450.0
+            assert data["liters"] == 15.0
+            assert data["rate_per_liter"] is None
+            assert data["occurred_at"] is None
+            assert data["odometer_km"] == 125000
+            assert "rate_per_liter" in data["low_confidence_fields"]
+            assert "occurred_at" in data["low_confidence_fields"]
+
+            async with database.async_session_factory() as check_session:
+                doc = (
+                    await check_session.execute(
+                        select(Document).where(Document.company_id == seeded["comp_a_id"])
+                    )
+                ).scalar_one()
+                assert doc.mime_type == "image/png"
+    finally:
+        await _cleanup_tenants([seeded["comp_a_id"], seeded["comp_b_id"]])
+
+
+@pytest.mark.asyncio
+async def test_receipt_extract_returns_structured_422_and_503_on_vision_errors():
+    seeded = await _seed_two_tenants()
+    try:
+        png_bytes = _make_png_bytes((90, 90, 90))
+        probe = Response()
+        csrf_token = set_auth_cookies(probe, access_token=seeded["mgr_token"], remember_me=False)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            client.cookies.set(settings.AUTH_COOKIE_NAME, seeded["mgr_token"])
+            client.cookies.set(settings.CSRF_COOKIE_NAME, csrf_token)
+
+            with patch.object(
+                OpenAIProvider,
+                "extract_structured_from_image",
+                new=AsyncMock(side_effect=LLMValidationError("Vision model rejected image payload.")),
+            ):
+                res_422 = await client.post(
+                    "/api/v1/copilot/receipts/extract",
+                    files={"file": ("bad_ocr.png", png_bytes, "image/png")},
+                    headers={"X-CSRF-Token": csrf_token},
+                )
+            assert res_422.status_code == 422
+            assert "Vision model rejected" in res_422.json()["detail"]
+
+            with patch.object(
+                OpenAIProvider,
+                "extract_structured_from_image",
+                new=AsyncMock(side_effect=LLMServiceUnavailableError("AI Vision API key is not configured.")),
+            ):
+                res_503 = await client.post(
+                    "/api/v1/copilot/receipts/extract",
+                    files={"file": ("no_key.png", png_bytes, "image/png")},
+                    headers={"X-CSRF-Token": csrf_token},
+                )
+            assert res_503.status_code == 503
+            assert "AI Vision API key" in res_503.json()["detail"]
+
+            async with database.async_session_factory() as check_session:
+                doc_count = (
+                    await check_session.execute(
+                        select(func.count(Document.id)).where(Document.company_id == seeded["comp_a_id"])
+                    )
+                ).scalar_one()
+                assert doc_count == 0
     finally:
         await _cleanup_tenants([seeded["comp_a_id"], seeded["comp_b_id"]])

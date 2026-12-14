@@ -12,11 +12,12 @@ import uuid
 @pytest.fixture(scope="module")
 def access_token(client):
     # Self-register a test user rather than depending on seed data
-    uid = str(uuid.uuid4())[:8]
+    uid = uuid.uuid4().hex[:8]
+    phone_suffix = f"{uuid.uuid4().int % 10**8:08d}"
     reg = client.post("/api/v1/auth/register", json={
         "company_name": f"TestCo FI {uid}",
         "owner_name": f"Owner FI {uid}",
-        "mobile_number": f"77{uid}00",
+        "mobile_number": f"98{phone_suffix}",
         "email": f"fi_{uid}@test.com",
         "password": "password123",
         "confirm_password": "password123"

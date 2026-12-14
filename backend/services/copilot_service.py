@@ -1105,13 +1105,17 @@ class CopilotService:
                 if parsed_res.get("dispatch_drafts"):
                     structured_metadata.setdefault("dispatch_drafts", []).extend(parsed_res["dispatch_drafts"])
                 if parsed_res.get("whatsapp_draft"):
-                    structured_metadata.setdefault("whatsapp_drafts", []).append(parsed_res["whatsapp_draft"])
+                    self._merge_whatsapp_drafts(structured_metadata, [parsed_res["whatsapp_draft"]])
                 if parsed_res.get("whatsapp_drafts"):
-                    structured_metadata.setdefault("whatsapp_drafts", []).extend(parsed_res["whatsapp_drafts"])
+                    self._merge_whatsapp_drafts(structured_metadata, parsed_res["whatsapp_drafts"])
 
                 tool_actions = derive_owner_actions(parsed_res, func_name=func_name)
                 if tool_actions:
                     self._merge_structured_actions(structured_metadata, tool_actions)
+                    self._merge_whatsapp_drafts(
+                        structured_metadata,
+                        [a for a in tool_actions if isinstance(a, dict) and a.get("type") == "draft_whatsapp"],
+                    )
 
                 ent_summary = derive_entity_summary(parsed_res, func_name=func_name)
                 if ent_summary and not structured_metadata.get("entity_summary"):
@@ -1388,6 +1392,38 @@ class CopilotService:
             existing.append(act)
 
     @staticmethod
+    def _merge_whatsapp_drafts(
+        structured_metadata: Dict[str, Any],
+        candidate_drafts: List[Dict[str, Any]],
+        max_drafts: int = 4,
+    ) -> None:
+        existing = structured_metadata.setdefault("whatsapp_drafts", [])
+        seen: set[Tuple[str, str]] = set()
+        for d in existing:
+            if not isinstance(d, dict):
+                continue
+            key = (
+                str(d.get("recipient_name") or d.get("vehicle_reg") or d.get("trip_business_id") or "").lower(),
+                str(d.get("message_text") or "").strip().lower(),
+            )
+            seen.add(key)
+
+        for d in candidate_drafts:
+            if len(existing) >= max_drafts:
+                break
+            if not isinstance(d, dict):
+                continue
+            normalized = {**d, "type": "draft_whatsapp"}
+            key = (
+                str(normalized.get("recipient_name") or normalized.get("vehicle_reg") or normalized.get("trip_business_id") or "").lower(),
+                str(normalized.get("message_text") or "").strip().lower(),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            existing.append(normalized)
+
+    @staticmethod
     def _empty_structured_metadata() -> Dict[str, Any]:
         return {
             "proposals": [],
@@ -1399,6 +1435,7 @@ class CopilotService:
             "citations": [],
             "expense_drafts": [],
             "dispatch_drafts": [],
+            "whatsapp_drafts": [],
             "actions": [],
             "entity_summary": None,
         }
