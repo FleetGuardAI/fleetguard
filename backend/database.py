@@ -4,7 +4,7 @@ Async SQLAlchemy setup with session dependency injection for FastAPI.
 """
 
 from contextlib import asynccontextmanager
-from fastapi import Request
+from starlette.requests import HTTPConnection
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -174,7 +174,7 @@ async def bind_session_tenant(
         )
 
 
-def _register_request_session(request: Optional[Request], session: AsyncSession) -> None:
+def _register_request_session(request: Optional[HTTPConnection], session: AsyncSession) -> None:
     if request is None:
         return
     sessions = getattr(request.state, "_tenant_sessions", None)
@@ -186,7 +186,7 @@ def _register_request_session(request: Optional[Request], session: AsyncSession)
 
 
 async def bind_request_tenant_sessions(
-    request: Optional[Request],
+    request: Optional[HTTPConnection],
     primary_session: AsyncSession,
     company_id: Optional[int],
 ) -> None:
@@ -241,14 +241,16 @@ async def set_tenant_context(
 
 
 # --- Dependency ---
-async def get_db(request: Request) -> AsyncGenerator[AsyncSession, None]:
+async def get_db(request: HTTPConnection = None) -> AsyncGenerator[AsyncSession, None]:
     """
     FastAPI dependency that yields an async database session.
+    Accepts HTTPConnection so FastAPI injects Request for HTTP routes and WebSocket for WS routes.
     Automatically commits on success, rolls back on exception, and closes.
     """
     async with async_session_factory() as session:
         _register_request_session(request, session)
-        await bind_session_tenant(session, getattr(request.state, "company_id", None))
+        company_id = getattr(request.state, "company_id", None) if request is not None else None
+        await bind_session_tenant(session, company_id)
         try:
             yield session
             await session.commit()
@@ -258,20 +260,21 @@ async def get_db(request: Request) -> AsyncGenerator[AsyncSession, None]:
         finally:
             await session.close()
 
-async def get_uow(request: Request) -> AsyncGenerator[Any, None]:
+async def get_uow(request: HTTPConnection = None) -> AsyncGenerator[Any, None]:
     """
     FastAPI dependency that yields a UnitOfWork.
     """
     from infrastructure.uow import SqlAlchemyUnitOfWork
     async with SqlAlchemyUnitOfWork(async_session_factory) as uow:
         _register_request_session(request, uow.session)
-        await bind_session_tenant(uow.session, getattr(request.state, "company_id", None))
+        company_id = getattr(request.state, "company_id", None) if request is not None else None
+        await bind_session_tenant(uow.session, company_id)
         yield uow
         # We DO NOT auto-commit UoW here to force explicit commits by services/routers
         # Note: Depending on strategy, some teams auto-commit. For now, we yield UoW.
 
 
-async def get_read_uow(request: Request) -> AsyncGenerator[Any, None]:
+async def get_read_uow(request: HTTPConnection = None) -> AsyncGenerator[Any, None]:
     """
     FastAPI dependency that yields a UnitOfWork for read-only routes.
     Creates a session, wraps it in a RepositoryRegistry-compatible UoW,
@@ -294,7 +297,8 @@ async def get_read_uow(request: Request) -> AsyncGenerator[Any, None]:
 
     async with async_session_factory() as session:
         _register_request_session(request, session)
-        await bind_session_tenant(session, getattr(request.state, "company_id", None))
+        company_id = getattr(request.state, "company_id", None) if request is not None else None
+        await bind_session_tenant(session, company_id)
         uow = _SessionUoW(session)
         try:
             yield uow

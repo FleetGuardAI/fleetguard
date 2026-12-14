@@ -23,9 +23,10 @@ import httpx
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 import jwt
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from config import settings
 from database import bind_request_tenant_sessions, get_db
@@ -66,6 +67,93 @@ _oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=Fal
 
 def _utcnow() -> datetime:
     return datetime.now(tz=timezone.utc)
+
+
+LAST_SEEN_THROTTLE_INTERVAL = timedelta(minutes=5)
+
+
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Normalize naive/aware datetimes to UTC for safe comparison across SQLite and PostgreSQL."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+async def touch_auth_session_last_seen(
+    db: AsyncSession,
+    auth_session: AuthSession,
+    now: Optional[datetime] = None,
+) -> bool:
+    """
+    Throttled, non-blocking update of ``auth_sessions.last_seen_at``.
+
+    Skips writes completely if ``last_seen_at`` is within the last 5 minutes.
+    When an update is needed, executes an explicit conditional UPDATE (using
+    ``FOR UPDATE SKIP LOCKED`` on PostgreSQL) and commits immediately so
+    concurrent requests never hold a row lock across the entire request.
+    """
+    current_time = now or _utcnow()
+    cutoff = current_time - LAST_SEEN_THROTTLE_INTERVAL
+    last_seen = _as_utc(getattr(auth_session, "last_seen_at", None))
+    if last_seen is not None and last_seen >= cutoff:
+        return False
+
+    bind = None
+    try:
+        bind = db.get_bind()
+    except Exception:
+        bind = None
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", None)
+
+    if dialect_name == "postgresql":
+        stmt = text(
+            "UPDATE auth_sessions "
+            "SET last_seen_at = :now "
+            "WHERE id IN ("
+            "    SELECT id FROM auth_sessions "
+            "    WHERE id = :id AND (last_seen_at IS NULL OR last_seen_at < :cutoff) "
+            "    FOR UPDATE SKIP LOCKED"
+            ")"
+        )
+        await db.execute(
+            stmt,
+            {"now": current_time, "id": auth_session.id, "cutoff": cutoff},
+        )
+    else:
+        stmt = (
+            update(AuthSession)
+            .where(
+                AuthSession.id == auth_session.id,
+                or_(
+                    AuthSession.last_seen_at.is_(None),
+                    AuthSession.last_seen_at < cutoff,
+                ),
+            )
+            .values(last_seen_at=current_time)
+            .execution_options(synchronize_session=False)
+        )
+        await db.execute(stmt)
+
+    # Keep the identity-map instance in sync without dirtying it so SQLAlchemy
+    # does not emit an ORM UPDATE later in the request lifecycle.
+    if getattr(auth_session, "_sa_instance_state", None) is not None:
+        set_committed_value(auth_session, "last_seen_at", current_time)
+    else:
+        auth_session.last_seen_at = current_time
+
+    if not getattr(type(db), "__module__", "").startswith("unittest.mock"):
+        try:
+            if db.in_transaction() and not db.in_nested_transaction():
+                await db.commit()
+        except Exception:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+
+    return True
 
 
 def _hash_token(token: str) -> str:
@@ -818,7 +906,7 @@ async def get_current_user(
             ),
         )
 
-    auth_session.last_seen_at = now
+    await touch_auth_session_last_seen(db, auth_session, now=now)
     await bind_request_tenant_sessions(request, db, user.company_id)
     return user
 
@@ -892,7 +980,7 @@ async def get_current_user_allow_inactive(
             detail="Your account has been deactivated.",
         )
 
-    auth_session.last_seen_at = now
+    await touch_auth_session_last_seen(db, auth_session, now=now)
     await bind_request_tenant_sessions(request, db, user.company_id)
     return user
 

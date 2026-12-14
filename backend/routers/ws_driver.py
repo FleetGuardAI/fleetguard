@@ -194,8 +194,8 @@ async def authenticate_ws_token(websocket: WebSocket, token_query: Optional[str]
     if token_company_id is not None and user.company_id != int(token_company_id):
         return None
 
-    auth_session.last_seen_at = now
-    await db.commit()
+    from services.auth_service import touch_auth_session_last_seen
+    await touch_auth_session_last_seen(db, auth_session, now=now)
     return user
 
 
@@ -255,6 +255,8 @@ async def driver_websocket_endpoint(
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
+    from services.auth_service import _release_read_transaction
+    await _release_read_transaction(db)
     await ws_manager.connect(driver_id, websocket, company_id=driver.company_id)
     try:
         await websocket.send_text(json.dumps({
@@ -335,6 +337,8 @@ async def fleet_websocket_endpoint(
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
+    from services.auth_service import _release_read_transaction
+    await _release_read_transaction(db)
     await owner_ws_manager.connect(company_id, websocket)
     try:
         await websocket.send_text(json.dumps({"type": "connection_established", "status": "connected"}))
