@@ -818,6 +818,20 @@ async def apply_schema_patches(session: AsyncSession):
                     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
                 )
             """),
+            ("geocode_cache", """
+                CREATE TABLE IF NOT EXISTS geocode_cache (
+                    id SERIAL PRIMARY KEY,
+                    lat_grid DOUBLE PRECISION NOT NULL,
+                    lng_grid DOUBLE PRECISION NOT NULL,
+                    formatted_address VARCHAR(500),
+                    city VARCHAR(150),
+                    state VARCHAR(150),
+                    provider VARCHAR(50) NOT NULL DEFAULT 'google',
+                    raw_payload JSONB,
+                    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+                )
+            """),
             ("document_expiry_alerts", """
                 CREATE TABLE IF NOT EXISTS document_expiry_alerts (
                     id SERIAL PRIMARY KEY,
@@ -886,6 +900,7 @@ async def apply_schema_patches(session: AsyncSession):
             "CREATE INDEX IF NOT EXISTS ix_expenses_company_status_date ON expenses(company_id, status, expense_date)",
             "CREATE INDEX IF NOT EXISTS ix_payment_tx_company_status_date ON payment_transactions(company_id, status, transaction_date)",
             "CREATE INDEX IF NOT EXISTS ix_fuel_tx_company_ts ON fuel_transactions(company_id, timestamp)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_geocode_cache_lat_lng_grid ON geocode_cache(lat_grid, lng_grid)",
         ]
 
         for idx_sql in financial_indexes:

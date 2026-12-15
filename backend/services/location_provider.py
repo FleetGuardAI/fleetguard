@@ -175,7 +175,14 @@ class LocationProvider:
             logger.error(f"Error fetching place details: {sanitize_log_message(e, self.api_key)}")
             return None
 
-    async def reverse_geocode(self, lat: float, lng: float) -> Optional[str]:
+    async def reverse_geocode(
+        self,
+        lat: float,
+        lng: float,
+        *,
+        event_type: str = "manual_lookup",
+        db: Optional[Any] = None,
+    ) -> Optional[str]:
         if self.provider not in ["google", "geoapify"] or not self.api_key:
             if getattr(settings, "OTP_MOCK_MODE", False) or getattr(settings, "TESTING", False):
                 return "Simulated Dev City"
@@ -194,19 +201,10 @@ class LocationProvider:
                         return city.lower()
                 return None
 
-            # Google Geocoding API
-            url = f"https://maps.googleapis.com/maps/api/geocode/json?latlng={lat},{lng}&key={self.api_key}"
-            response = await self.client.get(url)
-            response.raise_for_status()
-            data = response.json()
-            
-            results = data.get("results", [])
-            if results:
-                # Find locality
-                for component in results[0].get("address_components", []):
-                    if "locality" in component.get("types", []):
-                        return component.get("long_name", "").lower()
-                        
+            from services.maps_service import maps_service
+            geo_res = await maps_service.reverse_geocode(lat, lng, event_type=event_type, db=db)
+            if geo_res.city:
+                return geo_res.city.lower()
             return None
         except Exception as e:
             logger.error(f"Error in reverse geocoding: {sanitize_log_message(e, self.api_key)}")

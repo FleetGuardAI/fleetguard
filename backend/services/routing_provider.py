@@ -28,6 +28,7 @@ class RoutingProvider:
             origin_lng=request.origin_lng,
             destination_lat=request.destination_lat,
             destination_lng=request.destination_lng,
+            mode=getattr(request, "mode", "essentials") or "essentials",
         )
 
         output = await self.engine.calculate_routes(input_data)
@@ -53,5 +54,6 @@ class RoutingProvider:
             polyline=recommended.polyline,
             toll_estimate=recommended.toll_estimate,
             alternatives=alternatives,
-            source=output.provider
+            source=output.provider,
+            stale=bool(output.stale),
         )

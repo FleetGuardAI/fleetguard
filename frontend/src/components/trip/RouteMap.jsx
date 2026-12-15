@@ -1,40 +1,23 @@
-import React, { useMemo, useEffect } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
-import { renderToStaticMarkup } from 'react-dom/server';
+import React, { useMemo, useState } from 'react';
+import { Map as GoogleMap, AdvancedMarker, InfoWindow } from '@vis.gl/react-google-maps';
 import { MapPin, Navigation, Truck, AlertTriangle } from 'lucide-react';
 import { cn } from '@/utils/cn';
+import { DEFAULT_INDIA_CENTER } from '@/config/maps';
+import {
+  GoogleBoundsFitter,
+  GooglePolyline,
+  MapQuotaFallbackView,
+  SafeGoogleMapGuard,
+  useMapsRuntime,
+} from '@/components/maps/GoogleMapsShell';
 
-// Auto-adjust map bounds to fit markers and route
-function MapBounds({ bounds }) {
-  const map = useMap();
-  useEffect(() => {
-    if (bounds && bounds.length > 0) {
-      map.fitBounds(bounds, { padding: [50, 50] });
-    }
-  }, [map, bounds]);
-  return null;
-}
-
-const createCustomIcon = (type) => {
+function PinBadge({ type }) {
   const isOrigin = type === 'origin';
   const isVehicle = type === 'vehicle';
   const isDeviation = type === 'deviation';
   const isWaypoint = type === 'waypoint';
   const isStop = type === 'stop';
 
-  const bgRing = isOrigin
-    ? 'bg-blue-500'
-    : isVehicle
-    ? 'bg-emerald-500'
-    : isDeviation
-    ? 'bg-amber-500'
-    : isWaypoint
-    ? 'bg-indigo-500'
-    : isStop
-    ? 'bg-orange-500'
-    : 'bg-red-500';
   const bgBadge = isOrigin
     ? 'bg-blue-600 border-blue-400'
     : isVehicle
@@ -47,30 +30,31 @@ const createCustomIcon = (type) => {
     ? 'bg-orange-600 border-orange-300'
     : 'bg-red-600 border-red-400';
 
-  const iconHtml = renderToStaticMarkup(
-    <div className="group relative" style={{ width: '32px', height: '32px' }}>
-      <div className={cn("absolute -inset-2 rounded-full blur-md opacity-30", bgRing)} />
-      <div className={cn("relative flex items-center justify-center w-full h-full rounded-full shadow-lg border-2 text-white", bgBadge)}>
-        {isOrigin ? <Navigation className="w-4 h-4" /> :
-         isVehicle ? <Truck className="w-4 h-4" /> :
-         isDeviation ? <AlertTriangle className="w-4 h-4" /> :
-         <MapPin className="w-4 h-4" />}
+  return (
+    <div className="relative flex items-center justify-center w-8 h-8">
+      <div
+        className={cn(
+          'relative flex items-center justify-center w-full h-full rounded-full shadow-lg border-2 text-white',
+          bgBadge
+        )}
+      >
+        {isOrigin ? (
+          <Navigation className="w-4 h-4" />
+        ) : isVehicle ? (
+          <Truck className="w-4 h-4" />
+        ) : isDeviation ? (
+          <AlertTriangle className="w-4 h-4" />
+        ) : (
+          <MapPin className="w-4 h-4" />
+        )}
       </div>
     </div>
   );
+}
 
-  return L.divIcon({
-    html: iconHtml,
-    className: 'custom-leaflet-icon',
-    iconSize: [32, 32],
-    iconAnchor: [16, 16],
-    popupAnchor: [0, -16],
-  });
-};
-
-export function RouteMap({ 
-  origin, 
-  destination, 
+export function RouteMap({
+  origin,
+  destination,
   routePolyline, // Array of [lat, lng]
   alternativePolylines = [], // [{ id, coords, color, isSelected, label }]
   currentPosition = null, // { lat, lng, label }
@@ -78,172 +62,262 @@ export function RouteMap({
   waypoints = [], // [{ name, lat, lng, stop_type, notes }]
   breadcrumbsPolyline = [], // Array of [lat, lng] actual GPS trace
   stopMarkers = [], // [{ lat, lng, duration_minutes, started_at, ended_at }]
-  className 
+  className,
 }) {
-  const defaultCenter = useMemo(() => [20.5937, 78.9629], []); // India center
+  const { mapId, mapError } = useMapsRuntime();
+  const [selectedPopup, setSelectedPopup] = useState(null);
 
-  const bounds = useMemo(() => {
+  const boundsPoints = useMemo(() => {
     const b = [];
-    if (origin?.lat && origin?.lng) b.push([origin.lat, origin.lng]);
-    if (destination?.lat && destination?.lng) b.push([destination.lat, destination.lng]);
-    if (currentPosition?.lat && currentPosition?.lng) b.push([currentPosition.lat, currentPosition.lng]);
-    if (waypoints && waypoints.length > 0) {
+    if (origin?.lat && origin?.lng) b.push({ lat: origin.lat, lng: origin.lng });
+    if (destination?.lat && destination?.lng) b.push({ lat: destination.lat, lng: destination.lng });
+    if (currentPosition?.lat && currentPosition?.lng) {
+      b.push({ lat: currentPosition.lat, lng: currentPosition.lng });
+    }
+    if (waypoints?.length) {
       waypoints.forEach((w) => {
-        if (w?.lat && w?.lng) b.push([w.lat, w.lng]);
+        if (w?.lat && w?.lng) b.push({ lat: w.lat, lng: w.lng });
       });
     }
-    if (breadcrumbsPolyline && breadcrumbsPolyline.length > 0) {
+    if (breadcrumbsPolyline?.length) {
       b.push(breadcrumbsPolyline[0]);
       b.push(breadcrumbsPolyline[breadcrumbsPolyline.length - 1]);
     }
-    if (routePolyline && routePolyline.length > 0) {
+    if (routePolyline?.length) {
       b.push(routePolyline[0]);
       b.push(routePolyline[Math.floor(routePolyline.length / 2)]);
       b.push(routePolyline[routePolyline.length - 1]);
     }
-    if (deviationMarkers && deviationMarkers.length > 0) {
+    if (deviationMarkers?.length) {
       deviationMarkers.forEach((d) => {
-        if (d.last_latitude && d.last_longitude) b.push([d.last_latitude, d.last_longitude]);
+        if (d.last_latitude && d.last_longitude) {
+          b.push({ lat: d.last_latitude, lng: d.last_longitude });
+        }
       });
     }
-    return b.length > 1 ? b : null;
-  }, [origin, destination, routePolyline, currentPosition, deviationMarkers, waypoints, breadcrumbsPolyline]);
+    return b;
+  }, [
+    origin,
+    destination,
+    routePolyline,
+    currentPosition,
+    deviationMarkers,
+    waypoints,
+    breadcrumbsPolyline,
+  ]);
+
+  const fallbackRows = useMemo(() => {
+    const rows = [];
+    if (currentPosition?.lat && currentPosition?.lng) {
+      rows.push({
+        id: 'current-pos',
+        label: currentPosition.label || 'Live Vehicle Position',
+        lat: currentPosition.lat,
+        lng: currentPosition.lng,
+        status: 'En Route',
+      });
+    }
+    (waypoints || []).forEach((w, idx) => {
+      if (w?.lat && w?.lng) {
+        rows.push({
+          id: `wp-${idx}`,
+          label: w.name || `Stop #${idx + 1}`,
+          lat: w.lat,
+          lng: w.lng,
+          status: w.stop_type || 'STOP',
+        });
+      }
+    });
+    return rows;
+  }, [currentPosition, waypoints]);
 
   return (
-    <div className={cn("w-full h-[300px] rounded-xl overflow-hidden border border-border shadow-inner relative z-0", className)}>
-      <MapContainer 
-        center={defaultCenter} 
-        zoom={5} 
-        style={{ height: '100%', width: '100%', zIndex: 0 }}
-        zoomControl={false}
+    <div
+      className={cn(
+        'w-full h-[300px] rounded-xl overflow-hidden border border-border shadow-inner relative z-0',
+        className
+      )}
+    >
+      <SafeGoogleMapGuard
+        fallback={
+          <MapQuotaFallbackView
+            title="Route Map Unavailable"
+            reason={mapError}
+            origin={origin}
+            destination={destination}
+            rows={fallbackRows}
+          />
+        }
       >
-        <TileLayer
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-        />
-        
-        {bounds && <MapBounds bounds={bounds} />}
+        <GoogleMap
+          defaultCenter={DEFAULT_INDIA_CENTER}
+          defaultZoom={5}
+          mapId={mapId}
+          gestureHandling="greedy"
+          disableDefaultUI={true}
+          zoomControl={true}
+          style={{ width: '100%', height: '100%' }}
+          onClick={() => setSelectedPopup(null)}
+        >
+          <GoogleBoundsFitter points={boundsPoints} maxZoom={15} />
 
-        {origin?.lat && origin?.lng && (
-          <Marker position={[origin.lat, origin.lng]} icon={createCustomIcon('origin')}>
-            <Popup className="custom-leaflet-popup">
-              <p className="font-semibold text-sm m-0">Pickup</p>
-              <p className="text-xs text-content-muted m-0">{origin.address || origin.description}</p>
-            </Popup>
-          </Marker>
-        )}
+          {/* Alternative Routes */}
+          {alternativePolylines.map((alt, i) =>
+            alt.coords && alt.coords.length > 1 && !alt.isSelected ? (
+              <GooglePolyline
+                key={alt.id || `alt-${i}`}
+                path={alt.coords}
+                strokeColor="#94a3b8"
+                strokeWeight={4}
+                strokeOpacity={0.65}
+                dashed
+                zIndex={1}
+              />
+            ) : null
+          )}
 
-        {destination?.lat && destination?.lng && (
-          <Marker position={[destination.lat, destination.lng]} icon={createCustomIcon('destination')}>
-            <Popup className="custom-leaflet-popup">
-              <p className="font-semibold text-sm m-0">Dropoff</p>
-              <p className="text-xs text-content-muted m-0">{destination.address || destination.description}</p>
-            </Popup>
-          </Marker>
-        )}
-
-        {alternativePolylines.map((alt) => (
-          alt.coords && alt.coords.length > 0 && !alt.isSelected ? (
-            <Polyline
-              key={alt.id}
-              positions={alt.coords}
-              color={alt.color || '#94A3B8'}
-              weight={3}
-              opacity={0.55}
-              dashArray="6, 6"
-              lineJoin="round"
+          {/* Selected / Primary Planned Route */}
+          {routePolyline && routePolyline.length > 1 && (
+            <GooglePolyline
+              path={routePolyline}
+              strokeColor="#2563eb"
+              strokeWeight={5}
+              strokeOpacity={0.85}
+              zIndex={2}
             />
-          ) : null
-        ))}
+          )}
 
-        {routePolyline && routePolyline.length > 0 && (
-          <Polyline 
-            positions={routePolyline} 
-            color="#2563EB" // blue-600
-            weight={4}
-            opacity={0.85}
-            lineJoin="round"
-          />
-        )}
+          {/* Actual GPS Breadcrumb Trace */}
+          {breadcrumbsPolyline && breadcrumbsPolyline.length > 1 && (
+            <GooglePolyline
+              path={breadcrumbsPolyline}
+              strokeColor="#0d9488"
+              strokeWeight={4}
+              strokeOpacity={0.9}
+              zIndex={3}
+            />
+          )}
 
-        {breadcrumbsPolyline && breadcrumbsPolyline.length > 1 && (
-          <Polyline
-            positions={breadcrumbsPolyline}
-            color="#0D9488" // teal-600 actual GPS trace
-            weight={4}
-            opacity={0.9}
-            lineJoin="round"
-          />
-        )}
-
-        {(waypoints || []).map((wp, idx) => (
-          wp?.lat && wp?.lng ? (
-            <Marker key={`wp-${idx}`} position={[wp.lat, wp.lng]} icon={createCustomIcon('waypoint')}>
-              <Popup className="custom-leaflet-popup">
-                <p className="font-semibold text-sm m-0">Stop #{idx + 1}: {wp.stop_type || 'STOP'}</p>
-                <p className="text-xs text-content-muted m-0">{wp.name}</p>
-                {wp.notes && <p className="text-xs text-content-muted m-0 mt-0.5">{wp.notes}</p>}
-              </Popup>
-            </Marker>
-          ) : null
-        ))}
-
-        {(stopMarkers || []).map((st, idx) => (
-          st?.lat && st?.lng ? (
-            <Marker key={`stop-${idx}`} position={[st.lat, st.lng]} icon={createCustomIcon('stop')}>
-              <Popup className="custom-leaflet-popup">
-                <p className="font-semibold text-sm m-0">Dwell Stop ({st.duration_minutes} min)</p>
-                {st.started_at && (
-                  <p className="text-xs text-content-muted m-0">
-                    {new Date(st.started_at).toLocaleTimeString()} – {st.ended_at ? new Date(st.ended_at).toLocaleTimeString() : ''}
-                  </p>
-                )}
-              </Popup>
-            </Marker>
-          ) : null
-        ))}
-
-        {currentPosition?.lat && currentPosition?.lng && (
-          <Marker position={[currentPosition.lat, currentPosition.lng]} icon={createCustomIcon('vehicle')}>
-            <Popup className="custom-leaflet-popup">
-              <p className="font-semibold text-sm m-0">{currentPosition.label || 'Live Position'}</p>
-              <p className="text-xs text-content-muted m-0">
-                {currentPosition.lat.toFixed(5)}, {currentPosition.lng.toFixed(5)}
-              </p>
-            </Popup>
-          </Marker>
-        )}
-
-        {deviationMarkers.map((dev) => (
-          dev.last_latitude && dev.last_longitude ? (
-            <Marker
-              key={dev.event_id || dev.id}
-              position={[dev.last_latitude, dev.last_longitude]}
-              icon={createCustomIcon('deviation')}
+          {origin?.lat && origin?.lng && (
+            <AdvancedMarker
+              position={{ lat: origin.lat, lng: origin.lng }}
+              onClick={() =>
+                setSelectedPopup({
+                  lat: origin.lat,
+                  lng: origin.lng,
+                  title: 'Origin',
+                  subtitle: origin.label || 'Trip Origin',
+                })
+              }
             >
-              <Popup className="custom-leaflet-popup">
-                <p className="font-semibold text-sm m-0">Deviation ({dev.status})</p>
-                <p className="text-xs text-content-muted m-0">
-                  {Math.round(dev.distance_from_route_meters || 0)}m from planned route
-                </p>
-              </Popup>
-            </Marker>
-          ) : null
-        ))}
-      </MapContainer>
-      <style>{`
-        .custom-leaflet-icon {
-          background: transparent;
-          border: none;
-        }
-        .custom-leaflet-popup .leaflet-popup-content-wrapper {
-          border-radius: 8px;
-          box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-        }
-        .custom-leaflet-popup .leaflet-popup-content {
-          margin: 12px 16px;
-        }
-      `}</style>
+              <PinBadge type="origin" />
+            </AdvancedMarker>
+          )}
+
+          {destination?.lat && destination?.lng && (
+            <AdvancedMarker
+              position={{ lat: destination.lat, lng: destination.lng }}
+              onClick={() =>
+                setSelectedPopup({
+                  lat: destination.lat,
+                  lng: destination.lng,
+                  title: 'Destination',
+                  subtitle: destination.label || 'Trip Destination',
+                })
+              }
+            >
+              <PinBadge type="destination" />
+            </AdvancedMarker>
+          )}
+
+          {waypoints.map((wp, idx) =>
+            wp?.lat && wp?.lng ? (
+              <AdvancedMarker
+                key={`wp-${idx}`}
+                position={{ lat: wp.lat, lng: wp.lng }}
+                onClick={() =>
+                  setSelectedPopup({
+                    lat: wp.lat,
+                    lng: wp.lng,
+                    title: wp.name || `Stop #${idx + 1}`,
+                    subtitle: `${wp.stop_type || 'STOP'}${wp.notes ? ` • ${wp.notes}` : ''}`,
+                  })
+                }
+              >
+                <PinBadge type="waypoint" />
+              </AdvancedMarker>
+            ) : null
+          )}
+
+          {stopMarkers.map((s, idx) =>
+            s?.lat && s?.lng ? (
+              <AdvancedMarker
+                key={`dwell-${idx}`}
+                position={{ lat: s.lat, lng: s.lng }}
+                onClick={() =>
+                  setSelectedPopup({
+                    lat: s.lat,
+                    lng: s.lng,
+                    title: 'Dwell Stop',
+                    subtitle: s.duration_minutes ? `Duration: ${s.duration_minutes} min` : 'Stopped',
+                  })
+                }
+              >
+                <PinBadge type="stop" />
+              </AdvancedMarker>
+            ) : null
+          )}
+
+          {currentPosition?.lat && currentPosition?.lng && (
+            <AdvancedMarker
+              position={{ lat: currentPosition.lat, lng: currentPosition.lng }}
+              onClick={() =>
+                setSelectedPopup({
+                  lat: currentPosition.lat,
+                  lng: currentPosition.lng,
+                  title: 'Current Position',
+                  subtitle: currentPosition.label || 'Live Vehicle Position',
+                })
+              }
+            >
+              <PinBadge type="vehicle" />
+            </AdvancedMarker>
+          )}
+
+          {deviationMarkers.map((dev, idx) =>
+            dev.last_latitude && dev.last_longitude ? (
+              <AdvancedMarker
+                key={dev.event_id || idx}
+                position={{ lat: dev.last_latitude, lng: dev.last_longitude }}
+                onClick={() =>
+                  setSelectedPopup({
+                    lat: dev.last_latitude,
+                    lng: dev.last_longitude,
+                    title: 'Route Deviation Detected',
+                    subtitle: `${Math.round(dev.distance_from_route_meters || 0)}m off corridor (${dev.status})`,
+                  })
+                }
+              >
+                <PinBadge type="deviation" />
+              </AdvancedMarker>
+            ) : null
+          )}
+
+          {selectedPopup && (
+            <InfoWindow
+              position={{ lat: selectedPopup.lat, lng: selectedPopup.lng }}
+              onCloseClick={() => setSelectedPopup(null)}
+            >
+              <div className="text-xs px-1 py-0.5">
+                <p className="font-semibold text-slate-900">{selectedPopup.title}</p>
+                {selectedPopup.subtitle && (
+                  <p className="text-[11px] text-slate-600 mt-0.5">{selectedPopup.subtitle}</p>
+                )}
+              </div>
+            </InfoWindow>
+          )}
+        </GoogleMap>
+      </SafeGoogleMapGuard>
     </div>
   );
 }

@@ -51,8 +51,8 @@ export const locationApi = {
   },
 
   /**
-   * Utility to decode a Google Maps polyline string into an array of [lat, lng]
-   * for Leaflet rendering.
+   * Utility to decode a Google Maps encoded polyline string into an array of [lat, lng]
+   * coordinates for rendering.
    * @param {string} encoded 
    * @returns {Array<[number, number]>}
    */

@@ -1,51 +1,45 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { 
-  MapContainer, 
-  TileLayer, 
-  Marker, 
-  Tooltip, 
-  Popup, 
-  Polyline, 
-  CircleMarker, 
-  useMap 
-} from 'react-leaflet';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { 
-  Navigation, 
-  Clock, 
-  Route as RouteIcon, 
-  X, 
-  Maximize2, 
-  Minimize2, 
-  RefreshCw, 
-  BarChart3, 
-  ChevronLeft, 
-  ChevronRight, 
-  LocateFixed, 
-  Layers, 
-  Play, 
-  Square, 
-  Coffee, 
-  AlertTriangle, 
-  ExternalLink, 
-  Copy, 
-  Check, 
-  Truck, 
-  Users, 
-  AlertCircle 
+import { Map as GoogleMap, AdvancedMarker, InfoWindow } from '@vis.gl/react-google-maps';
+import {
+  Navigation,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  BarChart3,
+  ChevronLeft,
+  ChevronRight,
+  LocateFixed,
+  Layers,
+  Play,
+  Square,
+  Coffee,
+  AlertTriangle,
+  ExternalLink,
+  Copy,
+  Check,
+  Truck,
+  Users,
+  AlertCircle,
 } from 'lucide-react';
 import { cn } from '@/utils/cn';
+import { DEFAULT_INDIA_CENTER } from '@/config/maps';
+import {
+  GoogleBoundsFitter,
+  GoogleMapPanFollower,
+  GooglePolyline,
+  MapQuotaFallbackView,
+  SafeGoogleMapGuard,
+  useMapsRuntime,
+} from '@/components/maps/GoogleMapsShell';
 
 // Telematics and Date Utilities
-import { 
-  getTrackingDrivers, 
-  getDriverTrips, 
-  getDriverLocations, 
-  getDriverAnalytics, 
-  getTripRoute 
+import {
+  getTrackingDrivers,
+  getDriverTrips,
+  getDriverLocations,
+  getDriverAnalytics,
+  getTripRoute,
 } from '@/api/telematicsApi';
 import { getTimeFilterRange, formatDateTime, formatDurationMinutes } from '@/utils/dateTime';
 
@@ -56,189 +50,86 @@ import { TimeFilterBar } from '../tracking/TimeFilterBar';
 import { PlaybackControls } from '../tracking/PlaybackControls';
 import { TripAnalyticsDrawer } from '../tracking/TripAnalyticsDrawer';
 
-// ── Invalidate Map Size upon layout transitions ─────────────────────────────
-function MapInvalidator({ isExpanded, sidebarCollapsed }) {
-  const map = useMap();
-  useEffect(() => {
-    map.invalidateSize();
-    const t1 = setTimeout(() => map.invalidateSize(), 100);
-    const t2 = setTimeout(() => map.invalidateSize(), 300);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-    };
-  }, [map, isExpanded, sidebarCollapsed]);
-  return null;
-}
+function LiveTruckPin({ truck, isSelected }) {
+  const isMoving = truck.status === 'moving' || (truck.speed && truck.speed > 0);
+  const bg = isMoving ? '#059669' : '#64748B';
+  const heading = Number.isFinite(truck.heading) ? truck.heading : 0;
 
-// ── Auto-adjust map bounds to fit markers or route ──────────────────────────
-function MapBoundsController({ trucks, routeBounds, fitTrigger }) {
-  const map = useMap();
-  useEffect(() => {
-    if (routeBounds && routeBounds.length >= 2) {
-      try {
-        map.fitBounds(routeBounds, { padding: [60, 60], maxZoom: 16 });
-      } catch (e) {}
-    } else if (trucks && trucks.length > 0) {
-      const validTrucks = trucks.filter((truck) =>
-        Number.isFinite(truck.lat) &&
-        Number.isFinite(truck.lng) &&
-        truck.lat >= -90 &&
-        truck.lat <= 90 &&
-        truck.lng >= -180 &&
-        truck.lng <= 180
-      );
-      if (validTrucks.length > 0) {
-        const bounds = validTrucks.map(t => [t.lat, t.lng]);
-        if (bounds.length === 1) {
-          map.setView(bounds[0], 13);
-        } else {
-          try {
-            map.fitBounds(bounds, { padding: [50, 50], maxZoom: 14 });
-          } catch (e) {}
-        }
-      }
-    }
-  }, [map, routeBounds, trucks, fitTrigger]);
-  return null;
-}
-
-// ── Follow playback vehicle ─────────────────────────────────────────────────
-function MapFollower({ currentPoint, isPlaying }) {
-  const map = useMap();
-  useEffect(() => {
-    if (isPlaying && currentPoint?.latitude && currentPoint?.longitude) {
-      const bounds = map.getBounds();
-      const pointLatLng = L.latLng(currentPoint.latitude, currentPoint.longitude);
-      if (!bounds.pad(-0.15).contains(pointLatLng)) {
-        map.panTo(pointLatLng, { animate: true, duration: 0.5 });
-      }
-    }
-  }, [map, currentPoint, isPlaying]);
-  return null;
-}
-
-// ── Custom Leaflet HTML Markers ─────────────────────────────────────────────
-const createTruckIcon = (truck, isSelected) => {
-  const isIdle = truck.status === 'idle';
-  const iconHtml = renderToStaticMarkup(
-    <div className="group relative cursor-pointer" style={{ width: '32px', height: '32px' }}>
-      <div className={cn(
-        "absolute -inset-2 rounded-full blur-xs opacity-0 transition-opacity",
-        isSelected ? "bg-brand-500/40 opacity-100 animate-pulse" : "bg-brand-500/20"
-      )} />
-      <div className={cn(
-        "relative flex items-center justify-center w-full h-full rounded-full shadow-lg border-2 transition-all",
-        isIdle && !isSelected ? "bg-white border-slate-300 text-slate-500" : "bg-brand-600 border-white text-white",
-        isSelected && "scale-110 shadow-brand-500/40 ring-2 ring-brand-500"
-      )}>
-        <Navigation className="w-4 h-4 transition-transform" style={{ transform: `rotate(${truck.heading || 0}deg)` }} />
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        cursor: 'pointer',
+      }}
+      title={`${truck.driver_name || truck.id}${truck.speed > 0 ? ` • ${truck.speed} km/h` : ''}`}
+    >
+      <div
+        style={{
+          background: bg,
+          color: '#ffffff',
+          borderRadius: '8px',
+          padding: '3px 7px',
+          fontSize: '10px',
+          fontWeight: 700,
+          whiteSpace: 'nowrap',
+          border: `2px solid ${isSelected ? '#3B82F6' : '#ffffff'}`,
+          boxShadow: '0 2px 6px rgba(0,0,0,0.25)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '4px',
+        }}
+      >
+        <span
+          style={{
+            display: 'inline-block',
+            transform: `rotate(${heading}deg)`,
+            fontSize: '10px',
+            lineHeight: 1,
+          }}
+        >
+          ▲
+        </span>
+        <span>{truck.vehicle_plate || truck.driver_name || truck.id}</span>
       </div>
+      <div
+        style={{
+          width: 0,
+          height: 0,
+          borderLeft: '5px solid transparent',
+          borderRight: '5px solid transparent',
+          borderTop: `6px solid ${bg}`,
+          marginTop: '-1px',
+        }}
+      />
     </div>
   );
+}
 
-  return L.divIcon({
-    html: iconHtml,
-    className: 'custom-leaflet-icon',
-    iconSize: [32, 32],
-    iconAnchor: [16, 16],
-    popupAnchor: [0, -16],
-  });
-};
-
-const createStartIcon = () => {
-  const html = renderToStaticMarkup(
-    <div className="relative flex items-center justify-center w-8 h-8 rounded-full bg-emerald-600 text-white shadow-lg border-2 border-white ring-2 ring-emerald-500/40">
-      <Play className="w-4 h-4 fill-white ml-0.5" />
-    </div>
-  );
-  return L.divIcon({
-    html,
-    className: 'custom-leaflet-icon',
-    iconSize: [32, 32],
-    iconAnchor: [16, 16],
-    popupAnchor: [0, -18],
-  });
-};
-
-const createEndIcon = () => {
-  const html = renderToStaticMarkup(
-    <div className="relative flex items-center justify-center w-8 h-8 rounded-full bg-rose-600 text-white shadow-lg border-2 border-white ring-2 ring-rose-500/40">
-      <Square className="w-3.5 h-3.5 fill-white" />
-    </div>
-  );
-  return L.divIcon({
-    html,
-    className: 'custom-leaflet-icon',
-    iconSize: [32, 32],
-    iconAnchor: [16, 16],
-    popupAnchor: [0, -18],
-  });
-};
-
-const createStopIcon = () => {
-  const html = renderToStaticMarkup(
-    <div className="relative flex items-center justify-center w-7 h-7 rounded-full bg-amber-500 text-white shadow-md border-2 border-white ring-1 ring-amber-400">
-      <Coffee className="w-3.5 h-3.5" />
-    </div>
-  );
-  return L.divIcon({
-    html,
-    className: 'custom-leaflet-icon',
-    iconSize: [28, 28],
-    iconAnchor: [14, 14],
-    popupAnchor: [0, -16],
-  });
-};
-
-const createGapIcon = () => {
-  const html = renderToStaticMarkup(
-    <div className="relative flex items-center justify-center w-6 h-6 rounded-full bg-slate-800 text-amber-400 shadow-md border-2 border-amber-400">
-      <AlertTriangle className="w-3 h-3" />
-    </div>
-  );
-  return L.divIcon({
-    html,
-    className: 'custom-leaflet-icon',
-    iconSize: [24, 24],
-    iconAnchor: [12, 12],
-    popupAnchor: [0, -14],
-  });
-};
-
-const createPlaybackVehicleIcon = (heading = 0) => {
-  const html = renderToStaticMarkup(
-    <div className="relative flex items-center justify-center" style={{ width: '40px', height: '40px' }}>
-      <div className="absolute inset-0 rounded-full bg-emerald-500/30 animate-ping" />
-      <div className="relative flex items-center justify-center w-8 h-8 rounded-full bg-emerald-600 border-2 border-white text-white shadow-xl">
-        <Navigation 
-          className="w-4 h-4 transition-transform duration-200" 
-          style={{ transform: `rotate(${heading || 0}deg)` }} 
-        />
-      </div>
-    </div>
-  );
-  return L.divIcon({
-    html,
-    className: 'custom-leaflet-icon',
-    iconSize: [40, 40],
-    iconAnchor: [20, 20],
-    popupAnchor: [0, -22],
-  });
-};
-
-export function FleetMap({ 
-  trucks = [], 
-  onRefresh = null, 
-  isRefreshing = false 
+export function FleetMap({
+  trucks = [],
+  onRefresh = null,
+  isRefreshing = false,
+  onExpandedChange = null,
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { mapId, mapError } = useMapsRuntime();
 
   // ── Expand/Collapse State ──────────────────────────────────────────────────
   const [isExpanded, setIsExpanded] = useState(() => searchParams.get('expand') === 'true');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [analyticsDrawerOpen, setAnalyticsDrawerOpen] = useState(false);
   const [showAllPointDots, setShowAllPointDots] = useState(false);
+  const [hoveredTruckId, setHoveredTruckId] = useState(null);
+  const [activeInfoPopup, setActiveInfoPopup] = useState(null);
+
+  useEffect(() => {
+    if (onExpandedChange) {
+      onExpandedChange(isExpanded);
+    }
+  }, [isExpanded, onExpandedChange]);
+
   const validLiveTrucks = useMemo(
     () =>
       (trucks || []).filter(
@@ -248,9 +139,9 @@ export function FleetMap({
           truck.lat >= -90 &&
           truck.lat <= 90 &&
           truck.lng >= -180 &&
-          truck.lng <= 180,
+          truck.lng <= 180
       ),
-    [trucks],
+    [trucks]
   );
 
   // ── Historical Tracking State ──────────────────────────────────────────────
@@ -281,9 +172,7 @@ export function FleetMap({
   const [telemetryError, setTelemetryError] = useState(null);
 
   useEffect(() => {
-    const liveByDriver = new Map(
-      (trucks || []).map((truck) => [String(truck.id), truck]),
-    );
+    const liveByDriver = new Map((trucks || []).map((truck) => [String(truck.id), truck]));
     const mergeLocation = (driver) => {
       const live = liveByDriver.get(String(driver.id));
       const liveTime = Date.parse(live?.lastUpdate || '');
@@ -339,9 +228,9 @@ export function FleetMap({
   // Default center (India centroid or first reported truck coordinates)
   const defaultCenter = useMemo(() => {
     if (validLiveTrucks.length > 0) {
-      return [validLiveTrucks[0].lat, validLiveTrucks[0].lng];
+      return { lat: validLiveTrucks[0].lat, lng: validLiveTrucks[0].lng };
     }
-    return [22.5937, 78.9629];
+    return DEFAULT_INDIA_CENTER;
   }, [validLiveTrucks]);
 
   // Clean up timers and in-flight requests on component unmount
@@ -349,7 +238,7 @@ export function FleetMap({
     return () => {
       if (tripsAbortRef.current) tripsAbortRef.current.abort();
       if (telemetryAbortRef.current) telemetryAbortRef.current.abort();
-      if (playbackTimerRef.current) clearInterval(playbackTimerRef.current);
+      if (playbackTimerRef.current) clearTimeout(playbackTimerRef.current);
     };
   }, []);
 
@@ -364,7 +253,6 @@ export function FleetMap({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isExpanded]);
 
-  // Sync expanded state with URL query
   const toggleExpanded = () => {
     setIsExpanded((prev) => {
       const next = !prev;
@@ -398,10 +286,12 @@ export function FleetMap({
         if (found) {
           setSelectedDriver(found);
           return;
-        } else {
-          setSelectedDriver({ id: Number(driverIdParam) || driverIdParam, name: `Driver #${driverIdParam}` });
-          return;
         }
+        setSelectedDriver({
+          id: Number(driverIdParam) || driverIdParam,
+          name: `Driver #${driverIdParam}`,
+        });
+        return;
       }
 
       if (!selectedDriver && data && data.length > 0) {
@@ -425,53 +315,58 @@ export function FleetMap({
   }, [isExpanded]);
 
   // ── Load Driver Trips Independently ────────────────────────────────────────
-  const loadDriverTripsData = useCallback(async (driverId, targetTripId = null) => {
-    if (!driverId) return;
+  const loadDriverTripsData = useCallback(
+    async (driverId, targetTripId = null) => {
+      if (!driverId) return;
 
-    if (tripsAbortRef.current) {
-      tripsAbortRef.current.abort();
-    }
-    const controller = new AbortController();
-    tripsAbortRef.current = controller;
-    const signal = controller.signal;
-    const currentReqId = ++tripsRequestIdRef.current;
+      if (tripsAbortRef.current) {
+        tripsAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      tripsAbortRef.current = controller;
+      const signal = controller.signal;
+      const currentReqId = ++tripsRequestIdRef.current;
 
-    setIsLoadingTrips(true);
-    setTripsError(null);
+      setIsLoadingTrips(true);
+      setTripsError(null);
 
-    try {
-      const tripsData = await getDriverTrips(driverId, {}, signal);
-      if (signal.aborted || currentReqId !== tripsRequestIdRef.current) return;
+      try {
+        const tripsData = await getDriverTrips(driverId, {}, signal);
+        if (signal.aborted || currentReqId !== tripsRequestIdRef.current) return;
 
-      const safeTrips = Array.isArray(tripsData) ? tripsData : [];
-      setDriverTrips(safeTrips);
+        const safeTrips = Array.isArray(tripsData) ? tripsData : [];
+        setDriverTrips(safeTrips);
 
-      const tripIdToFind = targetTripId || searchParams.get('trip_id');
-      if (tripIdToFind) {
-        const found = safeTrips.find(
-          (t) => String(t.id) === String(tripIdToFind) || String(t.trip_id) === String(tripIdToFind)
-        );
-        if (found) {
-          setSelectedTrip(found);
-          loadDriverTelemetryData(driverId, found, null);
-        } else {
-          const fallbackTrip = { id: tripIdToFind, trip_id: tripIdToFind };
-          setSelectedTrip(fallbackTrip);
-          loadDriverTelemetryData(driverId, fallbackTrip, null);
+        const tripIdToFind = targetTripId || searchParams.get('trip_id');
+        if (tripIdToFind) {
+          const found = safeTrips.find(
+            (t) =>
+              String(t.id) === String(tripIdToFind) ||
+              String(t.trip_id) === String(tripIdToFind)
+          );
+          if (found) {
+            setSelectedTrip(found);
+            loadDriverTelemetryData(driverId, found, null);
+          } else {
+            const fallbackTrip = { id: tripIdToFind, trip_id: tripIdToFind };
+            setSelectedTrip(fallbackTrip);
+            loadDriverTelemetryData(driverId, fallbackTrip, null);
+          }
+        }
+      } catch (err) {
+        if (err.name === 'AbortError' || signal.aborted) return;
+        console.error('Error loading driver trips:', err);
+        if (currentReqId === tripsRequestIdRef.current) {
+          setTripsError(err.message || 'Failed to retrieve trip history.');
+        }
+      } finally {
+        if (!signal.aborted && currentReqId === tripsRequestIdRef.current) {
+          setIsLoadingTrips(false);
         }
       }
-    } catch (err) {
-      if (err.name === 'AbortError' || signal.aborted) return;
-      console.error('Error loading driver trips:', err);
-      if (currentReqId === tripsRequestIdRef.current) {
-        setTripsError(err.message || 'Failed to retrieve trip history.');
-      }
-    } finally {
-      if (!signal.aborted && currentReqId === tripsRequestIdRef.current) {
-        setIsLoadingTrips(false);
-      }
-    }
-  }, [searchParams]);
+    },
+    [searchParams]
+  );
 
   // ── Load Driver GPS Telemetry Independently ────────────────────────────────
   const loadDriverTelemetryData = useCallback(async (driverId, trip = null, dateRange = null) => {
@@ -496,9 +391,18 @@ export function FleetMap({
       if (trip) {
         const tripPoints = await getTripRoute(trip.id || trip.trip_id, signal);
         if (signal.aborted || currentReqId !== telemetryRequestIdRef.current) return;
-        locData = { points: tripPoints || [], gaps: [], stops: [], total_points: (tripPoints || []).length };
+        locData = {
+          points: tripPoints || [],
+          gaps: [],
+          stops: [],
+          total_points: (tripPoints || []).length,
+        };
         try {
-          anData = await getDriverAnalytics(driverId, { trip_id: trip.trip_id || trip.id }, signal);
+          anData = await getDriverAnalytics(
+            driverId,
+            { trip_id: trip.trip_id || trip.id },
+            signal
+          );
         } catch (e) {
           if (e.name === 'AbortError') return;
           console.warn('Trip analytics unavailable:', e.message);
@@ -510,12 +414,12 @@ export function FleetMap({
           downsample: 600,
         };
         const [locRes, anRes] = await Promise.all([
-          getDriverLocations(driverId, params, signal).catch(e => {
+          getDriverLocations(driverId, params, signal).catch((e) => {
             if (e.name === 'AbortError') throw e;
             console.warn('Historical locations request failed:', e.message);
             return { points: [], gaps: [], stops: [], total_points: 0 };
           }),
-          getDriverAnalytics(driverId, params, signal).catch(e => {
+          getDriverAnalytics(driverId, params, signal).catch((e) => {
             if (e.name === 'AbortError') throw e;
             console.warn('Driver analytics request failed:', e.message);
             return null;
@@ -550,7 +454,6 @@ export function FleetMap({
     }
   }, []);
 
-  // ── Unified historical refresh ─────────────────────────────────────────────
   const loadHistoricalTelemetry = useCallback(() => {
     if (selectedDriver?.id) {
       loadDriverTripsData(selectedDriver.id, selectedTrip?.trip_id || selectedTrip?.id);
@@ -558,9 +461,15 @@ export function FleetMap({
     } else {
       loadDriversList();
     }
-  }, [selectedDriver?.id, selectedTrip, activeDateRange, loadDriverTripsData, loadDriverTelemetryData, loadDriversList]);
+  }, [
+    selectedDriver?.id,
+    selectedTrip,
+    activeDateRange,
+    loadDriverTripsData,
+    loadDriverTelemetryData,
+    loadDriversList,
+  ]);
 
-  // Sync state when driver changes
   useEffect(() => {
     if (isExpanded && selectedDriver?.id) {
       loadDriverTripsData(selectedDriver.id);
@@ -568,14 +477,12 @@ export function FleetMap({
     }
   }, [isExpanded, selectedDriver?.id]);
 
-  // Sync telemetry when active date range changes (only if no specific trip is isolated)
   useEffect(() => {
     if (isExpanded && selectedDriver?.id && !selectedTrip) {
       loadDriverTelemetryData(selectedDriver.id, null, activeDateRange);
     }
   }, [activeDateRange]);
 
-  // ── Driver & Trip Switch Handlers ──────────────────────────────────────────
   const handleSelectDriver = (driver) => {
     if (selectedDriver?.id === driver.id) return;
     setIsPlaying(false);
@@ -585,6 +492,7 @@ export function FleetMap({
     setGaps([]);
     setStops([]);
     setAnalytics(null);
+    setActiveInfoPopup(null);
     setSelectedDriver(driver);
     setSearchParams((params) => {
       params.set('driver_id', driver.id);
@@ -617,10 +525,9 @@ export function FleetMap({
     }
   };
 
-  // ── Split locations by GPS gaps for multi-segment polyline ────────────────
   const segments = useMemo(() => {
     if (!locations || locations.length === 0) return [];
-    if (!gaps || gaps.length === 0) return [locations.map(p => [p.latitude, p.longitude])];
+    if (!gaps || gaps.length === 0) return [locations.map((p) => [p.latitude, p.longitude])];
 
     const result = [];
     let currentSegment = [];
@@ -639,30 +546,21 @@ export function FleetMap({
       currentSegment.push([pt.latitude, pt.longitude]);
     }
     if (currentSegment.length > 1) result.push(currentSegment);
-    return result.length > 0 ? result : [locations.map(p => [p.latitude, p.longitude])];
+    return result.length > 0 ? result : [locations.map((p) => [p.latitude, p.longitude])];
   }, [locations, gaps]);
 
-  // Route bounding box
-  const routeBounds = useMemo(() => {
-    if (!locations || locations.length === 0) return null;
-    const lats = locations.map(p => p.latitude).filter(l => typeof l === 'number' && !isNaN(l));
-    const lngs = locations.map(p => p.longitude).filter(l => typeof l === 'number' && !isNaN(l));
-    if (lats.length === 0 || lngs.length === 0) return null;
-    const minLat = Math.min(...lats);
-    const maxLat = Math.max(...lats);
-    const minLng = Math.min(...lngs);
-    const maxLng = Math.max(...lngs);
-    if (minLat === maxLat && minLng === maxLng) {
-      return [[minLat - 0.01, minLng - 0.01], [maxLat + 0.01, maxLng + 0.01]];
+  const boundsPoints = useMemo(() => {
+    if (isExpanded && locations.length > 0) {
+      return locations
+        .filter((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude))
+        .map((p) => ({ lat: p.latitude, lng: p.longitude }));
     }
-    return [[minLat, minLng], [maxLat, maxLng]];
-  }, [locations]);
+    return validLiveTrucks.map((t) => ({ lat: t.lat, lng: t.lng }));
+  }, [isExpanded, locations, validLiveTrucks]);
 
-  // First & Last Points
   const startPoint = locations && locations.length > 0 ? locations[0] : null;
   const endPoint = locations && locations.length > 1 ? locations[locations.length - 1] : null;
 
-  // ── Playback Loop ──────────────────────────────────────────────────────────
   useEffect(() => {
     if (!isPlaying || locations.length <= 1) {
       if (playbackTimerRef.current) clearTimeout(playbackTimerRef.current);
@@ -704,13 +602,30 @@ export function FleetMap({
     setTimeout(() => setCopiedCoords(false), 2000);
   };
 
+  const fallbackRows = useMemo(
+    () =>
+      validLiveTrucks.map((t) => ({
+        id: t.id,
+        label: t.vehicle_plate || t.driver_name || `Truck #${t.id}`,
+        lat: t.lat,
+        lng: t.lng,
+        status: t.speed > 0 ? `${Math.round(t.speed)} km/h (Moving)` : 'Stationary',
+      })),
+    [validLiveTrucks]
+  );
+
+  const hoveredTruck = useMemo(
+    () => validLiveTrucks.find((t) => String(t.id) === String(hoveredTruckId)) || null,
+    [validLiveTrucks, hoveredTruckId]
+  );
+
   return (
-    <div 
+    <div
       className={cn(
-        "transition-all duration-300 select-none bg-white",
+        'transition-all duration-300 select-none bg-white',
         isExpanded
-          ? "fixed inset-0 z-50 flex flex-col w-screen h-screen overflow-hidden"
-          : "w-full h-full min-h-[400px] rounded-2xl overflow-hidden border border-border shadow-card relative z-0 flex flex-col"
+          ? 'fixed inset-0 z-50 flex flex-col w-screen h-screen overflow-hidden'
+          : 'w-full h-full min-h-[400px] rounded-2xl overflow-hidden border border-border shadow-card relative z-0 flex flex-col'
       )}
     >
       {/* ── EXPANDED MODE: Top Toolbar ─────────────────────────────────────── */}
@@ -747,7 +662,6 @@ export function FleetMap({
             )}
           </div>
 
-          {/* Right Toolbar Actions */}
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -755,7 +669,12 @@ export function FleetMap({
               title="Refresh Telemetry"
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 hover:text-brand-600 transition-colors shadow-xs"
             >
-              <RefreshCw className={cn("w-3.5 h-3.5", (isLoadingLocations || isLoadingTrips) && "animate-spin")} />
+              <RefreshCw
+                className={cn(
+                  'w-3.5 h-3.5',
+                  (isLoadingLocations || isLoadingTrips) && 'animate-spin'
+                )}
+              />
               <span className="hidden md:inline">Refresh</span>
             </button>
 
@@ -764,17 +683,16 @@ export function FleetMap({
               onClick={() => setAnalyticsDrawerOpen((prev) => !prev)}
               title="Trip Analytics Drawer"
               className={cn(
-                "flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors shadow-xs",
+                'flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors shadow-xs',
                 analyticsDrawerOpen
-                  ? "bg-brand-50 border-brand-300 text-brand-700"
-                  : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
+                  ? 'bg-brand-50 border-brand-300 text-brand-700'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
               )}
             >
               <BarChart3 className="w-3.5 h-3.5 text-brand-600" />
               <span className="hidden md:inline">Analytics</span>
             </button>
 
-            {/* Collapse Button */}
             <button
               type="button"
               onClick={toggleExpanded}
@@ -813,13 +731,19 @@ export function FleetMap({
       )}
 
       {/* ── EXPANDED MODE: Error Banner ────────────────────────────────────── */}
-      {isExpanded && errorMessage && (
+      {isExpanded && (errorMessage || telemetryError) && (
         <div className="px-4 py-2 bg-rose-50 border-b border-rose-200 text-rose-700 text-xs flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>{errorMessage}</span>
+            <span>{errorMessage || telemetryError}</span>
           </div>
-          <button onClick={() => setErrorMessage(null)} className="text-rose-500 hover:text-rose-800 font-semibold">
+          <button
+            onClick={() => {
+              setErrorMessage(null);
+              setTelemetryError(null);
+            }}
+            className="text-rose-500 hover:text-rose-800 font-semibold"
+          >
             Dismiss
           </button>
         </div>
@@ -827,15 +751,13 @@ export function FleetMap({
 
       {/* ── Body Container ─────────────────────────────────────────────────── */}
       <div className="flex-1 flex overflow-hidden relative w-full h-full">
-        {/* Left Sidebar (Only in Expanded Mode) */}
         {isExpanded && (
           <aside
             className={cn(
-              "h-full bg-white border-r border-slate-200 flex flex-col transition-all duration-200 z-10 shrink-0",
-              sidebarCollapsed ? "w-0 overflow-hidden border-none" : "w-80 sm:w-96"
+              'h-full bg-white border-r border-slate-200 flex flex-col transition-all duration-200 z-10 shrink-0',
+              sidebarCollapsed ? 'w-0 overflow-hidden border-none' : 'w-80 sm:w-96'
             )}
           >
-            {/* Driver list */}
             <div className="h-[55%] flex flex-col min-h-0 border-b border-slate-200">
               <DriverSidebar
                 drivers={drivers}
@@ -855,7 +777,6 @@ export function FleetMap({
               />
             </div>
 
-            {/* Historical Trips list */}
             <div className="h-[45%] flex flex-col min-h-0">
               <DriverTripsList
                 trips={driverTrips}
@@ -871,247 +792,348 @@ export function FleetMap({
           </aside>
         )}
 
-        {/* Sidebar Toggle Chevron (Only in Expanded Mode) */}
         {isExpanded && (
           <button
             type="button"
-            onClick={() => setSidebarCollapsed(prev => !prev)}
-            title={sidebarCollapsed ? "Expand Driver Panel" : "Collapse Driver Panel"}
+            onClick={() => setSidebarCollapsed((prev) => !prev)}
+            title={sidebarCollapsed ? 'Expand Driver Panel' : 'Collapse Driver Panel'}
             className="absolute left-0 top-1/2 -translate-y-1/2 z-20 bg-white border border-slate-300 text-slate-600 p-1 rounded-r-lg shadow-md hover:text-brand-600 transition-colors"
             style={{ left: sidebarCollapsed ? '0px' : undefined }}
           >
-            {sidebarCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+            {sidebarCollapsed ? (
+              <ChevronRight className="w-4 h-4" />
+            ) : (
+              <ChevronLeft className="w-4 h-4" />
+            )}
           </button>
         )}
 
-        {/* ── Main Map Area (Same MapContainer) ──────────────────────────────── */}
+        {/* ── Main Map Area (Persistent single Google Map instance) ─────────── */}
         <main className="flex-1 h-full relative overflow-hidden flex flex-col">
-          <MapContainer 
-            center={defaultCenter} 
-            zoom={11} 
-            style={{ height: '100%', width: '100%', zIndex: 0 }}
-            zoomControl={false}
-          >
-            {/* OpenStreetMap Keyless Tile Layer with standard attribution */}
-            <TileLayer
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-              maxZoom={19}
-            />
-
-            {/* Resize invalidator */}
-            <MapInvalidator isExpanded={isExpanded} sidebarCollapsed={sidebarCollapsed} />
-
-            {/* Bounds Controller */}
-            <MapBoundsController 
-              trucks={validLiveTrucks}
-              routeBounds={isExpanded ? routeBounds : null} 
-              fitTrigger={fitTrigger} 
-            />
-
-            {/* Follow Playback Marker */}
-            {isExpanded && (
-              <MapFollower currentPoint={currentPlaybackPoint} isPlaying={isPlaying} />
-            )}
-
-            {/* NORMAL MODE: Live Fleet Markers */}
-            {!isExpanded && validLiveTrucks.map(truck => (
-              <Marker 
-                key={truck.id} 
-                position={[truck.lat, truck.lng]} 
-                icon={createTruckIcon(truck, selectedDriver?.id === truck.id)}
-                eventHandlers={{
-                  click: () => {
-                    const matchDriver = drivers.find(d => String(d.id) === String(truck.id));
-                    if (matchDriver) setSelectedDriver(matchDriver);
-                  },
-                }}
-              >
-                <Tooltip direction="top" offset={[0, -15]} opacity={1} className="custom-leaflet-tooltip">
-                  <div className="text-center px-1">
-                    <p className="text-xs font-semibold text-slate-800 m-0">{truck.driver_name || truck.id}</p>
-                    {truck.speed > 0 && <p className="text-[10px] text-slate-500 m-0">{truck.speed} km/h</p>}
-                    <p className="text-[10px] text-brand-600 font-medium m-0 mt-0.5">Click Expand for GPS History</p>
-                  </div>
-                </Tooltip>
-              </Marker>
-            ))}
-
-            {/* EXPANDED MODE: Multi-segment Polylines (broken across GPS gaps) */}
-            {isExpanded && segments.map((seg, idx) => (
-              <Polyline 
-                key={`route-seg-${idx}`}
-                positions={seg}
-                color="#2563EB"
-                weight={5}
-                opacity={0.85}
-                lineCap="round"
-                lineJoin="round"
+          <SafeGoogleMapGuard
+            fallback={
+              <MapQuotaFallbackView
+                title="Live Fleet Map Unavailable"
+                reason={mapError}
+                rows={fallbackRows}
               />
-            ))}
+            }
+          >
+            <GoogleMap
+              defaultCenter={defaultCenter}
+              defaultZoom={11}
+              mapId={mapId}
+              gestureHandling="greedy"
+              disableDefaultUI={true}
+              zoomControl={true}
+              style={{ width: '100%', height: '100%' }}
+              onClick={() => setActiveInfoPopup(null)}
+            >
+              <GoogleBoundsFitter
+                points={boundsPoints}
+                trigger={fitTrigger}
+                maxZoom={isExpanded ? 16 : 14}
+              />
 
-            {/* EXPANDED MODE: Gap dashed indicators */}
-            {isExpanded && gaps.map((gap, idx) => {
-              if (gap.start_point?.latitude && gap.end_point?.latitude) {
-                return (
-                  <Polyline
-                    key={`gap-line-${idx}`}
-                    positions={[
-                      [gap.start_point.latitude, gap.start_point.longitude],
-                      [gap.end_point.latitude, gap.end_point.longitude],
-                    ]}
-                    color="#EF4444"
-                    dashArray="6, 8"
-                    weight={2}
-                    opacity={0.65}
-                  />
-                );
-              }
-              return null;
-            })}
+              {isExpanded && currentPlaybackPoint && (
+                <GoogleMapPanFollower
+                  center={{
+                    lat: currentPlaybackPoint.latitude,
+                    lng: currentPlaybackPoint.longitude,
+                  }}
+                  enabled={isPlaying}
+                />
+              )}
 
-            {/* EXPANDED MODE: Start Marker */}
-            {isExpanded && startPoint && (
-              <Marker
-                position={[startPoint.latitude, startPoint.longitude]}
-                icon={createStartIcon()}
-                eventHandlers={{ click: () => setSelectedPoint(startPoint) }}
-              >
-                <Popup className="custom-vahan-popup">
-                  <div className="p-1 space-y-1">
-                    <div className="flex items-center gap-1.5 text-emerald-700 font-bold text-xs">
-                      <Play className="w-3.5 h-3.5 fill-emerald-600" />
-                      <span>Trip Origin / First Ping</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      {formatDateTime(startPoint.timestamp, 'dd MMM yyyy, HH:mm:ss')}
-                    </p>
-                    <div className="text-[10px] text-slate-600 font-mono">
-                      {startPoint.latitude.toFixed(6)}, {startPoint.longitude.toFixed(6)}
-                    </div>
-                  </div>
-                </Popup>
-              </Marker>
-            )}
-
-            {/* EXPANDED MODE: End Marker */}
-            {isExpanded && endPoint && (
-              <Marker
-                position={[endPoint.latitude, endPoint.longitude]}
-                icon={createEndIcon()}
-                eventHandlers={{ click: () => setSelectedPoint(endPoint) }}
-              >
-                <Popup className="custom-vahan-popup">
-                  <div className="p-1 space-y-1">
-                    <div className="flex items-center gap-1.5 text-rose-700 font-bold text-xs">
-                      <Square className="w-3 h-3 fill-rose-600" />
-                      <span>Trip Destination / Latest Ping</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      {formatDateTime(endPoint.timestamp, 'dd MMM yyyy, HH:mm:ss')}
-                    </p>
-                    <div className="text-[10px] text-slate-600 font-mono">
-                      {endPoint.latitude.toFixed(6)}, {endPoint.longitude.toFixed(6)}
-                    </div>
-                  </div>
-                </Popup>
-              </Marker>
-            )}
-
-            {/* EXPANDED MODE: Stops Markers */}
-            {isExpanded && stops.map((stop, idx) => (
-              <Marker
-                key={`stop-${idx}`}
-                position={[stop.latitude, stop.longitude]}
-                icon={createStopIcon()}
-                eventHandlers={{ click: () => setSelectedPoint(stop) }}
-              >
-                <Popup className="custom-vahan-popup">
-                  <div className="p-1 space-y-1">
-                    <div className="flex items-center gap-1.5 text-amber-700 font-bold text-xs">
-                      <Coffee className="w-3.5 h-3.5" />
-                      <span>Stationary Stop ({formatDurationMinutes(stop.duration_minutes)})</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      {formatDateTime(stop.start_time, 'HH:mm')} – {formatDateTime(stop.end_time, 'HH:mm')}
-                    </p>
-                  </div>
-                </Popup>
-              </Marker>
-            ))}
-
-            {/* EXPANDED MODE: Gap Markers */}
-            {isExpanded && gaps.map((gap, idx) => {
-              if (gap.start_point?.latitude) {
-                return (
-                  <Marker
-                    key={`gap-m-${idx}`}
-                    position={[gap.start_point.latitude, gap.start_point.longitude]}
-                    icon={createGapIcon()}
+              {/* NORMAL MODE: Live Fleet Markers */}
+              {!isExpanded &&
+                validLiveTrucks.map((truck) => (
+                  <AdvancedMarker
+                    key={truck.id}
+                    position={{ lat: truck.lat, lng: truck.lng }}
+                    onClick={() => {
+                      const matchDriver = drivers.find(
+                        (d) => String(d.id) === String(truck.id)
+                      );
+                      if (matchDriver) setSelectedDriver(matchDriver);
+                      setHoveredTruckId(truck.id);
+                    }}
                   >
-                    <Popup className="custom-vahan-popup">
-                      <div className="p-1 space-y-1">
-                        <div className="flex items-center gap-1.5 text-rose-600 font-bold text-xs">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          <span>GPS Signal Lost ({formatDurationMinutes(gap.duration_minutes)})</span>
+                    <LiveTruckPin
+                      truck={truck}
+                      isSelected={selectedDriver?.id === truck.id}
+                    />
+                  </AdvancedMarker>
+                ))}
+
+              {!isExpanded && hoveredTruck && (
+                <InfoWindow
+                  position={{ lat: hoveredTruck.lat, lng: hoveredTruck.lng }}
+                  onCloseClick={() => setHoveredTruckId(null)}
+                >
+                  <div className="text-center px-1 py-0.5">
+                    <p className="text-xs font-semibold text-slate-800 m-0">
+                      {hoveredTruck.driver_name || hoveredTruck.id}
+                    </p>
+                    {hoveredTruck.speed > 0 && (
+                      <p className="text-[10px] text-slate-500 m-0">
+                        {hoveredTruck.speed} km/h
+                      </p>
+                    )}
+                    <p className="text-[10px] text-brand-600 font-medium m-0 mt-0.5">
+                      Click Expand for GPS History
+                    </p>
+                  </div>
+                </InfoWindow>
+              )}
+
+              {/* EXPANDED MODE: Multi-segment Polylines */}
+              {isExpanded &&
+                segments.map((seg, idx) => (
+                  <GooglePolyline
+                    key={`route-seg-${idx}`}
+                    path={seg}
+                    strokeColor="#2563EB"
+                    strokeWeight={5}
+                    strokeOpacity={0.85}
+                    zIndex={2}
+                  />
+                ))}
+
+              {/* EXPANDED MODE: Gap dashed lines */}
+              {isExpanded &&
+                gaps.map((gap, idx) => {
+                  if (gap.start_point?.latitude && gap.end_point?.latitude) {
+                    return (
+                      <GooglePolyline
+                        key={`gap-line-${idx}`}
+                        path={[
+                          [gap.start_point.latitude, gap.start_point.longitude],
+                          [gap.end_point.latitude, gap.end_point.longitude],
+                        ]}
+                        strokeColor="#EF4444"
+                        strokeWeight={2}
+                        dashed
+                        zIndex={3}
+                      />
+                    );
+                  }
+                  return null;
+                })}
+
+              {/* EXPANDED MODE: Start Marker */}
+              {isExpanded && startPoint && (
+                <AdvancedMarker
+                  position={{ lat: startPoint.latitude, lng: startPoint.longitude }}
+                  onClick={() => {
+                    setSelectedPoint(startPoint);
+                    setActiveInfoPopup({
+                      type: 'start',
+                      lat: startPoint.latitude,
+                      lng: startPoint.longitude,
+                      data: startPoint,
+                    });
+                  }}
+                >
+                  <div className="w-7 h-7 rounded-full bg-emerald-600 border-2 border-white shadow-md flex items-center justify-center text-white text-[10px] font-bold">
+                    S
+                  </div>
+                </AdvancedMarker>
+              )}
+
+              {/* EXPANDED MODE: End Marker */}
+              {isExpanded && endPoint && (
+                <AdvancedMarker
+                  position={{ lat: endPoint.latitude, lng: endPoint.longitude }}
+                  onClick={() => {
+                    setSelectedPoint(endPoint);
+                    setActiveInfoPopup({
+                      type: 'end',
+                      lat: endPoint.latitude,
+                      lng: endPoint.longitude,
+                      data: endPoint,
+                    });
+                  }}
+                >
+                  <div className="w-7 h-7 rounded-full bg-rose-600 border-2 border-white shadow-md flex items-center justify-center text-white text-[10px] font-bold">
+                    E
+                  </div>
+                </AdvancedMarker>
+              )}
+
+              {/* EXPANDED MODE: Stops Markers */}
+              {isExpanded &&
+                stops.map((stop, idx) => (
+                  <AdvancedMarker
+                    key={`stop-${idx}`}
+                    position={{ lat: stop.latitude, lng: stop.longitude }}
+                    onClick={() => {
+                      setSelectedPoint(stop);
+                      setActiveInfoPopup({
+                        type: 'stop',
+                        lat: stop.latitude,
+                        lng: stop.longitude,
+                        data: stop,
+                      });
+                    }}
+                  >
+                    <div className="w-6 h-6 rounded-full bg-amber-500 border-2 border-white shadow-md flex items-center justify-center text-white text-[10px] font-bold">
+                      P
+                    </div>
+                  </AdvancedMarker>
+                ))}
+
+              {/* EXPANDED MODE: Gap Markers */}
+              {isExpanded &&
+                gaps.map((gap, idx) =>
+                  gap.start_point?.latitude ? (
+                    <AdvancedMarker
+                      key={`gap-m-${idx}`}
+                      position={{
+                        lat: gap.start_point.latitude,
+                        lng: gap.start_point.longitude,
+                      }}
+                      onClick={() =>
+                        setActiveInfoPopup({
+                          type: 'gap',
+                          lat: gap.start_point.latitude,
+                          lng: gap.start_point.longitude,
+                          data: gap,
+                        })
+                      }
+                    >
+                      <div className="w-6 h-6 rounded-full bg-rose-500 border-2 border-white shadow-md flex items-center justify-center text-white text-[10px] font-bold">
+                        !
+                      </div>
+                    </AdvancedMarker>
+                  ) : null
+                )}
+
+              {/* EXPANDED MODE: Raw Point Dots */}
+              {isExpanded &&
+                showAllPointDots &&
+                locations.map((pt, i) => (
+                  <AdvancedMarker
+                    key={`dot-${i}`}
+                    position={{ lat: pt.latitude, lng: pt.longitude }}
+                    onClick={() => setSelectedPoint(pt)}
+                  >
+                    <div className="w-2.5 h-2.5 rounded-full bg-white border-2 border-blue-500 shadow-xs" />
+                  </AdvancedMarker>
+                ))}
+
+              {/* EXPANDED MODE: Playback Marker */}
+              {isExpanded &&
+                currentPlaybackPoint?.latitude &&
+                currentPlaybackPoint?.longitude && (
+                  <AdvancedMarker
+                    position={{
+                      lat: currentPlaybackPoint.latitude,
+                      lng: currentPlaybackPoint.longitude,
+                    }}
+                    zIndex={1000}
+                  >
+                    <div
+                      style={{
+                        transform: `rotate(${currentPlaybackPoint.heading || 0}deg)`,
+                      }}
+                      className="w-9 h-9 rounded-full bg-blue-600 border-2 border-white shadow-lg flex items-center justify-center text-white text-xs font-bold"
+                    >
+                      ▲
+                    </div>
+                  </AdvancedMarker>
+                )}
+
+              {isExpanded && activeInfoPopup && (
+                <InfoWindow
+                  position={{ lat: activeInfoPopup.lat, lng: activeInfoPopup.lng }}
+                  onCloseClick={() => setActiveInfoPopup(null)}
+                >
+                  <div className="p-1 space-y-1 text-xs">
+                    {activeInfoPopup.type === 'start' && (
+                      <>
+                        <div className="flex items-center gap-1.5 text-emerald-700 font-bold">
+                          <Play className="w-3.5 h-3.5 fill-emerald-600" />
+                          <span>Trip Origin / First Ping</span>
                         </div>
                         <p className="text-[11px] text-slate-500">
-                          Telemetry unavailable between points. No movement recorded.
+                          {formatDateTime(activeInfoPopup.data.timestamp, 'dd MMM yyyy, HH:mm:ss')}
                         </p>
-                      </div>
-                    </Popup>
-                  </Marker>
-                );
-              }
-              return null;
-            })}
-
-            {/* EXPANDED MODE: Raw Point Dots */}
-            {isExpanded && showAllPointDots && locations.map((pt, i) => (
-              <CircleMarker
-                key={`dot-${i}`}
-                center={[pt.latitude, pt.longitude]}
-                radius={3}
-                color="#3B82F6"
-                fillColor="#ffffff"
-                fillOpacity={0.9}
-                weight={1.5}
-                eventHandlers={{ click: () => setSelectedPoint(pt) }}
-              />
-            ))}
-
-            {/* EXPANDED MODE: Playback Marker */}
-            {isExpanded && currentPlaybackPoint?.latitude && currentPlaybackPoint?.longitude && (
-              <Marker
-                position={[currentPlaybackPoint.latitude, currentPlaybackPoint.longitude]}
-                icon={createPlaybackVehicleIcon(currentPlaybackPoint.heading || 0)}
-                zIndexOffset={1000}
-              />
-            )}
-          </MapContainer>
+                      </>
+                    )}
+                    {activeInfoPopup.type === 'end' && (
+                      <>
+                        <div className="flex items-center gap-1.5 text-rose-700 font-bold">
+                          <Square className="w-3 h-3 fill-rose-600" />
+                          <span>Trip Destination / Latest Ping</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {formatDateTime(activeInfoPopup.data.timestamp, 'dd MMM yyyy, HH:mm:ss')}
+                        </p>
+                      </>
+                    )}
+                    {activeInfoPopup.type === 'stop' && (
+                      <>
+                        <div className="flex items-center gap-1.5 text-amber-700 font-bold">
+                          <Coffee className="w-3.5 h-3.5" />
+                          <span>
+                            Stationary Stop (
+                            {formatDurationMinutes(activeInfoPopup.data.duration_minutes)})
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {formatDateTime(activeInfoPopup.data.start_time, 'HH:mm')} –{' '}
+                          {formatDateTime(activeInfoPopup.data.end_time, 'HH:mm')}
+                        </p>
+                      </>
+                    )}
+                    {activeInfoPopup.type === 'gap' && (
+                      <>
+                        <div className="flex items-center gap-1.5 text-rose-600 font-bold">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          <span>
+                            GPS Signal Lost (
+                            {formatDurationMinutes(activeInfoPopup.data.duration_minutes)})
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Telemetry unavailable between points.
+                        </p>
+                      </>
+                    )}
+                  </div>
+                </InfoWindow>
+              )}
+            </GoogleMap>
+          </SafeGoogleMapGuard>
 
           {/* ── Top-Right Map Controls ───────────────────────────────────────── */}
           <div className="absolute top-4 right-4 z-10 flex items-center gap-2">
-            {/* Refresh Button */}
             <button
               onClick={isExpanded ? loadHistoricalTelemetry : onRefresh}
               disabled={isRefreshing || (isExpanded && (isLoadingLocations || isLoadingTrips))}
               className="p-2.5 bg-white/95 backdrop-blur-xs border border-slate-200 rounded-xl shadow-md text-slate-600 hover:text-brand-600 hover:border-brand-300 transition-all focus:outline-none disabled:opacity-50"
               title="Refresh Telemetry"
             >
-              <RefreshCw className={cn("w-4 h-4", (isRefreshing || (isExpanded && isLoadingLocations)) && "animate-spin")} />
+              <RefreshCw
+                className={cn(
+                  'w-4 h-4',
+                  (isRefreshing || (isExpanded && isLoadingLocations)) && 'animate-spin'
+                )}
+              />
             </button>
 
-            {/* Expand / Collapse Button */}
             <button
               onClick={toggleExpanded}
               className={cn(
-                "flex items-center gap-1.5 py-2.5 px-3 bg-white/95 backdrop-blur-xs border rounded-xl shadow-md transition-all focus:outline-none text-xs font-semibold",
-                isExpanded 
-                  ? "border-slate-300 text-slate-700 hover:bg-slate-50"
-                  : "border-brand-300 text-brand-700 bg-brand-50/80 hover:bg-brand-100/80"
+                'flex items-center gap-1.5 py-2.5 px-3 bg-white/95 backdrop-blur-xs border rounded-xl shadow-md transition-all focus:outline-none text-xs font-semibold',
+                isExpanded
+                  ? 'border-slate-300 text-slate-700 hover:bg-slate-50'
+                  : 'border-brand-300 text-brand-700 bg-brand-50/80 hover:bg-brand-100/80'
               )}
-              title={isExpanded ? "Collapse to Dashboard (Esc)" : "Expand GPS Trip History Workspace"}
+              title={
+                isExpanded ? 'Collapse to Dashboard (Esc)' : 'Expand GPS Trip History Workspace'
+              }
             >
               {isExpanded ? (
                 <>
@@ -1126,12 +1148,11 @@ export function FleetMap({
               )}
             </button>
 
-            {/* Additional controls in Expanded mode */}
             {isExpanded && (
               <>
                 <button
                   type="button"
-                  onClick={() => setFitTrigger(prev => prev + 1)}
+                  onClick={() => setFitTrigger((prev) => prev + 1)}
                   title="Fit Route to Screen"
                   className="p-2.5 bg-white/95 backdrop-blur-xs border border-slate-200 rounded-xl shadow-md text-slate-600 hover:text-brand-600 transition-colors"
                 >
@@ -1139,13 +1160,13 @@ export function FleetMap({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowAllPointDots(prev => !prev)}
-                  title={showAllPointDots ? "Hide Individual GPS Points" : "Show All GPS Points"}
+                  onClick={() => setShowAllPointDots((prev) => !prev)}
+                  title={showAllPointDots ? 'Hide Individual GPS Points' : 'Show All GPS Points'}
                   className={cn(
-                    "p-2.5 rounded-xl shadow-md transition-colors border",
-                    showAllPointDots 
-                      ? "bg-brand-50 border-brand-300 text-brand-700" 
-                      : "bg-white/95 backdrop-blur-xs border-slate-200 text-slate-600 hover:text-brand-600"
+                    'p-2.5 rounded-xl shadow-md transition-colors border',
+                    showAllPointDots
+                      ? 'bg-brand-50 border-brand-300 text-brand-700'
+                      : 'bg-white/95 backdrop-blur-xs border-slate-200 text-slate-600 hover:text-brand-600'
                   )}
                 >
                   <Layers className="w-4 h-4" />
@@ -1195,7 +1216,9 @@ export function FleetMap({
 
               <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
                 <div>
-                  <span className="text-slate-400 block text-[9px] uppercase font-semibold">Speed</span>
+                  <span className="text-slate-400 block text-[9px] uppercase font-semibold">
+                    Speed
+                  </span>
                   <span className="font-bold text-slate-800">
                     {typeof selectedPoint.speed_kmh === 'number'
                       ? `${selectedPoint.speed_kmh.toFixed(1)} km/h`
@@ -1205,19 +1228,29 @@ export function FleetMap({
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[9px] uppercase font-semibold">Heading</span>
+                  <span className="text-slate-400 block text-[9px] uppercase font-semibold">
+                    Heading
+                  </span>
                   <span className="font-bold text-slate-800">
-                    {typeof selectedPoint.heading === 'number' ? `${Math.round(selectedPoint.heading)}°` : 'N/A'}
+                    {typeof selectedPoint.heading === 'number'
+                      ? `${Math.round(selectedPoint.heading)}°`
+                      : 'N/A'}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[9px] uppercase font-semibold">Accuracy</span>
+                  <span className="text-slate-400 block text-[9px] uppercase font-semibold">
+                    Accuracy
+                  </span>
                   <span className="font-bold text-slate-800">
-                    {typeof selectedPoint.accuracy === 'number' ? `±${selectedPoint.accuracy.toFixed(1)}m` : 'N/A'}
+                    {typeof selectedPoint.accuracy === 'number'
+                      ? `±${selectedPoint.accuracy.toFixed(1)}m`
+                      : 'N/A'}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[9px] uppercase font-semibold">Recorded</span>
+                  <span className="text-slate-400 block text-[9px] uppercase font-semibold">
+                    Recorded
+                  </span>
                   <span className="font-medium text-slate-700">
                     {formatDateTime(selectedPoint.timestamp, 'dd MMM, HH:mm')}
                   </span>
@@ -1234,7 +1267,11 @@ export function FleetMap({
                     onClick={() => handleCopyCoords(selectedPoint.latitude, selectedPoint.longitude)}
                     className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600 hover:text-brand-600 px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 transition-colors"
                   >
-                    {copiedCoords ? <Check className="w-2.5 h-2.5 text-emerald-600" /> : <Copy className="w-2.5 h-2.5" />}
+                    {copiedCoords ? (
+                      <Check className="w-2.5 h-2.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-2.5 h-2.5" />
+                    )}
                     <span>{copiedCoords ? 'Copied' : 'Copy'}</span>
                   </button>
                   <a
@@ -1252,41 +1289,46 @@ export function FleetMap({
           )}
 
           {/* ── EXPANDED MODE: GPS Telemetry Unavailable Notice ────────────── */}
-          {isExpanded && locations.length === 0 && !isLoadingLocations && selectedDriver && !driversError && (
-            <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20 max-w-md bg-white/95 backdrop-blur-md px-4 py-3 rounded-xl border border-slate-200 shadow-xl text-center space-y-1.5 animate-fade-in pointer-events-auto">
-              <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-slate-800">
-                <Navigation className="w-4 h-4 text-slate-400" />
-                <span>GPS Telemetry Unavailable</span>
+          {isExpanded &&
+            locations.length === 0 &&
+            !isLoadingLocations &&
+            selectedDriver &&
+            !driversError && (
+              <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20 max-w-md bg-white/95 backdrop-blur-md px-4 py-3 rounded-xl border border-slate-200 shadow-xl text-center space-y-1.5 animate-fade-in pointer-events-auto">
+                <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-slate-800">
+                  <Navigation className="w-4 h-4 text-slate-400" />
+                  <span>GPS Telemetry Unavailable</span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  No historical GPS breadcrumbs recorded for {selectedDriver.name || 'this driver'}{' '}
+                  during the selected window.
+                </p>
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTimePreset('30d');
+                      setActiveDateRange(getTimeFilterRange('30d'));
+                    }}
+                    className="text-[11px] font-semibold text-brand-600 hover:text-brand-800 underline"
+                  >
+                    Expand to Last 30 Days
+                  </button>
+                  {selectedTrip && (
+                    <>
+                      <span className="text-slate-300">•</span>
+                      <button
+                        type="button"
+                        onClick={handleClearTrip}
+                        className="text-[11px] font-semibold text-brand-600 hover:text-brand-800 underline"
+                      >
+                        Clear Trip Filter
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
-              <p className="text-[11px] text-slate-500">
-                No historical GPS breadcrumbs recorded for {selectedDriver.name || 'this driver'} during the selected window.
-              </p>
-              <div className="flex items-center justify-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTimePreset('30d');
-                    setActiveDateRange(getTimeFilterRange('30d'));
-                  }}
-                  className="text-[11px] font-semibold text-brand-600 hover:text-brand-800 underline"
-                >
-                  Expand to Last 30 Days
-                </button>
-                {selectedTrip && (
-                  <>
-                    <span className="text-slate-300">•</span>
-                    <button
-                      type="button"
-                      onClick={handleClearTrip}
-                      className="text-[11px] font-semibold text-brand-600 hover:text-brand-800 underline"
-                    >
-                      Clear Trip Filter
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
+            )}
 
           {/* ── EXPANDED MODE: Floating Playback Dock ──────────────────────── */}
           {isExpanded && locations.length > 0 && (
@@ -1298,7 +1340,7 @@ export function FleetMap({
                 speedMultiplier={speedMultiplier}
                 onPlayPause={() => {
                   if (playbackIndex >= locations.length - 1) setPlaybackIndex(0);
-                  setIsPlaying(prev => !prev);
+                  setIsPlaying((prev) => !prev);
                 }}
                 onSeek={(idx) => {
                   setPlaybackIndex(idx);
@@ -1310,14 +1352,14 @@ export function FleetMap({
                 }}
                 onSpeedChange={setSpeedMultiplier}
                 onStepBack={() => {
-                  setPlaybackIndex(prev => {
+                  setPlaybackIndex((prev) => {
                     const next = Math.max(0, prev - 1);
                     if (locations[next]) setSelectedPoint(locations[next]);
                     return next;
                   });
                 }}
                 onStepForward={() => {
-                  setPlaybackIndex(prev => {
+                  setPlaybackIndex((prev) => {
                     const next = Math.min(locations.length - 1, prev + 1);
                     if (locations[next]) setSelectedPoint(locations[next]);
                     return next;
@@ -1347,7 +1389,7 @@ export function FleetMap({
             selectedPoint={selectedPoint}
             onSelectPoint={(pt) => {
               setSelectedPoint(pt);
-              const idx = locations.findIndex(p => p.id === pt.id);
+              const idx = locations.findIndex((p) => p.id === pt.id);
               if (idx >= 0) setPlaybackIndex(idx);
             }}
             driverName={selectedDriver?.name}
@@ -1356,32 +1398,6 @@ export function FleetMap({
           />
         )}
       </div>
-
-      <style>{`
-        .custom-leaflet-icon {
-          background: transparent;
-          border: none;
-        }
-        .custom-leaflet-tooltip {
-          background: rgba(255, 255, 255, 0.95);
-          backdrop-filter: blur(8px);
-          border: 1px solid #E2E8F0;
-          border-radius: 8px;
-          box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-          color: #1E293B;
-          padding: 6px 10px;
-        }
-        .custom-vahan-popup .leaflet-popup-content-wrapper {
-          border-radius: 8px;
-          box-shadow: 0 4px 14px rgba(0,0,0,0.1);
-          border: 1px solid #E2E8F0;
-          padding: 2px 4px;
-        }
-        .custom-vahan-popup .leaflet-popup-content {
-          margin: 6px 8px;
-          line-height: 1.4;
-        }
-      `}</style>
     </div>
   );
 }

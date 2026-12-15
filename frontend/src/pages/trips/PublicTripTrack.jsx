@@ -4,6 +4,7 @@ import { MapPin, Truck, Clock, CheckCircle, Navigation, AlertTriangle } from 'lu
 import { getPublicTracking } from '@/api/tripApi';
 import { locationApi } from '@/api/locationApi';
 import { RouteMap } from '@/components/trip/RouteMap';
+import { GoogleMapsProvider } from '@/components/maps/GoogleMapsShell';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Loader } from '@/components/ui/Loader';
@@ -136,13 +137,15 @@ export default function PublicTripTrack() {
 
         {origin && dest && (
           <Card className="p-3">
-            <RouteMap
-              origin={origin}
-              destination={dest}
-              routePolyline={poly}
-              currentPosition={currPos}
-              className="h-[360px]"
-            />
+            <GoogleMapsProvider>
+              <RouteMap
+                origin={origin}
+                destination={dest}
+                routePolyline={poly}
+                currentPosition={currPos}
+                className="h-[360px]"
+              />
+            </GoogleMapsProvider>
           </Card>
         )}
       </div>

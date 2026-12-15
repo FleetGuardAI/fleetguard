@@ -73,6 +73,7 @@ from models.fuel_root_cause import FuelRootCauseAnalysis, FuelRootCauseEvidence
 from models.fleet_invite import FleetInvite
 from models.driver_fleet_transfer import DriverFleetTransfer, TransferStatus
 from models.location_tracking import DriverLocation, LocationAlert
+from models.geocode_cache import GeocodeCache
 from models.vehicle_inspection import VehicleInspection
 from models.proof_of_delivery import ProofOfDelivery
 from models.emergency import EmergencyAlert
@@ -175,6 +176,7 @@ __all__ = [
     "TransferStatus",
     "DriverLocation",
     "LocationAlert",
+    "GeocodeCache",
     "VehicleInspection",
     "ProofOfDelivery",
     "EmergencyAlert",

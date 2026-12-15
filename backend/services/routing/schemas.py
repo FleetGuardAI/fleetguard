@@ -34,6 +34,7 @@ class RouteOption(BaseModel):
     tolls_available: bool = True
     provider: str
     traffic_aware: bool = False
+    stale: bool = False
     vehicle_restrictions_supported: bool = False
     suitability_warning: Optional[str] = None
     score: float = Field(default=0.0, description="Normalized optimization score")
@@ -53,6 +54,7 @@ class RouteCalculationInput(BaseModel):
     fuel_price: Optional[float] = None
     avoid_tolls: bool = False
     avoid_highways: bool = False
+    mode: str = "essentials"
 
 
 class RouteCalculationOutput(BaseModel):
@@ -61,6 +63,7 @@ class RouteCalculationOutput(BaseModel):
     destination_lat: float
     destination_lng: float
     provider: str
+    stale: bool = False
     recommended_route: RouteOption
     routes: List[RouteOption]
     calculated_at: datetime

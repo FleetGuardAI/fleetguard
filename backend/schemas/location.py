@@ -33,6 +33,7 @@ class RouteCalculationRequest(BaseModel):
     origin_lng: float = Field(..., ge=-180.0, le=180.0, description="Origin longitude between -180 and 180 degrees")
     destination_lat: float = Field(..., ge=-90.0, le=90.0, description="Destination latitude between -90 and 90 degrees")
     destination_lng: float = Field(..., ge=-180.0, le=180.0, description="Destination longitude between -180 and 180 degrees")
+    mode: str = Field(default="essentials", pattern="^(essentials|pro)$")
 
 
 class RouteCalculationResponse(BaseModel):
@@ -42,3 +43,15 @@ class RouteCalculationResponse(BaseModel):
     toll_estimate: Optional[float] = None
     alternatives: List[RouteAlternative] = []
     source: str
+    stale: bool = False
+
+
+class ReverseGeocodeResponse(BaseModel):
+    lat_grid: float
+    lng_grid: float
+    formatted_address: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    provider: str = "google"
+    cached: bool = False
+    stale: bool = False

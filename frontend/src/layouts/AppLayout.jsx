@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { Menu } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -9,12 +9,65 @@ import { cn } from '@/utils/cn';
 import { LanguageSelector } from '@/components/shared/LanguageSelector';
 import { NotificationBell } from '@/components/shared/NotificationDropdown';
 import { getInitials } from '@/utils/formatters';
+import { GoogleMapsProvider } from '@/components/maps/GoogleMapsShell';
+import { PersistentMapProvider, usePersistentMap } from '@/context/PersistentMapContext';
+import { FleetMap } from '@/pages/dashboard-ai/FleetMap';
 
 const SIDEBAR_WIDTH = 240;
 
-export default function AppLayout() {
+/**
+ * Mounts FleetMap ONCE at the stable AppLayout level and toggles visibility via
+ * CSS (`hidden` / `display: none`) when operators switch between dashboard tabs
+ * so the Google <Map> instance never unmounts or triggers extra Dynamic Map loads.
+ */
+function PersistentFleetMapLayer() {
+  const { isSlotActive, slotRect, mapProps } = usePersistentMap();
+  const [isExpanded, setIsExpanded] = useState(false);
+
+  const isVisible = isSlotActive || isExpanded;
+
+  const positionedStyle =
+    !isExpanded && isSlotActive && slotRect && slotRect.width > 0 && slotRect.height > 0
+      ? {
+          position: 'absolute',
+          top: `${slotRect.top}px`,
+          left: `${slotRect.left}px`,
+          width: `${slotRect.width}px`,
+          height: `${slotRect.height}px`,
+          zIndex: 10,
+        }
+      : !isExpanded
+      ? {
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: '100%',
+          height: '540px',
+          zIndex: 10,
+        }
+      : undefined;
+
+  return (
+    <div
+      data-testid="persistent-fleet-map-layer"
+      className={cn(!isVisible && 'hidden')}
+      style={positionedStyle}
+      aria-hidden={!isVisible}
+    >
+      <FleetMap
+        trucks={mapProps.trucks}
+        onRefresh={mapProps.onRefresh}
+        isRefreshing={mapProps.isRefreshing}
+        onExpandedChange={setIsExpanded}
+      />
+    </div>
+  );
+}
+
+function AppLayoutShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { user, loading: authChecking } = useAuth();
+  const contentWrapperRef = useRef(null);
 
   const isMobile = useIsMobile();
   const navigate = useNavigate();
@@ -69,10 +122,13 @@ export default function AppLayout() {
         </div>
       )}
 
-      <div className={cn(
-        'transition-all duration-300 min-h-screen flex flex-col',
-        isMobile ? 'ml-0' : `ml-[${SIDEBAR_WIDTH}px]`
-      )}
+      <div
+        ref={contentWrapperRef}
+        data-persistent-map-container="true"
+        className={cn(
+          'transition-all duration-300 min-h-screen flex flex-col relative',
+          isMobile ? 'ml-0' : `ml-[${SIDEBAR_WIDTH}px]`
+        )}
         style={!isMobile ? { marginLeft: `${SIDEBAR_WIDTH}px` } : undefined}
       >
         {isMobile && (
@@ -99,7 +155,18 @@ export default function AppLayout() {
         <main className="p-4 md:p-6 lg:p-8 lg:pt-24 flex-1 fg-scrollbar">
           <Outlet />
         </main>
+        <PersistentFleetMapLayer />
       </div>
     </div>
+  );
+}
+
+export default function AppLayout() {
+  return (
+    <GoogleMapsProvider>
+      <PersistentMapProvider>
+        <AppLayoutShell />
+      </PersistentMapProvider>
+    </GoogleMapsProvider>
   );
 }

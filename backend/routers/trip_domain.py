@@ -64,14 +64,15 @@ async def _enrich_trip_responses(
     trips: Sequence["Trip"],
     session: Optional[AsyncSession],
     include_eta: bool = True,
+    drawer_open: bool = False,
 ) -> List[TripResponse]:
-    """Batch-enriches TripResponse objects with live coordinates, spatial progress, and ETA."""
+    """Batch-enriches TripResponse objects with live coordinates, spatial progress, and throttled ETA."""
     if not trips:
         return []
 
     from models.location_tracking import VehicleCurrentLocation, DriverLocation
+    from services.eta_service import EtaService
     from services.live_trip_intelligence import LiveTripIntelligenceService
-    from services.routing_service import RoutingService
     from sqlalchemy import select, desc
 
     active_trips = [t for t in trips if t.status in (TripStatus.IN_PROGRESS, TripStatus.PAUSED)]
@@ -104,11 +105,11 @@ async def _enrich_trip_responses(
                 if d_loc and d_loc.latitude is not None and d_loc.longitude is not None:
                     d_coords[d_id] = (d_loc.latitude, d_loc.longitude)
 
-    # Pre-build responses & queue concurrent HTTP-only ETA lookups (no shared AsyncSession in gather)
+    # Pre-build responses & queue concurrent HTTP-only throttled ETA lookups (no shared AsyncSession in gather)
     responses: List[TripResponse] = []
     eta_tasks = []
     eta_indices = []
-    routing_svc = RoutingService() if (include_eta and any(t.status == TripStatus.IN_PROGRESS for t in trips)) else None
+    eta_svc = EtaService(None) if (include_eta and any(t.status == TripStatus.IN_PROGRESS for t in trips)) else None
 
     for idx, t in enumerate(trips):
         resp = TripResponse.model_validate(t)
@@ -142,7 +143,7 @@ async def _enrich_trip_responses(
                     resp.progress_pct = round(pct, 1)
 
             if (
-                routing_svc
+                eta_svc
                 and t.status == TripStatus.IN_PROGRESS
                 and curr_lat is not None
                 and curr_lng is not None
@@ -151,13 +152,11 @@ async def _enrich_trip_responses(
             ):
                 eta_indices.append(idx)
                 eta_tasks.append(
-                    routing_svc.estimate_route(
-                        origin="Current Location",
-                        destination="Destination",
-                        origin_lat=curr_lat,
-                        origin_lng=curr_lng,
-                        destination_lat=t.destination_lat,
-                        destination_lng=t.destination_lng,
+                    eta_svc.calculate_eta_result_for_trip(
+                        t,
+                        curr_lat=curr_lat,
+                        curr_lng=curr_lng,
+                        drawer_open=drawer_open,
                     )
                 )
 
@@ -165,10 +164,11 @@ async def _enrich_trip_responses(
 
     if eta_tasks:
         results = await asyncio.gather(*eta_tasks, return_exceptions=True)
-        now = datetime.now(timezone.utc)
         for resp_idx, est in zip(eta_indices, results):
-            if not isinstance(est, Exception) and est and getattr(est, "duration_hours", None):
-                responses[resp_idx].estimated_arrival_time = now + timedelta(hours=est.duration_hours)
+            if not isinstance(est, Exception) and est:
+                if getattr(est, "estimated_arrival_time", None) is not None:
+                    responses[resp_idx].estimated_arrival_time = est.estimated_arrival_time
+                responses[resp_idx].eta_stale = bool(getattr(est, "stale", False))
 
     return responses
 
@@ -507,7 +507,7 @@ async def get_trip(
         raise HTTPException(404, f"Trip {trip_id} not found")
         
     eta_session = getattr(uow, "session", getattr(uow, "_session", None))
-    enriched = await _enrich_trip_responses([trip], eta_session, include_eta=True)
+    enriched = await _enrich_trip_responses([trip], eta_session, include_eta=True, drawer_open=True)
     return enriched[0]
 
 

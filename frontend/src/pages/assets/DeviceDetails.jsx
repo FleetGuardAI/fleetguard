@@ -28,9 +28,16 @@ import {
   ShieldCheck,
   Server
 } from 'lucide-react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
+import { Map as GoogleMap, AdvancedMarker, InfoWindow } from '@vis.gl/react-google-maps';
+import { DEFAULT_INDIA_CENTER } from '@/config/maps';
+import {
+  GoogleBoundsFitter,
+  GoogleMapPanFollower,
+  GooglePolyline,
+  MapQuotaFallbackView,
+  SafeGoogleMapGuard,
+  useMapsRuntime,
+} from '@/components/maps/GoogleMapsShell';
 
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -49,45 +56,15 @@ import {
 import ReassignVehicleModal from './ReassignVehicleModal';
 import EditDeviceModal from './EditDeviceModal';
 
-// Leaflet helper to dynamically re-center map
-function MapUpdater({ center, zoom }) {
-  const map = useMap();
-  useEffect(() => {
-    if (center && center[0] && center[1]) {
-      map.setView(center, zoom || map.getZoom());
-    }
-  }, [center, zoom, map]);
-  return null;
-}
-
-// Custom vehicle divIcon for Leaflet
-function getVehicleIcon(heading = 0, isConnected = true, isIgnition = false) {
+function DeviceVehicleMarker({ heading = 0, isConnected = true, isIgnition = false }) {
   const bg = isConnected ? (isIgnition ? 'bg-green-600' : 'bg-brand-600') : 'bg-gray-600';
-  return L.divIcon({
-    className: 'custom-vehicle-marker',
-    html: `
-      <div style="transform: rotate(${heading || 0}deg);" class="relative flex items-center justify-center">
-        <div class="w-9 h-9 rounded-full ${bg} text-white shadow-lg flex items-center justify-center border-2 border-white transition-transform">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/>
-          </svg>
-        </div>
-        ${isConnected ? '<span class="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-green-400 animate-ping opacity-75"></span>' : ''}
+  return (
+    <div style={{ transform: `rotate(${heading || 0}deg)` }} className="relative flex items-center justify-center">
+      <div className={`w-9 h-9 rounded-full ${bg} text-white shadow-lg flex items-center justify-center border-2 border-white transition-transform`}>
+        <Navigation className="w-4 h-4" />
       </div>
-    `,
-    iconSize: [36, 36],
-    iconAnchor: [18, 18],
-  });
-}
-
-function getWayPointIcon(idx, isFirst, isLast) {
-  const color = isFirst ? 'bg-blue-600' : isLast ? 'bg-red-600' : 'bg-gray-400';
-  return L.divIcon({
-    className: 'custom-waypoint',
-    html: `<div class="w-3.5 h-3.5 rounded-full ${color} border-2 border-white shadow"></div>`,
-    iconSize: [14, 14],
-    iconAnchor: [7, 7],
-  });
+    </div>
+  );
 }
 
 // Convert heading angle to compass label
@@ -102,6 +79,8 @@ export default function DeviceDetails() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { success, error: toastError } = useToast();
+  const { mapId, mapError } = useMapsRuntime();
+  const [mapPopup, setMapPopup] = useState(null);
 
   const [device, setDevice] = useState(null);
   const [vehicles, setVehicles] = useState([]);
@@ -513,58 +492,6 @@ export default function DeviceDetails() {
               </p>
             </Card>
           </div>
-
-          {/* Interactive Leaflet Map Card */}
-          <Card padding="none" className="overflow-hidden border border-border shadow-card rounded-2xl">
-            <div className="p-3 bg-surface border-b border-border flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-brand-600" />
-                <span className="text-xs font-semibold text-content">
-                  {device.last_known_address || 'Live Telematics Coordinates'}
-                </span>
-                <span className="text-xs font-mono text-content-muted">
-                  ({device.last_known_lat?.toFixed(5) || '0.00000'}, {device.last_known_lng?.toFixed(5) || '0.00000'})
-                </span>
-              </div>
-              <Button size="sm" variant="ghost" onClick={loadDeviceData} icon={<RefreshCw className="w-3.5 h-3.5" />}>
-                Refresh Position
-              </Button>
-            </div>
-
-            <div className="h-[460px] w-full relative z-0">
-              <MapContainer
-                center={currentCoord}
-                zoom={14}
-                scrollWheelZoom={true}
-                className="h-full w-full"
-              >
-                <TileLayer
-                  attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-                  url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                />
-                <MapUpdater center={currentCoord} zoom={14} />
-
-                {hasCoordinates && (
-                  <Marker
-                    position={currentCoord}
-                    icon={getVehicleIcon(device.last_known_heading, isConnected, device.last_known_ignition)}
-                  >
-                    <Popup>
-                      <div className="p-1 space-y-1 text-xs">
-                        <strong className="block text-sm">{device.device_name}</strong>
-                        <div>Vehicle: {device.vehicle_registration || 'Unassigned'}</div>
-                        <div>Speed: {Math.round(device.last_known_speed || 0)} km/h</div>
-                        <div>Ignition: {device.last_known_ignition ? 'ON' : 'OFF'}</div>
-                        <div>
-                          Time: {device.last_communication_at ? new Date(device.last_communication_at).toLocaleTimeString() : 'N/A'}
-                        </div>
-                      </div>
-                    </Popup>
-                  </Marker>
-                )}
-              </MapContainer>
-            </div>
-          </Card>
         </div>
       )}
 
@@ -673,83 +600,226 @@ export default function DeviceDetails() {
               <p className="text-xl font-bold text-content mt-0.5">{locations.length}</p>
             </Card>
           </div>
-
-          {/* Route Map & Playback Scrubber */}
-          <Card padding="none" className="overflow-hidden border border-border shadow-card rounded-2xl">
-            {locations.length > 0 && (
-              <div className="p-3 bg-surface border-b border-border flex items-center gap-4">
-                <input
-                  type="range"
-                  min={0}
-                  max={locations.length - 1}
-                  value={playbackIndex}
-                  onChange={(e) => setPlaybackIndex(Number(e.target.value))}
-                  className="w-full accent-brand-600 cursor-pointer"
-                />
-                <span className="text-xs font-mono text-content-muted shrink-0">
-                  {playbackIndex + 1} / {locations.length}
-                </span>
-                {currentPlaybackPoint && (
-                  <span className="text-xs font-medium text-brand-700 shrink-0">
-                    {new Date(currentPlaybackPoint.recorded_at).toLocaleTimeString()} ({Math.round(currentPlaybackPoint.speed_kmh || 0)} km/h)
-                  </span>
-                )}
-              </div>
-            )}
-
-            <div className="h-[460px] w-full relative z-0">
-              <MapContainer
-                center={routePolyline[0] || currentCoord}
-                zoom={13}
-                scrollWheelZoom={true}
-                className="h-full w-full"
-              >
-                <TileLayer
-                  attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-                  url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                />
-
-                {routePolyline.length > 0 && (
-                  <>
-                    <Polyline positions={routePolyline} color="#16A34A" weight={4} opacity={0.8} />
-                    <Marker
-                      position={routePolyline[0]}
-                      icon={getWayPointIcon(0, true, false)}
-                    >
-                      <Popup>Start Point: {new Date(locations[0].recorded_at).toLocaleTimeString()}</Popup>
-                    </Marker>
-                    <Marker
-                      position={routePolyline[routePolyline.length - 1]}
-                      icon={getWayPointIcon(routePolyline.length - 1, false, true)}
-                    >
-                      <Popup>End Point: {new Date(locations[locations.length - 1].recorded_at).toLocaleTimeString()}</Popup>
-                    </Marker>
-                  </>
-                )}
-
-                {currentPlaybackPoint && (
-                  <Marker
-                    position={[currentPlaybackPoint.latitude, currentPlaybackPoint.longitude]}
-                    icon={getVehicleIcon(currentPlaybackPoint.heading, true, currentPlaybackPoint.ignition_status)}
-                  >
-                    <Popup>
-                      <div className="text-xs">
-                        <strong>Playback Frame</strong>
-                        <div>Time: {new Date(currentPlaybackPoint.recorded_at).toLocaleString()}</div>
-                        <div>Speed: {Math.round(currentPlaybackPoint.speed_kmh || 0)} km/h</div>
-                      </div>
-                    </Popup>
-                  </Marker>
-                )}
-
-                {currentPlaybackPoint && (
-                  <MapUpdater center={[currentPlaybackPoint.latitude, currentPlaybackPoint.longitude]} />
-                )}
-              </MapContainer>
-            </div>
-          </Card>
         </div>
       )}
+
+      {/* SINGLE PERSISTENT GOOGLE MAP (Shared by Live & History tabs — 1 Dynamic Map load total) */}
+      <Card
+        padding="none"
+        className={`overflow-hidden border border-border shadow-card rounded-2xl ${
+          activeTab !== 'live' && activeTab !== 'history' ? 'hidden' : ''
+        }`}
+      >
+        {activeTab === 'live' && (
+          <div className="p-3 bg-surface border-b border-border flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <MapPin className="w-4 h-4 text-brand-600" />
+              <span className="text-xs font-semibold text-content">
+                {device.last_known_address || 'Live Telematics Coordinates'}
+              </span>
+              <span className="text-xs font-mono text-content-muted">
+                ({device.last_known_lat?.toFixed(5) || '0.00000'}, {device.last_known_lng?.toFixed(5) || '0.00000'})
+              </span>
+            </div>
+            <Button size="sm" variant="ghost" onClick={loadDeviceData} icon={<RefreshCw className="w-3.5 h-3.5" />}>
+              Refresh Position
+            </Button>
+          </div>
+        )}
+
+        {activeTab === 'history' && locations.length > 0 && (
+          <div className="p-3 bg-surface border-b border-border flex items-center gap-4">
+            <input
+              type="range"
+              min={0}
+              max={locations.length - 1}
+              value={playbackIndex}
+              onChange={(e) => setPlaybackIndex(Number(e.target.value))}
+              className="w-full accent-brand-600 cursor-pointer"
+            />
+            <span className="text-xs font-mono text-content-muted shrink-0">
+              {playbackIndex + 1} / {locations.length}
+            </span>
+            {currentPlaybackPoint && (
+              <span className="text-xs font-medium text-brand-700 shrink-0">
+                {new Date(currentPlaybackPoint.recorded_at).toLocaleTimeString()} ({Math.round(currentPlaybackPoint.speed_kmh || 0)} km/h)
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="h-[460px] w-full relative z-0">
+          <SafeGoogleMapGuard
+            fallback={
+              <MapQuotaFallbackView
+                title="Device Map Unavailable"
+                reason={mapError}
+                rows={
+                  hasCoordinates
+                    ? [
+                        {
+                          id: device.id,
+                          label: device.vehicle_registration || device.device_name,
+                          lat: device.last_known_lat,
+                          lng: device.last_known_lng,
+                          status: `${Math.round(device.last_known_speed || 0)} km/h • ${
+                            device.last_known_ignition ? 'Ignition ON' : 'Ignition OFF'
+                          }`,
+                        },
+                      ]
+                    : []
+                }
+              />
+            }
+          >
+            <GoogleMap
+              defaultCenter={
+                hasCoordinates
+                  ? { lat: currentCoord[0], lng: currentCoord[1] }
+                  : DEFAULT_INDIA_CENTER
+              }
+              defaultZoom={14}
+              mapId={mapId}
+              gestureHandling="greedy"
+              disableDefaultUI={true}
+              zoomControl={true}
+              style={{ width: '100%', height: '100%' }}
+              onClick={() => setMapPopup(null)}
+            >
+              {activeTab === 'live' && hasCoordinates && (
+                <>
+                  <GoogleMapPanFollower center={currentCoord} zoom={14} enabled />
+                  <AdvancedMarker
+                    position={{ lat: currentCoord[0], lng: currentCoord[1] }}
+                    onClick={() =>
+                      setMapPopup({
+                        lat: currentCoord[0],
+                        lng: currentCoord[1],
+                        title: device.device_name,
+                        lines: [
+                          `Vehicle: ${device.vehicle_registration || 'Unassigned'}`,
+                          `Speed: ${Math.round(device.last_known_speed || 0)} km/h`,
+                          `Ignition: ${device.last_known_ignition ? 'ON' : 'OFF'}`,
+                          `Time: ${
+                            device.last_communication_at
+                              ? new Date(device.last_communication_at).toLocaleTimeString()
+                              : 'N/A'
+                          }`,
+                        ],
+                      })
+                    }
+                  >
+                    <DeviceVehicleMarker
+                      heading={device.last_known_heading}
+                      isConnected={isConnected}
+                      isIgnition={device.last_known_ignition}
+                    />
+                  </AdvancedMarker>
+                </>
+              )}
+
+              {activeTab === 'history' && (
+                <>
+                  {routePolyline.length > 0 && (
+                    <>
+                      <GooglePolyline
+                        path={routePolyline}
+                        strokeColor="#16A34A"
+                        strokeWeight={4}
+                        strokeOpacity={0.85}
+                        zIndex={2}
+                      />
+                      <GoogleBoundsFitter points={routePolyline} maxZoom={15} />
+                      <AdvancedMarker
+                        position={{ lat: routePolyline[0][0], lng: routePolyline[0][1] }}
+                        onClick={() =>
+                          setMapPopup({
+                            lat: routePolyline[0][0],
+                            lng: routePolyline[0][1],
+                            title: 'Start Point',
+                            lines: [new Date(locations[0].recorded_at).toLocaleTimeString()],
+                          })
+                        }
+                      >
+                        <div className="w-3.5 h-3.5 rounded-full bg-blue-600 border-2 border-white shadow" />
+                      </AdvancedMarker>
+                      <AdvancedMarker
+                        position={{
+                          lat: routePolyline[routePolyline.length - 1][0],
+                          lng: routePolyline[routePolyline.length - 1][1],
+                        }}
+                        onClick={() =>
+                          setMapPopup({
+                            lat: routePolyline[routePolyline.length - 1][0],
+                            lng: routePolyline[routePolyline.length - 1][1],
+                            title: 'End Point',
+                            lines: [
+                              new Date(
+                                locations[locations.length - 1].recorded_at
+                              ).toLocaleTimeString(),
+                            ],
+                          })
+                        }
+                      >
+                        <div className="w-3.5 h-3.5 rounded-full bg-red-600 border-2 border-white shadow" />
+                      </AdvancedMarker>
+                    </>
+                  )}
+
+                  {currentPlaybackPoint && (
+                    <>
+                      <GoogleMapPanFollower
+                        center={[
+                          currentPlaybackPoint.latitude,
+                          currentPlaybackPoint.longitude,
+                        ]}
+                        enabled
+                      />
+                      <AdvancedMarker
+                        position={{
+                          lat: currentPlaybackPoint.latitude,
+                          lng: currentPlaybackPoint.longitude,
+                        }}
+                        onClick={() =>
+                          setMapPopup({
+                            lat: currentPlaybackPoint.latitude,
+                            lng: currentPlaybackPoint.longitude,
+                            title: 'Playback Frame',
+                            lines: [
+                              `Time: ${new Date(currentPlaybackPoint.recorded_at).toLocaleString()}`,
+                              `Speed: ${Math.round(currentPlaybackPoint.speed_kmh || 0)} km/h`,
+                            ],
+                          })
+                        }
+                      >
+                        <DeviceVehicleMarker
+                          heading={currentPlaybackPoint.heading}
+                          isConnected={true}
+                          isIgnition={currentPlaybackPoint.ignition_status}
+                        />
+                      </AdvancedMarker>
+                    </>
+                  )}
+                </>
+              )}
+
+              {mapPopup && (
+                <InfoWindow
+                  position={{ lat: mapPopup.lat, lng: mapPopup.lng }}
+                  onCloseClick={() => setMapPopup(null)}
+                >
+                  <div className="p-1 space-y-1 text-xs">
+                    <strong className="block text-sm">{mapPopup.title}</strong>
+                    {mapPopup.lines.map((line, i) => (
+                      <div key={i}>{line}</div>
+                    ))}
+                  </div>
+                </InfoWindow>
+              )}
+            </GoogleMap>
+          </SafeGoogleMapGuard>
+        </div>
+      </Card>
 
       {/* TAB 3: Device Health & Specifications */}
       {activeTab === 'health' && (

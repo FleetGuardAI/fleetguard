@@ -59,11 +59,14 @@ class Settings(BaseSettings):
     INTELLIGENCE_FUEL_ANOMALY_DEVIATION_PCT: float = 20.0
 
     # --- Maps & Routing ---
+    MAPS_PROVIDER: str = "google"      # "google", "none", "manual"
     GOOGLE_MAPS_API_KEY: Optional[str] = None
     GEOAPIFY_API_KEY: Optional[str] = None
     ROUTING_PROVIDER: str = "google"   # "google", "geoapify", "manual"
     LOCATION_PROVIDER: str = "google"  # "google", "geoapify", "none"
     ROUTE_CACHE_TTL_SECONDS: int = 3600
+    ETA_PRO_COOLDOWN_MINUTES: int = 60
+    ETA_DRAWER_COOLDOWN_MINUTES: int = 10
     DEFAULT_TOLL_RATE_PER_KM: float = 2.5  # Fallback if tolls not available
     ROUTE_DEVIATION_THRESHOLD_METERS: float = 200.0
     ROUTE_DEVIATION_RECOVERY_METERS: float = 150.0
@@ -232,6 +235,12 @@ class Settings(BaseSettings):
                 cfg_logger.critical(
                     "Startup config alert: DEBUG=False outside pytest with unset REDIS_URL (falling back to in-memory rate limits/cooldowns)."
                 )
+        if (self.MAPS_PROVIDER or "").strip().lower() == "google" and not (
+            self.GOOGLE_MAPS_API_KEY and str(self.GOOGLE_MAPS_API_KEY).strip()
+        ):
+            logging.getLogger("fleetguard.config").warning(
+                "MAPS_PROVIDER='google' but GOOGLE_MAPS_API_KEY is not configured; map/route/geocode calls will use cached/fallback responses."
+            )
         return self
 
 

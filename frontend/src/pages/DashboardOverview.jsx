@@ -15,10 +15,64 @@ import { cn } from '@/utils/cn';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { getDashboardData, getFleetHealth, getUpcomingAlerts } from '@/api/dashboardApi';
 import { getLiveTracking } from '@/api/telematicsApi';
-import { FleetMap } from './dashboard-ai/FleetMap';
+import { usePersistentMap } from '@/context/PersistentMapContext';
 import { OperationsEngine } from '@/components/dashboard/OperationsEngine';
 import { useFleetWebSocket } from '@/hooks/useFleetWebSocket';
 import MorningBriefCard from '@/components/MorningBriefCard';
+
+function PersistentFleetMapSlot({ trucks, onRefresh, isRefreshing }) {
+  const slotRef = useRef(null);
+  const { registerSlot, updateSlotRect, setMapProps } = usePersistentMap();
+
+  useEffect(() => {
+    setMapProps({ trucks, onRefresh, isRefreshing });
+  }, [trucks, onRefresh, isRefreshing, setMapProps]);
+
+  useEffect(() => {
+    registerSlot(true);
+
+    const syncRect = () => {
+      const slotEl = slotRef.current;
+      if (!slotEl) return;
+      const containerEl = slotEl.closest('[data-persistent-map-container="true"]');
+      if (!containerEl) return;
+      const slotBounds = slotEl.getBoundingClientRect();
+      const containerBounds = containerEl.getBoundingClientRect();
+      updateSlotRect({
+        top: Math.round(slotBounds.top - containerBounds.top),
+        left: Math.round(slotBounds.left - containerBounds.left),
+        width: Math.round(slotBounds.width),
+        height: Math.round(slotBounds.height),
+      });
+    };
+
+    syncRect();
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined' && slotRef.current) {
+      observer = new ResizeObserver(syncRect);
+      observer.observe(slotRef.current);
+      const containerEl = slotRef.current.closest('[data-persistent-map-container="true"]');
+      if (containerEl) observer.observe(containerEl);
+    }
+    window.addEventListener('resize', syncRect);
+    const rafId = requestAnimationFrame(syncRect);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', syncRect);
+      if (observer) observer.disconnect();
+      registerSlot(false);
+    };
+  }, [registerSlot, updateSlotRect]);
+
+  return (
+    <div
+      ref={slotRef}
+      data-testid="fleet-map-slot"
+      className="w-full h-full min-h-[400px]"
+    />
+  );
+}
 // ── KPI Icon Map ──
 const kpiIcons = {
   Truck: Truck,
@@ -405,7 +459,7 @@ export default function DashboardOverview() {
                  </div>
                </div>
              )}
-             <FleetMap trucks={liveTrucks} onRefresh={refreshMap} isRefreshing={mapRefreshing} />
+             <PersistentFleetMapSlot trucks={liveTrucks} onRefresh={refreshMap} isRefreshing={mapRefreshing} />
           </div>
         </div>
 

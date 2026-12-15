@@ -62,6 +62,7 @@ class TripResponse(BaseModel):
     planned_end_time: Optional[datetime] = None
     actual_end_time: Optional[datetime] = None
     estimated_arrival_time: Optional[datetime] = None
+    eta_stale: bool = False
 
     # --- Assignments ---
     vehicle_id: Optional[int] = None

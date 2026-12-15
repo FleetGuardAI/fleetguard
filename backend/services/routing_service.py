@@ -18,6 +18,7 @@ class RouteEstimate:
     source: str
     confidence: str
     polyline: Optional[str] = None
+    stale: bool = False
 
 
 class RoutingService:
@@ -41,6 +42,7 @@ class RoutingService:
         pre_calculated_duration: Optional[float] = None,
         pre_calculated_toll: Optional[float] = None,
         pre_calculated_polyline: Optional[str] = None,
+        mode: str = "essentials",
     ) -> RouteEstimate:
         """
         Estimate the route distance and time.
@@ -63,7 +65,8 @@ class RoutingService:
                 origin_lat=origin_lat,
                 origin_lng=origin_lng,
                 destination_lat=destination_lat,
-                destination_lng=destination_lng
+                destination_lng=destination_lng,
+                mode=mode,
             )
             resp = await self.provider.calculate_route(req)
             confidence = "HIGH" if resp.source == "google" else "MEDIUM"
@@ -73,7 +76,8 @@ class RoutingService:
                 toll_estimate=resp.toll_estimate,
                 source=resp.source,
                 confidence=confidence,
-                polyline=resp.polyline
+                polyline=resp.polyline,
+                stale=bool(getattr(resp, "stale", False)),
             )
 
         # Fallback to planned_distance if no coordinates provided

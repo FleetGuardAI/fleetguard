@@ -5,11 +5,20 @@ Provides APIs for location autocomplete, place details, and route calculation.
 
 from fastapi import APIRouter, Depends, Query, HTTPException
 from typing import List, Optional
+from sqlalchemy.ext.asyncio import AsyncSession
+from database import get_db
 from services.auth_service import get_current_user
 from models.user import User
 from services.location_provider import LocationProvider
+from services.maps_service import maps_service
 from services.routing_provider import RoutingProvider
-from schemas.location import PlacePrediction, PlaceDetails, RouteCalculationRequest, RouteCalculationResponse
+from schemas.location import (
+    PlacePrediction,
+    PlaceDetails,
+    ReverseGeocodeResponse,
+    RouteCalculationRequest,
+    RouteCalculationResponse,
+)
 
 router = APIRouter(prefix="/v1", tags=["Location & Routing"])
 
@@ -35,6 +44,23 @@ async def get_place_details(
     if not details:
         raise HTTPException(status_code=404, detail="Place not found or details unavailable")
     return details
+
+@router.get("/locations/reverse-geocode", response_model=ReverseGeocodeResponse)
+async def manual_reverse_geocode(
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lng: float = Query(..., ge=-180.0, le=180.0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReverseGeocodeResponse:
+    """Explicit manual dispatcher reverse-geocode lookup backed by the 3-decimal grid cache."""
+    res = await maps_service.reverse_geocode(
+        lat,
+        lng,
+        event_type="manual_lookup",
+        db=db,
+    )
+    return ReverseGeocodeResponse(**res.to_dict())
+
 
 @router.post("/routes/calculate", response_model=RouteCalculationResponse)
 async def calculate_route(

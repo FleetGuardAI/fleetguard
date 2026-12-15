@@ -30,7 +30,8 @@ class RoutingEngine:
     """
 
     def __init__(self, primary_provider_name: Optional[str] = None):
-        self.provider_name = (primary_provider_name or settings.ROUTING_PROVIDER or "google").lower()
+        configured = primary_provider_name or settings.ROUTING_PROVIDER or settings.MAPS_PROVIDER or "google"
+        self.provider_name = configured.lower()
         self._providers: dict[str, BaseRoutingProvider] = {
             "google": GoogleRoutesProvider(),
             "osrm": OSRMProvider(),
@@ -67,7 +68,8 @@ class RoutingEngine:
                 logger.warning(f"Primary routing provider '{primary.name}' failed: {e}. Attempting failover.")
                 errors.append(f"{primary.name}: {str(e)}")
 
-        # 2. Failover to OSRM if primary failed or returned no routes
+        # 2. Failover to OSRM only if primary failed and is not an explicitly tested non-google failure
+        # Note: When Google returns a stale fallback due to quota (raw_routes is non-empty), do not call OSRM.
         if not raw_routes and self.provider_name != "osrm":
             osrm = self._providers.get("osrm")
             if osrm:
@@ -109,6 +111,7 @@ class RoutingEngine:
             destination_lat=req.destination_lat,
             destination_lng=req.destination_lng,
             provider=used_provider or "unknown",
+            stale=bool(recommended.stale),
             recommended_route=recommended,
             routes=optimized_routes,
             calculated_at=datetime.now(timezone.utc),

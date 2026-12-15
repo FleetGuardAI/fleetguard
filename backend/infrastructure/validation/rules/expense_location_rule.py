@@ -55,11 +55,14 @@ class ExpenseLocationFraudRule(BaseValidationRule):
                 message="Vehicle location data not available in business state."
             )
 
-        # Call Google Maps Reverse Geocoding API
+        # Call Google Maps Reverse Geocoding API (event-gated & 3-decimal grid cached)
+        category = str(payload.get("category") or "").lower()
+        event_type = "fuel_stop" if "fuel" in category else "manual_lookup"
         location_provider = LocationProvider()
         actual_city = await location_provider.reverse_geocode(
             lat=last_lat, 
-            lng=last_lng
+            lng=last_lng,
+            event_type=event_type,
         )
         
         if not actual_city:

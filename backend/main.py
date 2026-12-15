@@ -323,6 +323,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     get_otp_fingerprint_key()
     logger.info(f"   Database: {settings.DATABASE_URL.split('@')[-1] if '@' in settings.DATABASE_URL else settings.DATABASE_URL}")
     logger.info(f"   OpenAI configured: {bool(settings.OPENAI_API_KEY)}")
+    if (settings.MAPS_PROVIDER or "").strip().lower() == "google" and not (
+        settings.GOOGLE_MAPS_API_KEY and str(settings.GOOGLE_MAPS_API_KEY).strip()
+    ):
+        logger.warning(
+            "Startup config warning: MAPS_PROVIDER='google' but GOOGLE_MAPS_API_KEY is missing; geocoding/routing will fall back to cached/degraded mode."
+        )
     logger.info(f"   Event Bus: {event_bus}")
 
     logger.info("PRODUCTION CORS ORIGINS: %s", settings.CORS_ORIGINS)
