@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from services.auth_service import get_current_user
 from models.user import User
-from services.location_provider import LocationProvider
+from services.location_provider import LocationProvider, LocationProviderError
 from services.maps_service import maps_service
 from services.routing_provider import RoutingProvider
 from schemas.location import (
@@ -30,7 +30,10 @@ async def autocomplete_location(
 ) -> List[PlacePrediction]:
     """Get location autocomplete predictions based on a query string."""
     provider = LocationProvider()
-    return await provider.autocomplete(query, session_token)
+    try:
+        return await provider.autocomplete(query, session_token)
+    except LocationProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 @router.get("/locations/details", response_model=PlaceDetails)
 async def get_place_details(
@@ -40,7 +43,10 @@ async def get_place_details(
 ) -> PlaceDetails:
     """Get precise coordinates and formatted address for a place ID."""
     provider = LocationProvider()
-    details = await provider.get_place_details(place_id, session_token)
+    try:
+        details = await provider.get_place_details(place_id, session_token)
+    except LocationProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     if not details:
         raise HTTPException(status_code=404, detail="Place not found or details unavailable")
     return details

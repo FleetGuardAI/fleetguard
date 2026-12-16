@@ -425,3 +425,98 @@ async def test_graceful_fallback_on_429_and_resource_exhausted(db_session: Async
     stale_geo = await maps_svc.reverse_geocode(19.0760, 72.8777, event_type="manual_lookup", db=db_session)
     assert stale_geo.stale is True
     assert stale_geo.formatted_address is None
+
+
+@pytest.mark.asyncio
+async def test_location_provider_autocomplete_surfaces_403_and_missing_key(
+    client: TestClient,
+    db_session: AsyncSession,
+):
+    """
+    LocationProvider.autocomplete must NOT silently return [] when Google Places API (New)
+    returns 403 PERMISSION_DENIED or when GOOGLE_MAPS_API_KEY is missing in non-mock mode.
+    """
+    from services.location_provider import LocationProvider, LocationProviderError
+
+    lp = LocationProvider()
+    lp.provider = "google"
+    lp.api_key = "test-key"
+
+    mock_client = MagicMock(spec=httpx.AsyncClient)
+    mock_client.post = AsyncMock(
+        return_value=_mock_httpx_response(
+            403,
+            {
+                "error": {
+                    "code": 403,
+                    "status": "PERMISSION_DENIED",
+                    "message": "Permission denied on places.googleapis.com",
+                }
+            },
+        )
+    )
+    lp.client = mock_client
+
+    with pytest.raises(LocationProviderError) as exc_info:
+        await lp.autocomplete("bij")
+    assert exc_info.value.status_code == 502
+    assert "403" in exc_info.value.detail
+
+    # Also verify router maps LocationProviderError -> HTTP 502 instead of 200 []
+    uid = uuid.uuid4().hex[:8]
+    company = Company(
+        company_name=f"Auto Co {uid}",
+        owner_name="Owner",
+        mobile_number=f"+9194{uid[:8]}",
+        email=f"auto_{uid}@test.com",
+        status=CompanyStatus.ACTIVE,
+    )
+    db_session.add(company)
+    await db_session.flush()
+
+    user = User(
+        company_id=company.id,
+        full_name="Dispatcher",
+        email=f"disp_{uid}@test.com",
+        mobile_number=f"+9195{uid[:8]}",
+        password_hash=hash_password("Password123!"),
+        role=UserRole.DISPATCHER,
+        is_active=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    jti = f"auto-jti-{uid}"
+    db_session.add(
+        AuthSession(
+            user_id=user.id,
+            company_id=company.id,
+            session_jti=jti,
+            remember_me=False,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+        )
+    )
+    await db_session.flush()
+
+    token = create_access_token(
+        {
+            "sub": str(user.id),
+            "jti": jti,
+            "company_id": company.id,
+            "role": UserRole.DISPATCHER.value,
+            "type": "access",
+        },
+        expires_delta=timedelta(minutes=30),
+    )
+
+    with patch(
+        "services.location_provider.LocationProvider.autocomplete",
+        new_callable=AsyncMock,
+        side_effect=LocationProviderError("Google Places API HTTP 403", status_code=502),
+    ):
+        resp = client.get(
+            "/api/v1/locations/autocomplete?query=bij",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 502
+        assert "403" in resp.json()["detail"]

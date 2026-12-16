@@ -12,6 +12,15 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+class LocationProviderError(RuntimeError):
+    """Raised when the upstream location provider fails or is misconfigured."""
+
+    def __init__(self, detail: str, status_code: int = 502):
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+
+
 def sanitize_log_message(msg: Any, *secrets: Optional[str]) -> str:
     """FG-SEC-020: Redact secret API keys from exception and log messages."""
     text = str(msg)
@@ -42,7 +51,15 @@ class LocationProvider:
                         secondary_text="Simulated Development Mode"
                     )
                 ]
-            return []
+            logger.error(
+                "Location autocomplete unavailable: provider=%s, api_key_configured=%s",
+                self.provider,
+                bool(self.api_key),
+            )
+            raise LocationProviderError(
+                "Location autocomplete is not configured on the server (set LOCATION_PROVIDER=google and GOOGLE_MAPS_API_KEY).",
+                status_code=503,
+            )
 
         try:
             if self.provider == "geoapify":
@@ -95,19 +112,35 @@ class LocationProvider:
                 if not pred:
                     continue
                 struct = pred.get("structuredFormat", {})
+                description = pred.get("text", {}).get("text", "")
+                main_text = struct.get("mainText", {}).get("text") or (
+                    description.split(",")[0].strip() if description else ""
+                )
+                secondary_text = struct.get("secondaryText", {}).get("text", "")
                 predictions.append(PlacePrediction(
                     place_id=pred.get("placeId", ""),
-                    description=pred.get("text", {}).get("text", ""),
-                    main_text=struct.get("mainText", {}).get("text", ""),
-                    secondary_text=struct.get("secondaryText", {}).get("text", "")
+                    description=description or main_text,
+                    main_text=main_text,
+                    secondary_text=secondary_text
                 ))
             return predictions
+        except LocationProviderError:
+            raise
         except httpx.HTTPStatusError as e:
-            logger.error(f"Error fetching autocomplete HTTP {e.response.status_code}: {sanitize_log_message(e.response.text, self.api_key)}")
-            return []
+            sanitized = sanitize_log_message(e.response.text, self.api_key)
+            logger.error(f"Error fetching autocomplete HTTP {e.response.status_code}: {sanitized}")
+            status_code = 429 if e.response.status_code == 429 else 502
+            raise LocationProviderError(
+                f"Upstream Places autocomplete failed (HTTP {e.response.status_code}). Check Places API (New) and server API key restrictions.",
+                status_code=status_code,
+            )
         except Exception as e:
-            logger.error(f"Error fetching autocomplete: {sanitize_log_message(e, self.api_key)}")
-            return []
+            sanitized = sanitize_log_message(e, self.api_key)
+            logger.error(f"Error fetching autocomplete: {sanitized}")
+            raise LocationProviderError(
+                f"Upstream Places autocomplete failed: {sanitized}",
+                status_code=502,
+            )
 
     async def get_place_details(self, place_id: str, session_token: Optional[str] = None) -> Optional[PlaceDetails]:
         if not place_id:
@@ -121,7 +154,15 @@ class LocationProvider:
                     lat=28.6139,
                     lng=77.2090
                 )
-            return None
+            logger.error(
+                "Place details unavailable: provider=%s, api_key_configured=%s",
+                self.provider,
+                bool(self.api_key),
+            )
+            raise LocationProviderError(
+                "Place details lookup is not configured on the server (set LOCATION_PROVIDER=google and GOOGLE_MAPS_API_KEY).",
+                status_code=503,
+            )
 
         try:
             if self.provider == "geoapify":
@@ -168,12 +209,23 @@ class LocationProvider:
                 lng=location.get("longitude", 0.0)
             )
             return None
+        except LocationProviderError:
+            raise
         except httpx.HTTPStatusError as e:
-            logger.error(f"Error fetching place details HTTP {e.response.status_code}: {sanitize_log_message(e.response.text, self.api_key)}")
-            return None
+            sanitized = sanitize_log_message(e.response.text, self.api_key)
+            logger.error(f"Error fetching place details HTTP {e.response.status_code}: {sanitized}")
+            status_code = 429 if e.response.status_code == 429 else 502
+            raise LocationProviderError(
+                f"Upstream Place details failed (HTTP {e.response.status_code}). Check Places API (New) and server API key restrictions.",
+                status_code=status_code,
+            )
         except Exception as e:
-            logger.error(f"Error fetching place details: {sanitize_log_message(e, self.api_key)}")
-            return None
+            sanitized = sanitize_log_message(e, self.api_key)
+            logger.error(f"Error fetching place details: {sanitized}")
+            raise LocationProviderError(
+                f"Upstream Place details failed: {sanitized}",
+                status_code=502,
+            )
 
     async def reverse_geocode(
         self,
