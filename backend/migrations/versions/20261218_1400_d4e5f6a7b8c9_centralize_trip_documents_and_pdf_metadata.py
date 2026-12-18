@@ -132,7 +132,7 @@ def upgrade() -> None:
     # 3. Safe metadata backfill & legacy reclassification
     docs_table = sa.table(
         "documents",
-        sa.column("id", sa.String),
+        sa.column("id", sa.String if is_sqlite else sa.Uuid(as_uuid=True)),
         sa.column("company_id", sa.Integer),
         sa.column("category", sa.String),
         sa.column("target_type", sa.String),
