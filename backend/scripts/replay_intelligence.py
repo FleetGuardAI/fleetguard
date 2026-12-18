@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
-from sqlalchemy import text, create_engine
+from sqlalchemy import column, select, table, text, create_engine
 from sqlalchemy.ext.asyncio import create_async_engine
 from database import engine as default_engine
 from services.driver_vehicle_intelligence_config import intelligence_config
@@ -180,31 +180,31 @@ async def run_replay(
     logger.info("=== FleetGuard Phase 5 — Historical Intelligence Replay ===")
     logger.info("Mode: READ-ONLY. No production writes will occur.")
 
-    # Build WHERE clauses
-    where_clauses = []
-    params = {}
+    # Build parameterized query via SQLAlchemy Core (no string-interpolated SQL)
+    stmt = select(
+        column("id"),
+        column("vehicle_id"),
+        column("driver_id"),
+        column("company_id"),
+        column("source"),
+        column("timestamp"),
+        column("created_at"),
+        column("latitude"),
+        column("longitude"),
+        column("speed"),
+        column("heading"),
+        column("accuracy"),
+        column("event_fingerprint"),
+    ).select_from(table("vehicle_locations"))
     if start_time:
-        where_clauses.append("timestamp >= :start_time")
-        params["start_time"] = start_time
+        stmt = stmt.where(column("timestamp") >= start_time)
     if end_time:
-        where_clauses.append("timestamp <= :end_time")
-        params["end_time"] = end_time
+        stmt = stmt.where(column("timestamp") <= end_time)
     if vehicle_ids:
-        vids_str = ",".join(map(str, vehicle_ids))
-        where_clauses.append(f"vehicle_id IN ({vids_str})")
+        stmt = stmt.where(column("vehicle_id").in_([int(v) for v in vehicle_ids]))
     if company_ids:
-        cids_str = ",".join(map(str, company_ids))
-        where_clauses.append(f"company_id IN ({cids_str})")
-
-    where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
-    query_str = f"""
-        SELECT id, vehicle_id, driver_id, company_id, source,
-               timestamp, created_at, latitude, longitude,
-               speed, heading, accuracy, event_fingerprint
-        FROM vehicle_locations
-        {where_sql}
-        ORDER BY timestamp ASC, id ASC
-    """
+        stmt = stmt.where(column("company_id").in_([int(c) for c in company_ids]))
+    stmt = stmt.order_by(column("timestamp").asc(), column("id").asc())
 
     # Determine Engine
     if db_url:
@@ -220,7 +220,7 @@ async def run_replay(
         ))
         trips = [dict(r._mapping) for r in trip_rows]
 
-        rows = await conn.execute(text(query_str), params)
+        rows = await conn.execute(stmt)
         events = [dict(r._mapping) for r in rows]
 
     logger.info(f"Loaded {len(events)} location events for replay.")

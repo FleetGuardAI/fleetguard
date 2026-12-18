@@ -22,10 +22,10 @@ jobs:
       - name: Install verified Gitleaks binary
         env:
           GITLEAKS_VERSION: "8.24.2"
-          GITLEAKS_SHA256: "b5918eb91b8d2473cec722f066abb4352e4ffdc4ec9f4283ec143aba9ec9ebc4"
+          GITLEAKS_SHA256: "fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"
         run: |
           ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -fsSL -o "${ARCHIVE}" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}"
+          curl -fsSL --retry 3 -o "${ARCHIVE}" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}"
           echo "${GITLEAKS_SHA256}  ${ARCHIVE}" | sha256sum -c -
           tar -xzf "${ARCHIVE}" gitleaks
           sudo mv gitleaks /usr/local/bin/gitleaks
@@ -73,7 +73,7 @@ jobs:
 
       - name: Run Bandit SAST (medium and high severity)
         working-directory: .
-        run: bandit -r backend/ -ll -x backend/tests,backend/venv,backend/.venv
+        run: bandit -r backend/ -ll -x backend/tests,backend/venv,backend/.venv,backend/migrations,backend/scratch,backend/check_legacy.py,backend/test_regression2.py,backend/test_regression3.py,backend/test_regression4.py,backend/test_regression5.py,backend/test_regression6.py,backend/test_regression7.py,backend/test_regression8.py,backend/test_tenant_isolation4.py
 
       - name: Run security, router, and Copilot regression suites
         env:

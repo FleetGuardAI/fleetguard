@@ -12,6 +12,7 @@ Usage:
 """
 
 import os
+import re
 import sys
 import time
 import gzip
@@ -28,6 +29,9 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
 )
 logger = logging.getLogger("fleetguard.backup")
+
+
+_VALID_TABLE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def parse_db_url(url: str):
@@ -164,8 +168,11 @@ def run_backup(database_url: str, output_dir: str, retention_days: int = 7) -> s
                 ))
                 tables = [r[0] for r in res.fetchall()]
                 for t in tables:
+                    if not _VALID_TABLE_NAME_RE.fullmatch(t):
+                        raise ValueError(f"Unsafe table identifier in backup snapshot: {t!r}")
                     lines.append(f"-- Table: {t}\n")
-                    t_res = await conn.execute(text(f"SELECT COUNT(*) FROM \"{t}\""))
+                    # Safe: identifier validated above against ^[A-Za-z_][A-Za-z0-9_]*$
+                    t_res = await conn.execute(text(f'SELECT COUNT(*) FROM "{t}"'))  # nosec B608
                     cnt = t_res.scalar()
                     lines.append(f"-- Row count: {cnt}\n\n")
             await engine.dispose()

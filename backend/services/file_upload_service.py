@@ -894,7 +894,7 @@ class StorageService:
             logger.info(f"File deleted from Supabase: {object_path}")
             return True
         except Exception as e:
-            logger.error(f"Failed to delete {object_path} from Supabase: {e}")
+            logger.error("Failed to delete %s from Supabase: %s", object_path, e)
             return False
 
 # Singleton instance

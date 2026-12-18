@@ -276,7 +276,11 @@ async def test_postgres_rls_policies_applied(pg_engine):
         policy_res = await conn.execute(text("""
             SELECT policyname, tablename
             FROM pg_policies
-            WHERE policyname LIKE '%tenant_isolation_policy';
+            WHERE policyname LIKE 'tenant_isolation_%'
+               OR policyname LIKE '%tenant_isolation_policy';
         """))
         policies = {row[1]: row[0] for row in policy_res.fetchall()}
         assert len(policies) > 0, "No tenant isolation policies found in pg_policies"
+        for table in ['vehicles', 'trips', 'maintenance_records']:
+            if table in rows:
+                assert table in policies, f"Missing tenant isolation policy for {table}"

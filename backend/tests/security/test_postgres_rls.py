@@ -13,7 +13,7 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import QueuePool
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from config import settings
 from database import (
@@ -62,7 +62,7 @@ async def _prepare_pg_rls_context():
     if not owner_url:
         _skip_or_fail("PostgreSQL URL not configured (running SQLite test suite)")
 
-    owner_engine = create_async_engine(owner_url, poolclass=QueuePool, pool_size=1, max_overflow=0)
+    owner_engine = create_async_engine(owner_url, poolclass=AsyncAdaptedQueuePool, pool_size=1, max_overflow=0)
     owner_factory = async_sessionmaker(bind=owner_engine, class_=AsyncSession, expire_on_commit=False)
 
     async with owner_factory() as probe:
@@ -95,7 +95,7 @@ async def _prepare_pg_rls_context():
     app_url = _resolve_app_postgres_url()
     app_engine = None
     if app_url:
-        app_engine = create_async_engine(app_url, poolclass=QueuePool, pool_size=1, max_overflow=0)
+        app_engine = create_async_engine(app_url, poolclass=AsyncAdaptedQueuePool, pool_size=1, max_overflow=0)
         app_factory = async_sessionmaker(bind=app_engine, class_=AsyncSession, expire_on_commit=False)
         async with app_factory() as app_probe:
             app_role = (
