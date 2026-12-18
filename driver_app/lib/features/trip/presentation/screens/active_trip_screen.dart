@@ -49,10 +49,11 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
   bool _gpsUnavailable = true;
   bool _routeLoadInProgress = false;
   bool _hasLoadedRouteData = false;
+  bool _locationServiceDisabled = false;
+  LocationPermission? _locationPermission;
 
   bool get _canOpenExternalRoute =>
-      _destination != null &&
-      (_tripInProgress ? _currentPosition != null : _origin != null);
+      _destination != null && (_currentPosition != null || _origin != null);
 
   @override
   void initState() {
@@ -82,16 +83,48 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
     }
   }
 
-  bool _isFreshPosition(Position position) {
+  bool _isFreshPosition(Position position, {double maxAccuracyMeters = 100}) {
     final age = DateTime.now().toUtc().difference(position.timestamp.toUtc());
     return !position.isMocked &&
+        position.latitude.isFinite &&
+        position.longitude.isFinite &&
+        position.accuracy.isFinite &&
+        position.accuracy > 0 &&
+        position.accuracy <= maxAccuracyMeters &&
         age >= const Duration(minutes: -1) &&
         age <= const Duration(minutes: 5) &&
-        position.accuracy <= 100 &&
         position.latitude >= -90 &&
         position.latitude <= 90 &&
         position.longitude >= -180 &&
         position.longitude <= 180;
+  }
+
+  void _applyPositionUpdate(Position position, {bool animateCamera = false}) {
+    if (!mounted) return;
+    if (!_isFreshPosition(position, maxAccuracyMeters: double.infinity)) return;
+
+    final isCoarse = position.accuracy > 100;
+    final hasFineCurrent =
+        _currentPosition != null &&
+        _isFreshPosition(_currentPosition!, maxAccuracyMeters: 100);
+    if (isCoarse && hasFineCurrent) {
+      return;
+    }
+
+    setState(() {
+      _currentPosition = position;
+      _gpsUnavailable = false;
+      _locationServiceDisabled = false;
+      _recomputeLiveEtaAndMarkers();
+    });
+
+    if (animateCamera) {
+      _mapController?.animateCamera(
+        CameraUpdate.newLatLng(
+          LatLng(position.latitude, position.longitude),
+        ),
+      );
+    }
   }
 
   void _checkConnectivity() {
@@ -105,14 +138,53 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
   }
 
   Future<void> _setupPositionStream() async {
+    await _positionSubscription?.cancel();
+    _positionSubscription = null;
+
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          setState(() {
+            _locationServiceDisabled = true;
+            _gpsUnavailable = true;
+          });
+        }
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (mounted) {
+          setState(() {
+            _locationServiceDisabled = false;
+            _locationPermission = permission;
+            _gpsUnavailable = true;
+          });
+        }
+        return;
+      }
+
+      if (mounted) {
+        setState(() {
+          _locationServiceDisabled = false;
+          _locationPermission = permission;
+        });
+      }
+    } catch (error, stackTrace) {
+      AppLogger.error('Location permission/service check failed', error, stackTrace);
+      if (mounted) setState(() => _gpsUnavailable = true);
+      return;
+    }
+
     try {
       final lastKnown = await Geolocator.getLastKnownPosition();
-      if (lastKnown != null && _isFreshPosition(lastKnown) && mounted) {
-        setState(() {
-          _currentPosition = lastKnown;
-          _gpsUnavailable = false;
-          _recomputeLiveEtaAndMarkers();
-        });
+      if (lastKnown != null) {
+        _applyPositionUpdate(lastKnown);
       }
     } catch (error) {
       AppLogger.warning('Last known navigation position unavailable: $error');
@@ -127,18 +199,7 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
             ),
           ).listen(
             (Position position) {
-            if (!mounted) return;
-              if (!_isFreshPosition(position)) return;
-            setState(() {
-              _currentPosition = position;
-                _gpsUnavailable = false;
-              _recomputeLiveEtaAndMarkers();
-            });
-              _mapController?.animateCamera(
-                CameraUpdate.newLatLng(
-                  LatLng(position.latitude, position.longitude),
-                ),
-              );
+              _applyPositionUpdate(position, animateCamera: true);
             },
             onError: (Object error, StackTrace stackTrace) {
               AppLogger.error(
@@ -151,13 +212,24 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
                   _currentPosition = null;
                   _gpsUnavailable = true;
                   _recomputeLiveEtaAndMarkers();
-          });
+                });
               }
             },
           );
     } catch (error, stackTrace) {
       AppLogger.error('Navigation GPS stream setup failed', error, stackTrace);
       if (mounted) setState(() => _gpsUnavailable = true);
+    }
+  }
+
+  Future<void> _handleGpsAction() async {
+    if (_locationServiceDisabled) {
+      await Geolocator.openLocationSettings();
+    } else if (_locationPermission == LocationPermission.deniedForever) {
+      await Geolocator.openAppSettings();
+    }
+    if (mounted) {
+      await _setupPositionStream();
     }
   }
 
@@ -238,7 +310,7 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
           ),
           infoWindow: InfoWindow(title: 'Waypoint ${i + 1}'),
         ),
-      if (_canOpenExternalRoute)
+      if (_destination != null)
         Marker(
           markerId: const MarkerId('destination'),
           position: _destination!,
@@ -334,9 +406,11 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
         final activeRoute = await ref
             .read(tripRepositoryProvider)
             .getActiveRoute(widget.tripId);
-    if (activeRoute != null && activeRoute['route_polyline'] != null) {
-      polylineStr = activeRoute['route_polyline'].toString();
-    }
+        final activePolyline =
+            activeRoute?['polyline'] ?? activeRoute?['route_polyline'];
+        if (activePolyline != null && activePolyline.toString().isNotEmpty) {
+          polylineStr = activePolyline.toString();
+        }
       } catch (error) {
         AppLogger.error('Failed to retrieve approved route geometry', error);
       }
@@ -390,6 +464,7 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
   void dispose() {
     _positionSubscription?.cancel();
     _connectivitySubscription?.cancel();
+    _mapController?.dispose();
     super.dispose();
   }
 
@@ -408,7 +483,13 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
 
     final origin = _tripInProgress && _currentPosition != null
         ? LatLng(_currentPosition!.latitude, _currentPosition!.longitude)
-        : _origin;
+        : (_origin ??
+              (_currentPosition != null
+                  ? LatLng(
+                      _currentPosition!.latitude,
+                      _currentPosition!.longitude,
+                    )
+                  : null));
     final googleMapsUrl = Uri.https('www.google.com', '/maps/dir/', {
       'api': '1',
       if (origin != null) 'origin': '${origin.latitude},${origin.longitude}',
@@ -597,7 +678,14 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
             routeStatus == 'DEVIATION_CONFIRMED';
         final mapTarget = _tripInProgress && _currentPosition != null
             ? LatLng(_currentPosition!.latitude, _currentPosition!.longitude)
-            : (_origin ?? _destination);
+            : (_origin ??
+                  _destination ??
+                  (_currentPosition != null
+                      ? LatLng(
+                          _currentPosition!.latitude,
+                          _currentPosition!.longitude,
+                        )
+                      : null));
 
         return Scaffold(
           appBar: VahanAppHeader(
@@ -769,25 +857,51 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
                           ],
                         ),
                       ),
-                    if (_tripInProgress && _gpsUnavailable)
-                      const InformationCard(
-                        margin: EdgeInsets.only(bottom: 8),
+                    if (_gpsUnavailable &&
+                        (_tripInProgress ||
+                            _locationServiceDisabled ||
+                            _locationPermission == LocationPermission.denied ||
+                            _locationPermission ==
+                                LocationPermission.deniedForever))
+                      InformationCard(
+                        margin: const EdgeInsets.only(bottom: 8),
                         borderColor: AppColors.warning,
                         child: Row(
                           children: [
-                            Icon(
+                            const Icon(
                               Icons.gps_off_rounded,
                               color: AppColors.warning,
                               size: 18,
                             ),
-                            SizedBox(width: 8),
+                            const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'No fresh GPS fix is available. Check device location services and permissions. Live position and ETA are withheld.',
-                                style: TextStyle(
+                                _locationServiceDisabled
+                                    ? 'Device location services are disabled. Enable GPS to track live position and ETA.'
+                                    : (_locationPermission ==
+                                              LocationPermission.denied ||
+                                          _locationPermission ==
+                                              LocationPermission.deniedForever)
+                                    ? 'Location permission is required for live GPS tracking and ETA.'
+                                    : 'No fresh GPS fix is available. Check device location services and permissions. Live position and ETA are withheld.',
+                                style: const TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                 ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _handleGpsAction,
+                              child: Text(
+                                _locationServiceDisabled
+                                    ? 'Enable GPS'
+                                    : _locationPermission ==
+                                          LocationPermission.deniedForever
+                                    ? 'Settings'
+                                    : _locationPermission ==
+                                          LocationPermission.denied
+                                    ? 'Grant'
+                                    : 'Retry',
                               ),
                             ),
                           ],

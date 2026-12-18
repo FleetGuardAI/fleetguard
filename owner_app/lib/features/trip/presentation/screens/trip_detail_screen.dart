@@ -145,19 +145,27 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
     final polylines = <Polyline>{};
     LatLng? center;
 
-    final polyStr =
-        _activeRoute?['polyline']?.toString() ?? _trip.routePolyline ?? '';
-    final decoded = decodePolyline(polyStr);
-    if (decoded.isNotEmpty) {
-      polylines.add(
-        Polyline(
-          polylineId: const PolylineId('active_route'),
-          points: decoded,
-          color: AppColors.primary,
-          width: 4,
-        ),
-      );
-      center = decoded[decoded.length ~/ 2];
+    final activePoly = (_activeRoute?['polyline'] ?? _activeRoute?['route_polyline'])
+        ?.toString()
+        .trim();
+    final polyStr = (activePoly != null && activePoly.isNotEmpty)
+        ? activePoly
+        : (_trip.routePolyline ?? '').trim();
+    if (polyStr.isNotEmpty) {
+      try {
+        final decoded = decodePolyline(polyStr);
+        if (decoded.isNotEmpty) {
+          polylines.add(
+            Polyline(
+              polylineId: const PolylineId('active_route'),
+              points: decoded,
+              color: AppColors.primary,
+              width: 4,
+            ),
+          );
+          center = decoded[decoded.length ~/ 2];
+        }
+      } catch (_) {}
     }
 
     if (_trip.originLat != null && _trip.originLng != null) {
@@ -428,7 +436,7 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
         );
         return;
       }
-      final pickedId = await showModalBottomSheet<String>(
+      final pickedRoute = await showModalBottomSheet<Map<String, dynamic>>(
         context: context,
         builder: (ctx) => SafeArea(
           child: ListView(
@@ -447,16 +455,21 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
                   subtitle: Text(
                     '${r['distance_km'] ?? '?'} km • ${r['duration_hours'] ?? '?'} hrs',
                   ),
-                  onTap: () => Navigator.of(ctx).pop(r['route_id']?.toString()),
+                  onTap: () => Navigator.of(ctx).pop(Map<String, dynamic>.from(r)),
                 ),
             ],
           ),
         ),
       );
-      if (pickedId != null && pickedId.isNotEmpty) {
-        await ref
-            .read(ownerTripRepositoryProvider)
-            .approveRoute(_trip.id, routeId: pickedId, reason: 'Owner approved');
+      final pickedId =
+          (pickedRoute?['id'] ?? pickedRoute?['route_id'])?.toString();
+      if (pickedRoute != null && pickedId != null && pickedId.isNotEmpty) {
+        await ref.read(ownerTripRepositoryProvider).approveRoute(
+              _trip.id,
+              routeId: pickedId,
+              routeData: pickedRoute,
+              reason: 'Owner approved',
+            );
         await _reloadAll();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(

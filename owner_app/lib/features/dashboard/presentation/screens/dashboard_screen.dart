@@ -25,6 +25,12 @@ class DashboardScreen extends ConsumerStatefulWidget {
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   GoogleMapController? _previewMapController;
 
+  @override
+  void dispose() {
+    _previewMapController?.dispose();
+    super.dispose();
+  }
+
   String _greeting() {
     final hr = DateTime.now().hour;
     if (hr < 12) return 'Good morning';
