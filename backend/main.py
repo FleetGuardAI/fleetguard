@@ -628,7 +628,20 @@ app.include_router(admin_documents_router)
 app.include_router(admin_audit_router)
 app.include_router(admin_passwords_router)
 
+def _iter_registered_routes(fastapi_app: FastAPI):
+    """Yield (path, endpoint) pairs across direct routes and FastAPI _IncludedRouter wrappers."""
+    for route in fastapi_app.routes:
+        if hasattr(route, "effective_route_contexts"):
+            for ctx in route.effective_route_contexts():
+                yield ctx.path_format, getattr(ctx.original_route, "endpoint", None)
+            if hasattr(route, "effective_low_priority_routes"):
+                for ctx in route.effective_low_priority_routes():
+                    yield ctx.path_format, getattr(ctx.original_route, "endpoint", None)
+        else:
+            yield getattr(route, "path", None), getattr(route, "endpoint", None)
+
+
 logger.info(
     f"📋 Registered routes: "
-    f"{[route.path for route in app.routes if hasattr(route, 'path')]}"
+    f"{[path for path, _ in _iter_registered_routes(app) if path is not None]}"
 )

@@ -1,9 +1,10 @@
 # FleetGuard TMS — Backend Dependencies
 # Python 3.11+
 # --- Core Framework ---
-fastapi==0.115.6
+fastapi==0.168.3
+starlette==1.11.0
 uvicorn[standard]==0.34.0
-python-multipart==0.0.20
+python-multipart==0.0.37
 pydantic[email]==2.11.1
 pydantic-settings==2.7.1
 # --- Database (Async SQLAlchemy) ---
@@ -17,10 +18,9 @@ httpx==0.28.1
 # --- OpenAI (Vision API for OCR) ---
 openai==1.59.7
 # --- WhatsApp / Webhooks ---
-python-dotenv==1.0.1
+python-dotenv==1.2.4
 # --- Utilities ---
 python-dateutil==2.9.0
-orjson==3.10.13
 # --- Document & Storage Utilities ---
 pypdf>=5.0.0
 Pillow>=10.4.0
@@ -34,7 +34,8 @@ aiokafka==0.14.0
 supabase
 slowapi>=0.1.10
 # --- OCR (Google Cloud) ---
-google-cloud-documentai==2.27.0
-aiohttp==3.11.12
+google-cloud-documentai==3.17.0
+protobuf==6.33.6
+aiohttp==3.14.5
 polyline==2.0.4
 redis==5.0.3

@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy import select
 
-from main import app
+from main import app, _iter_registered_routes
 from config import settings
 from database import get_db
 from models.user import User, UserRole
@@ -412,7 +412,7 @@ def test_emergency_sos_routes_no_double_prefix():
     FG-SEC-056: Ensure owner emergency SOS routes are mounted at /api/v1/sos/...
     and that no route exists with the double prefix /api/v1/v1/sos/...
     """
-    route_paths = [r.path for r in app.routes if hasattr(r, "path")]
+    route_paths = [p for p, _ in _iter_registered_routes(app) if p is not None]
 
     # Assert correct normalized route exists
     assert "/api/v1/sos/active" in route_paths, (
@@ -440,7 +440,7 @@ def test_in_memory_fuel_shadow_router_removed():
     """
     # Ensure domain.fuel.api is not in sys.modules or not mounted in app
     from domain.fuel.api import router as mock_fuel_router
-    app_router_endpoints = [r.endpoint for r in app.routes if hasattr(r, "endpoint")]
+    app_router_endpoints = [ep for _, ep in _iter_registered_routes(app) if ep is not None]
 
     for mock_route in mock_fuel_router.routes:
         if hasattr(mock_route, "endpoint"):
