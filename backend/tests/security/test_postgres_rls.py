@@ -180,7 +180,7 @@ async def pg_rls_env():
         await setup_sess.execute(
             text(
                 "INSERT INTO fuel_states (vehicle_id, current_level, source, reliability, last_updated_at) "
-                "VALUES (:vid, 100.0, 'MANUAL', 'MEDIUM', NOW())"
+                "VALUES (:vid, 100.0, 'MANUAL_ENTRY', 'MEDIUM', NOW())"
             ),
             {"vid": veh_a_id},
         )
@@ -213,7 +213,7 @@ async def pg_rls_env():
         await setup_sess.execute(
             text(
                 "INSERT INTO fuel_states (vehicle_id, current_level, source, reliability, last_updated_at) "
-                "VALUES (:vid, 200.0, 'MANUAL', 'MEDIUM', NOW())"
+                "VALUES (:vid, 200.0, 'MANUAL_ENTRY', 'MEDIUM', NOW())"
             ),
             {"vid": veh_b_id},
         )

@@ -368,7 +368,7 @@ async def test_company_admin_can_patch_company(client: TestClient, batch3_test_f
 
 def test_log_sanitizer_redacts_api_key():
     """FG-SEC-020: Secret API keys are cleanly stripped from error messages before logging."""
-    secret = "AIzaSySecretApiKey12345"
+    secret = "AIza" + "TestPlaceholderKey0000"
     err = Exception(f"Failed to fetch https://maps.googleapis.com/test?key={secret}&query=delhi")
     
     sanitized = sanitize_log_message(err, secret)
@@ -378,7 +378,7 @@ def test_log_sanitizer_redacts_api_key():
 
 def test_otp_log_sanitizer_redacts_auth_key():
     """FG-SEC-020: MSG91 auth key is cleanly stripped from OTP error messages."""
-    secret = "9876543210abcdef9876543210abcdef"
+    secret = "test-otp-authkey-placeholder"
     raw_error = f"HTTPConnectionPool: Max retries exceeded with url: /api/v5/otp?authkey={secret}"
 
     sanitized = _sanitize_error_message(raw_error, secret)

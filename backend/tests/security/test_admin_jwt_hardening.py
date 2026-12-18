@@ -43,7 +43,7 @@ async def test_startup_fails_in_production_with_weak_admin_secret():
     dummy_app = FastAPI()
     original_secret = getattr(settings, "ADMIN_JWT_SECRET", None)
     try:
-        settings.ADMIN_JWT_SECRET = "short_key_123"
+        settings.ADMIN_JWT_SECRET = "too-short"
         with pytest.raises(RuntimeError, match="at least 32 characters"):
             async with lifespan(dummy_app):
                 pass

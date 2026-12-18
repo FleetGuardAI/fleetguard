@@ -624,7 +624,7 @@ class TestRawWireProtocolsAndTraccarForwarder(unittest.IsolatedAsyncioTestCase):
         """
         from config import settings
         original_secret = settings.TELEMATICS_WEBHOOK_SECRET
-        settings.TELEMATICS_WEBHOOK_SECRET = "traccar_forwarder_secret_key_999"
+        settings.TELEMATICS_WEBHOOK_SECRET = "test-webhook-secret"
 
         try:
             forwarder_payload = {
@@ -672,7 +672,7 @@ class TestRawWireProtocolsAndTraccarForwarder(unittest.IsolatedAsyncioTestCase):
             resp_valid = self.client.post(
                 "/api/v1/tracking/telematics/traccar",
                 json=forwarder_payload,
-                headers={"X-Telematics-Secret": "traccar_forwarder_secret_key_999"}
+                headers={"X-Telematics-Secret": "test-webhook-secret"}
             )
             self.assertEqual(resp_valid.status_code, 200)
             data = resp_valid.json()
