@@ -24,6 +24,7 @@ class TripWaypoint(BaseModel):
 class TripResponse(BaseModel):
     id: int
     trip_id: str
+    lr_number: Optional[str] = None
     status: TripStatus
     
     # --- Locations ---

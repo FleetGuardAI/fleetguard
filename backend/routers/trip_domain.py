@@ -6,7 +6,7 @@ Provides Read-Only REST APIs for the Trip Business Domain.
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from typing import List, Optional, Sequence
 from utils.rate_limiter import limiter
 
@@ -16,6 +16,7 @@ from models.trip_domain import TripStatus
 from services.trip_service import TripService
 from services.trip_intelligence_service import TripIntelligenceService
 from schemas.trip_domain import TripResponse, TripCreate, TripUpdated
+from schemas.document import DocumentGenerateRequest, TripDocumentsListResponse
 from schemas.trip_intelligence import TripIntelligenceResponse
 from schemas.pre_trip_intelligence import (
     PreTripIntelligenceResponse,
@@ -25,7 +26,7 @@ from schemas.pre_trip_intelligence import (
     CompanyIntelligenceSettingsSchema,
 )
 from schemas.live_trip_intelligence import LiveTripIntelligenceResponse
-from services.auth_service import requires_role, require_any_permission, require_permission
+from services.auth_service import get_current_user, requires_role, require_any_permission, require_permission
 from models.user import User, UserRole
 from sqlalchemy.ext.asyncio import AsyncSession
 import secrets
@@ -1515,19 +1516,28 @@ async def get_trip_verification_bundle(
             for ins in (await db.execute(insp_stmt)).scalars().all()
         ]
 
+    from services.file_upload_service import storage_service
+
+    def _sign_if_needed(val: Optional[str]) -> Optional[str]:
+        if not val:
+            return None
+        if not str(val).startswith("http://") and not str(val).startswith("https://"):
+            return storage_service.create_signed_url(val, expected_company_id=current_user.company_id) or val
+        return val
+
     pod_data = None
     if pod_row:
         pod_data = {
             "id": pod_row.id,
-            "signature_url": pod_row.signature_url,
-            "photos": pod_row.photos or [],
-            "invoice_url": pod_row.invoice_url,
+            "signature_url": _sign_if_needed(pod_row.signature_url),
+            "photos": [_sign_if_needed(p) for p in (pod_row.photos or []) if p],
+            "invoice_url": _sign_if_needed(pod_row.invoice_url),
             "remarks": pod_row.remarks,
             "receiver_name": pod_row.receiver_name,
             "created_at": pod_row.created_at.isoformat() if getattr(pod_row, "created_at", None) else None,
         }
 
-    selfie_url = selfie_row.selfie_url if selfie_row else trip.start_selfie_url
+    selfie_url = _sign_if_needed(selfie_row.selfie_url if selfie_row else trip.start_selfie_url)
     selfie_data = (
         {
             "selfie_url": selfie_url,
@@ -1673,3 +1683,391 @@ async def public_track_trip(
         "truck_plate": enriched.truck_plate,
         "pod_submitted": pod_exists,
     }
+
+
+# ===========================================================================
+# Centralized Trip Document Management & Server-Side PDF Generation
+# ===========================================================================
+
+_TRIP_SUPPORTED_PDF_TEMPLATES = [
+    {"template_type": "LORRY_RECEIPT", "label": "Lorry Receipt (LR)", "group": "DISPATCH", "category": "LR"},
+    {"template_type": "DELIVERY_CHALLAN", "label": "Delivery / Dispatch Challan", "group": "DISPATCH", "category": "DISPATCH_CHALLAN"},
+    {"template_type": "DRIVER_TRIP_SHEET", "label": "Driver Trip Sheet", "group": "DISPATCH", "category": "DRIVER_TRIP_SHEET"},
+    {"template_type": "FREIGHT_INVOICE", "label": "Tax / Freight Invoice", "group": "FINANCIAL", "category": "FREIGHT_INVOICE"},
+    {"template_type": "EXPENSE_REPORT", "label": "Expense Report", "group": "FINANCIAL", "category": "EXPENSE_REPORT"},
+    {"template_type": "LOADING_UNLOADING_REPORT", "label": "Loading & Unloading Report", "group": "LOADING", "category": "LOADING_UNLOADING_REPORT"},
+    {"template_type": "POD_CERTIFICATE", "label": "Proof of Delivery (POD)", "group": "DELIVERY", "category": "POD_CERTIFICATE"},
+    {"template_type": "TRIP_SUMMARY", "label": "Trip Summary", "group": "DELIVERY", "category": "TRIP_SUMMARY"},
+]
+
+_AVAILABILITY_CATALOG = [
+    ("LR", "Lorry Receipt (LR)", "DISPATCH", True, "LORRY_RECEIPT"),
+    ("DISPATCH_CHALLAN", "Dispatch / Delivery Challan", "DISPATCH", True, "DELIVERY_CHALLAN"),
+    ("DRIVER_TRIP_SHEET", "Driver Trip Sheet", "DISPATCH", True, "DRIVER_TRIP_SHEET"),
+    ("FREIGHT_INVOICE", "Freight Invoice", "FINANCIAL", True, "FREIGHT_INVOICE"),
+    ("EXPENSE_REPORT", "Expense Report", "FINANCIAL", True, "EXPENSE_REPORT"),
+    ("TRIP_SELFIE", "Trip Start Selfie", "DRIVER", False, None),
+    ("DRIVER_SIGNATURE", "Driver Signature", "DRIVER", False, None),
+    ("LOADING_PHOTO", "Loading Photos", "LOADING", False, None),
+    ("LOADING_UNLOADING_REPORT", "Loading & Unloading Report", "LOADING", True, "LOADING_UNLOADING_REPORT"),
+    ("POD", "Proof of Delivery (POD)", "DELIVERY", True, "POD_CERTIFICATE"),
+    ("RECEIVER_SIGNATURE", "Receiver Signature", "DELIVERY", False, None),
+    ("DELIVERY_PHOTO", "Delivery Photos", "DELIVERY", False, None),
+    ("TRIP_SUMMARY", "Trip Summary", "DELIVERY", True, "TRIP_SUMMARY"),
+    ("EWAY_BILL", "E-Way Bill", "COMPLIANCE", False, None),
+]
+
+
+@router.get("/trips/{trip_id}/documents")
+async def list_trip_documents(
+    trip_id: int,
+    include_superseded: bool = Query(False),
+    group: Optional[str] = Query(None),
+    category: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_any_permission("trips.view", "documents.view")),
+):
+    """
+    List all documents belonging exclusively to this trip, grouped by category,
+    along with an availability matrix (Generated / Uploaded / Captured / Pending).
+    """
+    from sqlalchemy import select
+    from models.trip_domain import Trip
+    from models.driver_domain import Driver
+    from models.proof_of_delivery import ProofOfDelivery
+    from schemas.document import TripDocumentsListResponse, TripDocumentAvailabilityItem
+    from services.document_service import DocumentService
+    from services.document_taxonomy import (
+        TRIP_DOCUMENT_GROUPS,
+        normalize_category_token,
+        resolve_trip_group,
+    )
+
+    trip = await db.get(Trip, trip_id)
+    if not trip or (current_user.role != UserRole.SUPER_ADMIN and trip.company_id != current_user.company_id):
+        raise HTTPException(status_code=404, detail=f"Trip {trip_id} not found")
+
+    if current_user.role == UserRole.DRIVER:
+        drv = (
+            await db.execute(select(Driver).where(Driver.user_id == current_user.id))
+        ).scalars().first()
+        if not drv or trip.driver_id != drv.id:
+            raise HTTPException(status_code=403, detail="Drivers can only view documents for their assigned trips.")
+
+    doc_service = DocumentService(db)
+    all_trip_docs = await doc_service.list_documents(
+        company_id=trip.company_id,
+        trip_id=trip.id,
+        include_superseded=include_superseded,
+        exclude_trip_from_driver=False,
+        limit=500,
+    )
+
+    # Filter view list if optional category/group/search filters provided
+    filtered_docs = list(all_trip_docs)
+    if group and group.upper() != "ALL":
+        grp_u = group.strip().upper()
+        filtered_docs = [
+            d for d in filtered_docs
+            if (d.document_group or resolve_trip_group(d.category)).upper() == grp_u
+        ]
+    if category and category.upper() != "ALL":
+        cat_u = normalize_category_token(category)
+        filtered_docs = [d for d in filtered_docs if normalize_category_token(d.category) == cat_u]
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered_docs = [
+            d for d in filtered_docs
+            if q in (d.name or "").lower()
+            or q in (d.original_filename or "").lower()
+            or q in (d.category or "").lower()
+            or q in (d.document_number or "").lower()
+        ]
+
+    # Build group buckets using current documents
+    grouped: dict[str, list] = {g: [] for g in TRIP_DOCUMENT_GROUPS}
+    for d in filtered_docs:
+        grp = (d.document_group or resolve_trip_group(d.category)).upper()
+        if grp not in grouped:
+            grouped[grp] = []
+        grouped[grp].append(d)
+
+    # Build availability summary from active (is_current) docs
+    current_docs = [d for d in all_trip_docs if d.is_current]
+    has_pod_record = (
+        await db.execute(select(ProofOfDelivery.id).where(ProofOfDelivery.trip_id == trip.id))
+    ).scalar_one_or_none() is not None
+
+    availability = []
+    for key, label, grp, can_gen, tpl in _AVAILABILITY_CATALOG:
+        alias_set = {key}
+        if key == "POD":
+            alias_set.update({"POD", "POD_CERTIFICATE", "POD_PDF", "PROOF_OF_DELIVERY"})
+        elif key == "RECEIVER_SIGNATURE":
+            alias_set.update({"RECEIVER_SIGNATURE", "SIGNATURE", "CUSTOMER_SIGNATURE"})
+        elif key == "DELIVERY_PHOTO":
+            alias_set.update({"DELIVERY_PHOTO", "DELIVERY_PHOTOS", "POD_PHOTO"})
+        elif key == "LOADING_PHOTO":
+            alias_set.update({"LOADING_PHOTO", "LOADING_PHOTOS"})
+        elif key == "DISPATCH_CHALLAN":
+            alias_set.update({"DISPATCH_CHALLAN", "DELIVERY_CHALLAN", "CHALLAN"})
+        elif key == "FREIGHT_INVOICE":
+            alias_set.update({"FREIGHT_INVOICE", "TAX_INVOICE", "INVOICE"})
+        elif key == "LR":
+            alias_set.update({"LR", "LORRY_RECEIPT", "LR_PDF"})
+
+        matched = [d for d in current_docs if normalize_category_token(d.category) in alias_set]
+        if matched:
+            latest = matched[0]
+            if latest.is_generated:
+                status_str = "GENERATED"
+            elif key in ("RECEIVER_SIGNATURE", "DRIVER_SIGNATURE", "TRIP_SELFIE"):
+                status_str = "CAPTURED"
+            else:
+                status_str = "UPLOADED"
+            availability.append(
+                TripDocumentAvailabilityItem(
+                    key=key,
+                    label=label,
+                    group=grp,
+                    status=status_str,
+                    count=len(matched),
+                    latest_document_id=latest.id,
+                    version=latest.version,
+                    can_generate=can_gen,
+                    template_type=tpl,
+                )
+            )
+        elif key == "POD" and has_pod_record:
+            availability.append(
+                TripDocumentAvailabilityItem(
+                    key=key,
+                    label=label,
+                    group=grp,
+                    status="UPLOADED",
+                    count=1,
+                    can_generate=can_gen,
+                    template_type=tpl,
+                )
+            )
+        else:
+            availability.append(
+                TripDocumentAvailabilityItem(
+                    key=key,
+                    label=label,
+                    group=grp,
+                    status="PENDING",
+                    count=0,
+                    can_generate=can_gen,
+                    template_type=tpl,
+                )
+            )
+
+    return TripDocumentsListResponse(
+        trip_id=trip.id,
+        trip_business_id=trip.trip_id,
+        lr_number=trip.lr_number,
+        documents=filtered_docs,
+        groups=grouped,
+        availability=availability,
+        supported_templates=_TRIP_SUPPORTED_PDF_TEMPLATES,
+    )
+
+
+@router.post("/trips/{trip_id}/documents/generate")
+async def generate_trip_document(
+    trip_id: int,
+    payload: "DocumentGenerateRequest",
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_any_permission("trips.update", "documents.upload")),
+):
+    """
+    Generate a genuine A4 PDF document (LR, Challan, Freight Invoice, POD Certificate,
+    Trip Summary, Loading/Unloading Report, Expense Report, or Driver Trip Sheet)
+    from authoritative backend records and link it to the trip with version history.
+    """
+    from sqlalchemy import select, func
+    from models.trip_domain import Trip
+    from models.document import Document
+    from services.document_service import DocumentService, enrich_document_response
+    from services.document_taxonomy import (
+        TEMPLATE_TO_DOCUMENT_CATEGORY,
+        canonicalize_pdf_template,
+    )
+    from services.pdf_generation_service import PdfGenerationService, PdfValidationError
+    from services.file_upload_service import storage_service
+
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers cannot generate official company trip documents.")
+
+    trip = await db.get(Trip, trip_id)
+    if not trip or (current_user.role != UserRole.SUPER_ADMIN and trip.company_id != current_user.company_id):
+        raise HTTPException(status_code=404, detail=f"Trip {trip_id} not found")
+
+    canon_tpl = canonicalize_pdf_template(payload.template_type)
+    if not canon_tpl:
+        raise HTTPException(status_code=400, detail=f"Unsupported PDF template '{payload.template_type}'.")
+
+    target_category = TEMPLATE_TO_DOCUMENT_CATEGORY[canon_tpl]
+
+    existing_current = (
+        await db.execute(
+            select(Document)
+            .where(
+                Document.company_id == trip.company_id,
+                Document.trip_id == trip.id,
+                func.upper(Document.category) == target_category,
+                Document.is_current == True,
+            )
+            .order_by(Document.version.desc(), Document.created_at.desc())
+            .limit(1)
+        )
+    ).scalars().first()
+
+    if existing_current and not payload.force_regenerate:
+        signed = storage_service.create_signed_url(
+            existing_current.storage_path, expected_company_id=existing_current.company_id
+        )
+        return enrich_document_response(existing_current, signed)
+
+    next_version = (existing_current.version + 1) if existing_current else 1
+    pdf_service = PdfGenerationService(db)
+    actor_name = getattr(current_user, "name", None) or getattr(current_user, "email", None) or f"User #{current_user.id}"
+
+    try:
+        generated = await pdf_service.generate_trip_pdf(
+            trip_id=trip.id,
+            company_id=trip.company_id,
+            template_type=canon_tpl,
+            generated_by_name=actor_name,
+            version=next_version,
+            options=payload.model_dump(exclude={"template_type", "force_regenerate"}, exclude_none=True),
+        )
+    except PdfValidationError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    doc_service = DocumentService(db)
+    doc_resp = await doc_service.create_from_bytes(
+        data=generated.pdf_bytes,
+        filename=generated.filename,
+        content_type="application/pdf",
+        uploaded_by=str(current_user.id),
+        company_id=trip.company_id,
+        name=generated.title,
+        category=generated.category,
+        target_type="TRIP",
+        target_id=str(trip.id),
+        trip_id=trip.id,
+        driver_id=trip.driver_id,
+        vehicle_id=trip.vehicle_id,
+        document_number=generated.document_number,
+        verification_code=generated.verification_code,
+        is_generated=True,
+        document_metadata={
+            "template_type": generated.template_type,
+            "lr_number": trip.lr_number,
+            "trip_business_id": trip.trip_id,
+            "generated_by": actor_name,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "options": payload.model_dump(exclude={"force_regenerate"}, exclude_none=True),
+        },
+        document_status="GENERATED",
+    )
+
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=trip.company_id,
+        actor_user=current_user,
+        action="DOCUMENT_GENERATED",
+        category="DOCUMENTS_COMPLIANCE",
+        resource_type="DOCUMENT",
+        resource_id=str(doc_resp.id),
+        resource_name=doc_resp.name,
+        new_value={
+            "trip_id": trip.id,
+            "template_type": generated.template_type,
+            "version": doc_resp.version,
+            "document_number": generated.document_number,
+        },
+    )
+    await db.commit()
+    return doc_resp
+
+
+@router.post("/trips/{trip_id}/documents/upload", status_code=status.HTTP_201_CREATED)
+async def upload_trip_document(
+    trip_id: int,
+    file: UploadFile = File(...),
+    category: str = Form("OTHER"),
+    name: Optional[str] = Form(None),
+    document_number: Optional[str] = Form(None),
+    notes: Optional[str] = Form(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Upload a physical document or photo directly linked to a specific trip."""
+    from models.trip_domain import Trip
+    from models.driver_domain import Driver
+    from services.document_service import DocumentService
+    from services.document_taxonomy import normalize_category_token, resolve_trip_group
+
+    trip = await db.get(Trip, trip_id)
+    if not trip or (current_user.role != UserRole.SUPER_ADMIN and trip.company_id != current_user.company_id):
+        raise HTTPException(status_code=404, detail=f"Trip {trip_id} not found")
+
+    if current_user.role == UserRole.DRIVER:
+        from sqlalchemy import select
+        drv = (
+            await db.execute(select(Driver).where(Driver.user_id == current_user.id))
+        ).scalars().first()
+        if not drv or trip.driver_id != drv.id:
+            raise HTTPException(status_code=403, detail="Drivers can only upload documents to their own assigned trips.")
+    elif current_user.role not in _TRIP_FINANCE_ROLES:
+        # Fallback RBAC check for custom company roles
+        perm_check = require_any_permission("documents.upload", "trips.update")
+        await perm_check(user=current_user, db=db)
+
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="File must have a filename.")
+
+    norm_cat = normalize_category_token(category) or "OTHER"
+    group = resolve_trip_group(norm_cat)
+    doc_service = DocumentService(db)
+    doc_resp = await doc_service.upload_document(
+        file=file,
+        uploaded_by=str(current_user.id),
+        company_id=trip.company_id,
+        name=name or f"{norm_cat.replace('_', ' ').title()} ({trip.trip_id})",
+        category=norm_cat,
+        target_id=str(trip.id),
+        target_type="TRIP",
+        trip_id=trip.id,
+        driver_id=trip.driver_id,
+        vehicle_id=trip.vehicle_id,
+        document_number=document_number.strip() if document_number else None,
+        is_non_expiring=True,
+        non_expiring_justification="Trip operational attachment",
+        non_expiring_authorized_by=f"{current_user.role.value}:{current_user.id}",
+        document_metadata={"notes": notes} if notes else None,
+        document_group=group,
+        document_status="UPLOADED",
+    )
+
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=trip.company_id,
+        actor_user=current_user,
+        action="TRIP_DOCUMENT_UPLOADED",
+        category="DOCUMENTS_COMPLIANCE",
+        resource_type="DOCUMENT",
+        resource_id=str(doc_resp.id),
+        resource_name=doc_resp.name,
+        new_value={"trip_id": trip.id, "category": norm_cat, "group": group},
+    )
+    await db.commit()
+    return doc_resp

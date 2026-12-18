@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import String, Enum, Integer, Boolean, Text, DateTime, ForeignKey, func
+from sqlalchemy import String, Enum, Integer, Boolean, Text, DateTime, ForeignKey, Index, func
 from sqlalchemy.types import JSON
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -43,6 +43,10 @@ class Document(Base):
     Domain model for all documents ingested into FleetGuard.
     """
     __tablename__ = "documents"
+    __table_args__ = (
+        Index("ix_documents_company_trip_current", "company_id", "trip_id", "is_current"),
+        Index("ix_documents_company_target_current", "company_id", "target_type", "target_id", "is_current"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -174,7 +178,95 @@ class Document(Base):
         String(50),
         nullable=True,
         index=True,
-        doc="Type of the associated entity (e.g., vehicle, driver, permit).",
+        doc="Type of the associated entity (e.g., VEHICLE, DRIVER, TRIP, PERMIT_ENTITY).",
+    )
+
+    trip_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("trips.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Direct FK link for trip-centric documents (LR, POD, signatures, invoices, photos).",
+    )
+
+    driver_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("drivers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Direct FK link to Driver when associated with a driver.",
+    )
+
+    vehicle_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("vehicles.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        doc="Direct FK link to Vehicle when associated with a vehicle.",
+    )
+
+    document_group: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+        index=True,
+        doc="Functional group (DISPATCH, FINANCIAL, DRIVER, LOADING, DELIVERY, COMPLIANCE, IDENTITY, ONBOARDING, REGISTRATION, INSURANCE, PERMITS).",
+    )
+
+    file_size: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+        doc="File size in bytes.",
+    )
+
+    checksum_sha256: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        doc="SHA-256 hex digest of stored file bytes for integrity verification.",
+    )
+
+    is_current: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="1",
+        index=True,
+        doc="Whether this row is the latest active version in its revision chain.",
+    )
+
+    superseded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        doc="Timestamp when a newer version superseded this version.",
+    )
+
+    is_generated: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+        doc="True when generated server-side (e.g. LR, Challan, Freight Invoice PDF).",
+    )
+
+    needs_manual_review: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+        index=True,
+        doc="True for legacy misclassified documents whose trip association could not be safely inferred.",
+    )
+
+    verification_code: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+        doc="Server-generated verification token encoded in generated PDF QR codes.",
+    )
+
+    document_status: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+        doc="Workflow state (GENERATED, UPLOADED, CAPTURED, VERIFIED, SUPERSEDED, NEEDS_REVIEW).",
     )
     
     verification_status: Mapped[DocumentVerificationStatus] = mapped_column(

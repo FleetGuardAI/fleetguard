@@ -22,8 +22,19 @@ class DocumentResponse(BaseModel):
     verification_status: DocumentVerificationStatus
     uploaded_by: Optional[str] = None
     company_id: Optional[int] = None
+    name: Optional[str] = None
+    category: Optional[str] = None
     target_type: Optional[str] = None
     target_id: Optional[str] = None
+    trip_id: Optional[int] = None
+    driver_id: Optional[int] = None
+    vehicle_id: Optional[int] = None
+    document_group: Optional[str] = None
+    version: int = 1
+    is_current: bool = True
+    is_generated: bool = False
+    needs_manual_review: bool = False
+    document_status: Optional[str] = None
     rejection_reason: Optional[str] = None
     created_at: datetime
     
@@ -34,18 +45,29 @@ class VerificationRequest(BaseModel):
 
 @router.get("/", response_model=List[DocumentResponse])
 async def list_documents(
+    target_type: Optional[str] = Query(None),
+    needs_manual_review: Optional[bool] = Query(None),
+    current_only: bool = Query(True),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     admin: AdminUser = Depends(require_admin_permission("support.view")),
     db: AsyncSession = Depends(get_db)
 ):
-    result = await db.execute(
-        select(Document)
-        .order_by(Document.created_at.desc())
-        .limit(limit)
-        .offset(offset)
-    )
-    return result.scalars().all()
+    from sqlalchemy import func
+    from services.document_taxonomy import is_trip_specific_category
+
+    stmt = select(Document).order_by(Document.created_at.desc())
+    if current_only:
+        stmt = stmt.where(Document.is_current == True)
+    if target_type:
+        stmt = stmt.where(func.upper(Document.target_type) == target_type.strip().upper())
+    if needs_manual_review is not None:
+        stmt = stmt.where(Document.needs_manual_review == needs_manual_review)
+    result = await db.execute(stmt.limit(limit).offset(offset))
+    rows = list(result.scalars().all())
+    if (target_type or "").strip().upper() == "DRIVER":
+        rows = [d for d in rows if not d.needs_manual_review and not is_trip_specific_category(d.category)]
+    return rows
 
 @router.post("/{doc_id}/approve", response_model=DocumentResponse)
 async def approve_document(

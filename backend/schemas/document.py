@@ -34,6 +34,18 @@ class DocumentBase(BaseModel):
     previous_version_id: Optional[uuid.UUID] = Field(None)
     target_id: Optional[str] = Field(None)
     target_type: Optional[str] = Field(None)
+    trip_id: Optional[int] = Field(None)
+    driver_id: Optional[int] = Field(None)
+    vehicle_id: Optional[int] = Field(None)
+    document_group: Optional[str] = Field(None)
+    file_size: Optional[int] = Field(None)
+    checksum_sha256: Optional[str] = Field(None)
+    is_current: bool = Field(True)
+    superseded_at: Optional[datetime] = Field(None)
+    is_generated: bool = Field(False)
+    needs_manual_review: bool = Field(False)
+    verification_code: Optional[str] = Field(None)
+    document_status: Optional[str] = Field(None)
 
 
 class DocumentCreate(DocumentBase):
@@ -58,6 +70,18 @@ class DocumentUpdate(BaseModel):
     non_expiring_justification: Optional[str] = None
     non_expiring_authorized_by: Optional[str] = None
     document_metadata: Optional[Dict[str, Any]] = None
+    target_id: Optional[str] = None
+    target_type: Optional[str] = None
+    trip_id: Optional[int] = None
+    driver_id: Optional[int] = None
+    vehicle_id: Optional[int] = None
+    document_group: Optional[str] = None
+    file_size: Optional[int] = None
+    checksum_sha256: Optional[str] = None
+    is_current: Optional[bool] = None
+    superseded_at: Optional[datetime] = None
+    needs_manual_review: Optional[bool] = None
+    document_status: Optional[str] = None
 
 
 class DocumentMetadataPatchRequest(BaseModel):
@@ -158,8 +182,66 @@ DOCUMENT_CATEGORIES_MAP: dict[str, list[dict[str, str]]] = {
         {"code": "TRADE_LICENSE", "label": "Trade License", "description": "Municipal trade and logistics license"},
         {"code": "BUSINESS_AUTH", "label": "Business Authorization", "description": "Regional hub or branch business authorization"},
         {"code": "OTHER", "label": "Other", "description": "Other corporate permits and statutory documents"},
-    ]
+    ],
+    "trip": [
+        {"code": "LR", "label": "Lorry Receipt (LR)", "description": "Official B2B dispatch Lorry Receipt PDF"},
+        {"code": "DISPATCH_CHALLAN", "label": "Dispatch / Delivery Challan", "description": "Consignment dispatch and transit challan"},
+        {"code": "FREIGHT_INVOICE", "label": "Tax / Freight Invoice", "description": "Commercial freight billing invoice"},
+        {"code": "EXPENSE_REPORT", "label": "Expense Report", "description": "Itemized trip expenses and approvals report"},
+        {"code": "DRIVER_TRIP_SHEET", "label": "Driver Trip Sheet", "description": "Driver dispatch and route briefing sheet"},
+        {"code": "TRIP_SELFIE", "label": "Trip Start Selfie", "description": "Driver identity & vehicle verification selfie for this trip"},
+        {"code": "DRIVER_SIGNATURE", "label": "Driver Signature", "description": "Driver dispatch/handover signature"},
+        {"code": "LOADING_PHOTO", "label": "Loading Photograph", "description": "Cargo loading photo evidence"},
+        {"code": "LOADING_UNLOADING_REPORT", "label": "Loading & Unloading Report", "description": "Detailed cargo loading/unloading log"},
+        {"code": "POD", "label": "Proof of Delivery (POD)", "description": "Delivery confirmation document or certificate"},
+        {"code": "RECEIVER_SIGNATURE", "label": "Receiver Signature", "description": "Consignee / receiver acknowledgment signature"},
+        {"code": "DELIVERY_PHOTO", "label": "Delivery Photograph", "description": "Delivered cargo proof photograph"},
+        {"code": "TRIP_SUMMARY", "label": "Trip Summary", "description": "End-to-end operational trip completion summary"},
+        {"code": "EWAY_BILL", "label": "E-Way Bill", "description": "GST electronic waybill for interstate/intrastate movement"},
+        {"code": "TRIP_VEHICLE_ATTACHMENT", "label": "Vehicle Trip Attachment", "description": "Weighbridge slip, gate pass, or trip-specific vehicle document"},
+        {"code": "OTHER", "label": "Other Compliance Document", "description": "Other trip-specific compliance or transit document"},
+    ],
 }
+
+
+class DocumentGenerateRequest(BaseModel):
+    """Request payload for server-side generation of trip PDF documents."""
+    template_type: str = Field(..., description="One of LORRY_RECEIPT, DELIVERY_CHALLAN, FREIGHT_INVOICE, POD_CERTIFICATE, TRIP_SUMMARY, LOADING_UNLOADING_REPORT, EXPENSE_REPORT, DRIVER_TRIP_SHEET")
+    payment_terms: Optional[str] = Field(None, description="Paid, To Pay, or To Be Billed")
+    package_quantity: Optional[int] = Field(None, ge=1)
+    weight_unit: Optional[str] = Field("MT", max_length=20)
+    goods_description: Optional[str] = Field(None, max_length=500)
+    gst_rate: Optional[float] = Field(None, ge=0, le=28)
+    notes: Optional[str] = Field(None, max_length=1000)
+    force_regenerate: bool = Field(False, description="Force generating a new version even if current version exists")
+
+
+class DocumentReassignRequest(BaseModel):
+    """Assign a flagged legacy misclassified document to its authoritative trip."""
+    trip_id: int = Field(..., gt=0)
+    category: Optional[str] = Field(None, description="Optional normalized trip document category")
+
+
+class TripDocumentAvailabilityItem(BaseModel):
+    key: str
+    label: str
+    group: str
+    status: str  # GENERATED | UPLOADED | CAPTURED | AVAILABLE | PENDING
+    count: int = 0
+    latest_document_id: Optional[uuid.UUID] = None
+    version: Optional[int] = None
+    can_generate: bool = False
+    template_type: Optional[str] = None
+
+
+class TripDocumentsListResponse(BaseModel):
+    trip_id: int
+    trip_business_id: str
+    lr_number: Optional[str] = None
+    documents: List[DocumentResponse]
+    groups: Dict[str, List[DocumentResponse]]
+    availability: List[TripDocumentAvailabilityItem]
+    supported_templates: List[Dict[str, str]]
 
 
 # --- Permit Entity Schemas ---

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/polyline_decoder.dart';
@@ -43,6 +44,7 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
   List<dynamic> _locationTrail = [];
   Map<String, dynamic>? _verificationBundle;
   Map<String, dynamic>? _settlement;
+  Map<String, dynamic>? _tripDocumentsBundle;
   bool _loadingExtras = false;
   bool _busy = false;
   String? _loadError;
@@ -114,6 +116,9 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
         tripRepo
             .getTripSettlement(_trip.id)
             .catchError((_) => <String, dynamic>{}),
+        tripRepo
+            .getTripDocuments(_trip.id)
+            .catchError((_) => <String, dynamic>{}),
       ]);
       if (!mounted) return;
       setState(() {
@@ -123,6 +128,7 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
         _locationTrail = results[3] as List<dynamic>;
         _verificationBundle = results[4] as Map<String, dynamic>;
         _settlement = results[5] as Map<String, dynamic>;
+        _tripDocumentsBundle = results[6] as Map<String, dynamic>;
       });
       _buildMapGeometry();
     } catch (e) {
@@ -505,7 +511,7 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
           tabs: const [
             Tab(text: 'Overview'),
             Tab(text: 'Route & GPS'),
-            Tab(text: 'POD & Verify'),
+            Tab(text: 'Docs & POD'),
             Tab(text: 'Settlement'),
           ],
         ),
@@ -778,6 +784,45 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
     );
   }
 
+  Future<void> _generateTripPdf(String templateType, {bool forceRegenerate = false}) async {
+    setState(() => _busy = true);
+    try {
+      final doc = await ref.read(ownerTripRepositoryProvider).generateTripDocument(
+            _trip.id,
+            templateType: templateType,
+            forceRegenerate: forceRegenerate,
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${doc['name'] ?? templateType} (v${doc['version'] ?? 1}) generated'),
+          ),
+        );
+      }
+      await _reloadAll();
+      final url = doc['storage_path']?.toString();
+      if (url != null && url.startsWith('http')) {
+        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ApiException.fromDio(e).message),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openDocUrl(String? url) async {
+    if (url == null || url.isEmpty || !url.startsWith('http')) return;
+    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+  }
+
   Widget _buildPodTab() {
     if (_loadingExtras) {
       return const Center(child: CircularProgressIndicator());
@@ -789,10 +834,82 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
         ? Map<String, dynamic>.from(
             _verificationBundle!['settlement_readiness'] as Map)
         : null;
+    final docsList = _tripDocumentsBundle?['documents'] is List
+        ? (_tripDocumentsBundle!['documents'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
+        : <Map<String, dynamic>>[];
+    final lrNo = _tripDocumentsBundle?['lr_number']?.toString() ?? _trip.lrNumber;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
       children: [
+        VahanCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: SectionHeader(
+                      title: lrNo != null ? 'Trip Documents · $lrNo' : 'Trip Documents (${docsList.length})',
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: _busy ? null : () => _generateTripPdf('LORRY_RECEIPT', forceRegenerate: lrNo != null),
+                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                    label: Text(lrNo != null ? 'Regenerate LR' : 'Generate LR'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton(
+                    onPressed: _busy ? null : () => _generateTripPdf('DELIVERY_CHALLAN'),
+                    child: const Text('Challan PDF'),
+                  ),
+                  OutlinedButton(
+                    onPressed: _busy ? null : () => _generateTripPdf('FREIGHT_INVOICE'),
+                    child: const Text('Freight Invoice'),
+                  ),
+                  OutlinedButton(
+                    onPressed: _busy ? null : () => _generateTripPdf('TRIP_SUMMARY'),
+                    child: const Text('Trip Summary'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (docsList.isEmpty)
+                const Text('No documents linked to this trip yet.')
+              else
+                ...docsList.map((d) {
+                  final title = (d['name'] ?? d['original_filename'] ?? 'Document').toString();
+                  final cat = (d['category'] ?? '').toString();
+                  final ver = d['version'] ?? 1;
+                  final status = (d['document_status'] ?? d['verification_status'] ?? 'AVAILABLE').toString();
+                  final url = d['storage_path']?.toString();
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.description_outlined, color: AppColors.primary),
+                    title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                    subtitle: Text('$cat · v$ver · $status', style: const TextStyle(fontSize: 11)),
+                    trailing: url != null && url.startsWith('http')
+                        ? IconButton(
+                            icon: const Icon(Icons.open_in_new, size: 18),
+                            onPressed: () => _openDocUrl(url),
+                          )
+                        : null,
+                  );
+                }),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
         if (readiness != null) ...[
           VahanCard(
             child: Column(

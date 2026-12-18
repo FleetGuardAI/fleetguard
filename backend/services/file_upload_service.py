@@ -8,6 +8,7 @@ import io
 import os
 import re
 import uuid
+import hashlib
 import logging
 import urllib.parse
 from typing import Optional, Tuple, Union, Any
@@ -438,19 +439,40 @@ def detect_mime_from_content(content: bytes) -> Optional[str]:
 
 class MockSupabaseStorage:
     class StorageMock:
+        def __init__(self, store: dict):
+            self._store = store
+            self._bucket = "default"
+
         def from_(self, bucket):
+            self._bucket = bucket
             return self
+
         def upload(self, file, path, file_options):
-            pass
+            data = file if isinstance(file, (bytes, bytearray)) else bytes(file)
+            self._store[(self._bucket, path)] = bytes(data)
+
+        def download(self, path):
+            key = (self._bucket, path)
+            if key not in self._store:
+                raise FileNotFoundError(f"Mock storage object not found: {path}")
+            return self._store[key]
+
         def create_signed_url(self, path, expires_in, **kwargs):
             return {"signedURL": f"https://mock-supabase.com/storage/v1/object/sign/{path}?token=mock"}
+
         def remove(self, paths):
-            pass
+            for p in paths or []:
+                self._store.pop((self._bucket, p), None)
+
         def copy(self, from_path, to_path):
+            src_key = (self._bucket, from_path)
+            if src_key in self._store:
+                self._store[(self._bucket, to_path)] = self._store[src_key]
             return {"Key": to_path}
 
     def __init__(self):
-        self.storage = self.StorageMock()
+        self._objects: dict[tuple[str, str], bytes] = {}
+        self.storage = self.StorageMock(self._objects)
 
 
 class StorageService:
@@ -533,6 +555,40 @@ class StorageService:
         sanitized = "/".join(p for p in clean_parts if p)
         return sanitized if sanitized else "general"
 
+    async def upload_file_with_metadata(
+        self,
+        file: UploadFile,
+        folder: str = "general",
+        filename: Optional[str] = None,
+        company_id: Optional[int] = None,
+    ) -> Tuple[str, int, str]:
+        """Save uploaded file and return (object_path, size_bytes, sha256_hex)."""
+        raw_content = await read_bounded_file(file, MAX_FILE_SIZE_BYTES)
+        sanitized_content, detected_mime = self._validate_and_sanitize(raw_content, file.content_type)
+        safe_ext = MIME_TO_EXT[detected_mime]
+        safe_folder = self._sanitize_folder(folder, company_id=company_id)
+
+        server_filename = f"{uuid.uuid4().hex}{safe_ext}"
+        object_path = f"{safe_folder}/{server_filename}"
+        sha256_hex = hashlib.sha256(sanitized_content).hexdigest()
+        size_bytes = len(sanitized_content)
+
+        try:
+            import asyncio
+            await asyncio.to_thread(
+                self.supabase.storage.from_(self.bucket).upload,
+                file=sanitized_content,
+                path=object_path,
+                file_options={"content-type": detected_mime},
+            )
+            logger.info(f"File stored in Supabase: {object_path} ({size_bytes} bytes)")
+            return object_path, size_bytes, sha256_hex
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to upload to Supabase: {e}")
+            raise HTTPException(status_code=503, detail="Document storage temporarily unavailable. Please retry.")
+
     async def upload_file(
         self,
         file: UploadFile,
@@ -544,14 +600,31 @@ class StorageService:
         Save uploaded file with structural validation and server-controlled filename.
         Returns object path formatted as `{folder}/{uuid}.{ext}`.
         """
-        raw_content = await read_bounded_file(file, MAX_FILE_SIZE_BYTES)
-        sanitized_content, detected_mime = self._validate_and_sanitize(raw_content, file.content_type)
+        object_path, _size, _digest = await self.upload_file_with_metadata(
+            file=file,
+            folder=folder,
+            filename=filename,
+            company_id=company_id,
+        )
+        return object_path
+
+    async def upload_bytes_with_metadata(
+        self,
+        data: bytes,
+        folder: str,
+        filename: Optional[str] = None,
+        content_type: str = "application/octet-stream",
+        company_id: Optional[int] = None,
+    ) -> Tuple[str, int, str]:
+        """Save raw bytes and return (object_path, size_bytes, sha256_hex)."""
+        sanitized_content, detected_mime = self._validate_and_sanitize(data, content_type)
         safe_ext = MIME_TO_EXT[detected_mime]
         safe_folder = self._sanitize_folder(folder, company_id=company_id)
 
-        # Enforce server-controlled UUID filename to prevent arbitrary naming attacks
         server_filename = f"{uuid.uuid4().hex}{safe_ext}"
         object_path = f"{safe_folder}/{server_filename}"
+        sha256_hex = hashlib.sha256(sanitized_content).hexdigest()
+        size_bytes = len(sanitized_content)
 
         try:
             import asyncio
@@ -559,14 +632,14 @@ class StorageService:
                 self.supabase.storage.from_(self.bucket).upload,
                 file=sanitized_content,
                 path=object_path,
-                file_options={"content-type": detected_mime}
+                file_options={"content-type": detected_mime},
             )
-            logger.info(f"File stored in Supabase: {object_path} ({len(sanitized_content)} bytes)")
-            return object_path
+            logger.info(f"Bytes stored in Supabase: {object_path} ({size_bytes} bytes)")
+            return object_path, size_bytes, sha256_hex
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Failed to upload to Supabase: {e}")
+            logger.error(f"Failed to upload bytes to Supabase: {e}")
             raise HTTPException(status_code=503, detail="Document storage temporarily unavailable. Please retry.")
 
     async def upload_bytes(
@@ -578,28 +651,46 @@ class StorageService:
         company_id: Optional[int] = None,
     ) -> str:
         """Save raw bytes with structural validation and server-controlled filename."""
-        sanitized_content, detected_mime = self._validate_and_sanitize(data, content_type)
-        safe_ext = MIME_TO_EXT[detected_mime]
-        safe_folder = self._sanitize_folder(folder, company_id=company_id)
+        object_path, _size, _digest = await self.upload_bytes_with_metadata(
+            data=data,
+            folder=folder,
+            filename=filename,
+            content_type=content_type,
+            company_id=company_id,
+        )
+        return object_path
 
-        server_filename = f"{uuid.uuid4().hex}{safe_ext}"
-        object_path = f"{safe_folder}/{server_filename}"
-
+    def download_bytes(
+        self,
+        object_path: str,
+        expected_company_id: Optional[int] = None,
+    ) -> bytes:
+        """Synchronously download file bytes from storage after tenant/path validation."""
+        if not self._is_valid_storage_path(object_path, expected_company_id=expected_company_id):
+            raise HTTPException(status_code=403, detail="Access denied to invalid or cross-tenant document path.")
         try:
-            import asyncio
-            await asyncio.to_thread(
-                self.supabase.storage.from_(self.bucket).upload,
-                file=sanitized_content,
-                path=object_path,
-                file_options={"content-type": detected_mime}
-            )
-            logger.info(f"Bytes stored in Supabase: {object_path} ({len(sanitized_content)} bytes)")
-            return object_path
+            data = self.supabase.storage.from_(self.bucket).download(object_path.strip())
+            if isinstance(data, bytearray):
+                return bytes(data)
+            if isinstance(data, bytes):
+                return data
+            raise HTTPException(status_code=404, detail="Stored document object not found.")
         except HTTPException:
             raise
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Stored document object not found.")
         except Exception as e:
-            logger.error(f"Failed to upload bytes to Supabase: {e}")
-            raise HTTPException(status_code=503, detail="Document storage temporarily unavailable. Please retry.")
+            logger.error(f"Failed to download {object_path} from storage: {e}")
+            raise HTTPException(status_code=502, detail="Unable to retrieve document from storage.")
+
+    async def download_bytes_async(
+        self,
+        object_path: str,
+        expected_company_id: Optional[int] = None,
+    ) -> bytes:
+        """Async wrapper to download stored bytes safely."""
+        import asyncio
+        return await asyncio.to_thread(self.download_bytes, object_path, expected_company_id)
 
     async def copy_to_company(
         self,

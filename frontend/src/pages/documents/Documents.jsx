@@ -194,6 +194,7 @@ export default function Documents() {
       return [
         { key: 'aadhaar_card', label: 'Aadhaar Card', default_title: 'Driver Aadhaar Card' },
         { key: 'driving_license', label: 'Driving License', default_title: 'Commercial Driving License' },
+        { key: 'driver_selfie', label: 'Driver Profile Selfie', default_title: 'Driver Profile Selfie' },
         { key: 'pan_card', label: 'PAN Card', default_title: 'Driver PAN Card' },
         { key: 'passport', label: 'Passport', default_title: 'Driver Passport' },
         { key: 'voter_id', label: 'Voter ID', default_title: 'Driver Voter ID' },
@@ -231,8 +232,24 @@ export default function Documents() {
       item.employee_id,
     ].filter(Boolean).map(s => String(s).toLowerCase().trim());
 
+    const TRIP_ONLY_CATS = new Set([
+      'LR', 'LORRY_RECEIPT', 'LR_PDF', 'DISPATCH_CHALLAN', 'DELIVERY_CHALLAN', 'CHALLAN',
+      'DRIVER_TRIP_SHEET', 'FREIGHT_INVOICE', 'TAX_INVOICE', 'INVOICE', 'RECEIPT',
+      'EXPENSE_REPORT', 'TRIP_SELFIE', 'DRIVER_SIGNATURE', 'SIGNATURE', 'RECEIVER_SIGNATURE',
+      'CUSTOMER_SIGNATURE', 'POD', 'POD_CERTIFICATE', 'POD_PDF', 'PROOF_OF_DELIVERY',
+      'POD_PHOTO', 'DELIVERY_PHOTO', 'DELIVERY_PHOTOS', 'LOADING_PHOTO', 'LOADING_PHOTOS',
+      'UNLOADING_PHOTO', 'LOADING_REPORT', 'LOADING_UNLOADING_REPORT', 'TRIP_SUMMARY',
+      'EWAY_BILL', 'E_WAY_BILL', 'TRIP_VEHICLE_ATTACHMENT', 'TRIP_DOCUMENT',
+    ]);
+
     return allDocs.filter(d => {
       const docType = (d.target_type || '').toLowerCase().trim();
+      if (type === 'driver') {
+        const catNorm = (d.category || '').trim().toUpperCase().replace(/[\s\-/]+/g, '_');
+        if (d.trip_id || d.needs_manual_review || TRIP_ONLY_CATS.has(catNorm)) {
+          return false;
+        }
+      }
       const typeMatch = (docType === type) ||
         ((type === 'permit' || type === 'permit_entity' || type === 'company') &&
          (docType === 'permit' || docType === 'permit_entity' || docType === 'company'));

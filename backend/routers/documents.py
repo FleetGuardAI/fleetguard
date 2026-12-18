@@ -5,13 +5,14 @@ Exposes endpoints for the Document Ingestion Framework.
 Allows clients to upload documents and query their processing status.
 """
 
+import os
 import json
 import uuid
 from typing import Optional, Dict, Any
 from datetime import datetime, timedelta, timezone
 import random
 
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Query, status, Request
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Query, Response, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 import logging
 
@@ -30,6 +31,7 @@ from schemas.document import (
     DocumentVerifyRequest,
     DocumentExpiryConfigUpdate,
     DocumentExpiryConfigResponse,
+    DocumentReassignRequest,
     DOCUMENT_CATEGORIES_MAP,
     CategoriesResponse,
     CategoryItem,
@@ -38,6 +40,7 @@ from schemas.document import (
     PermitEntityResponse,
 )
 from services.document_service import DocumentService, DocumentNotFound, enrich_document_response
+from services.document_taxonomy import is_trip_specific_category, resolve_document_group
 from services.document_expiry_service import (
     DocumentExpiryService,
     validate_expiry_or_raise,
@@ -53,6 +56,7 @@ from sqlalchemy import select, desc, or_, and_, func
 from models.driver_domain import Driver, VerificationStatus
 from models.vehicle_domain import Vehicle
 from models.permit_entity import PermitEntity
+from models.trip_domain import Trip
 
 router = APIRouter(
     prefix="/api/v1/documents",
@@ -106,6 +110,8 @@ async def get_document_categories(
             norm_type = "vehicle"
         elif norm_type in ("drivers", "driver"):
             norm_type = "driver"
+        elif norm_type in ("trips", "trip"):
+            norm_type = "trip"
         
         categories = DOCUMENT_CATEGORIES_MAP.get(norm_type, DOCUMENT_CATEGORIES_MAP["vehicle"])
         return {norm_type: [CategoryItem(**c) for c in categories]}
@@ -361,14 +367,15 @@ async def upload_document(
     metadata: Optional[str] = Form(None),
     target_id: Optional[str] = Form(None),
     target_type: Optional[str] = Form(None),
+    trip_id: Optional[int] = Form(None),
     service: DocumentService = Depends(get_document_service),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
     Upload a physical document to the authoritative repository.
-    Enforces mandatory expiry_date (HTTP 422 if omitted) unless an authorized
-    admin explicitly marks is_non_expiring=True with written justification.
+    Enforces strict separation between permanent Driver documents and Trip documents,
+    plus mandatory expiry_date on Vehicle/Driver/Permit compliance docs.
     """
     if not file.filename:
         raise HTTPException(
@@ -376,12 +383,33 @@ async def upload_document(
             detail="File must have a filename."
         )
 
+    user_id_str = str(current_user.id)
+    norm_target_type = target_type.strip().upper() if target_type else None
+    norm_cat = category.strip() if category else None
+
+    if trip_id is not None:
+        norm_target_type = "TRIP"
+        target_id = str(trip_id)
+
+    # Reject placing trip-specific artifacts (LR, POD, signatures, invoices, delivery photos) under DRIVER
+    if norm_target_type == "DRIVER" and is_trip_specific_category(norm_cat):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Trip-specific documents (LR, POD, signatures, delivery photos, invoices) must be linked to a trip (target_type='TRIP' / trip_id), not a driver profile.",
+        )
+
+    effective_non_expiring = bool(is_non_expiring)
+    effective_justification = non_expiring_justification
+    if norm_target_type == "TRIP" and not expiry_date:
+        effective_non_expiring = True
+        effective_justification = effective_justification or "Trip operational document"
+
     norm_expiry, norm_issue = validate_expiry_or_raise(
         expiry_date=expiry_date,
         issue_date=issue_date,
-        is_non_expiring=is_non_expiring,
-        non_expiring_justification=non_expiring_justification,
-        user_role=current_user.role,
+        is_non_expiring=effective_non_expiring,
+        non_expiring_justification=effective_justification,
+        user_role=current_user.role if norm_target_type != "TRIP" else UserRole.COMPANY_ADMIN,
     )
 
     parsed_meta: Optional[Dict[str, Any]] = None
@@ -393,22 +421,26 @@ async def upload_document(
         except json.JSONDecodeError:
             raise HTTPException(status_code=422, detail="Invalid JSON in document metadata field.")
 
-    user_id_str = str(current_user.id)
-    norm_target_type = target_type.strip().upper() if target_type else None
-    norm_cat = category.strip() if category else None
-
     if current_user.role == UserRole.DRIVER:
         drv_res = await db.execute(select(Driver).where(Driver.user_id == current_user.id))
         own_driver = drv_res.scalar_one_or_none()
         if not own_driver:
             raise HTTPException(status_code=403, detail="No driver profile linked to user.")
-        if norm_target_type and norm_target_type != "DRIVER":
-            raise HTTPException(status_code=403, detail="Drivers can only upload documents for their own driver profile.")
-        if target_id and str(target_id) != str(own_driver.id):
-            raise HTTPException(status_code=403, detail="Drivers cannot upload documents for another driver.")
-        norm_target_type = "DRIVER"
-        target_id = str(own_driver.id)
+        if norm_target_type == "TRIP":
+            if not target_id or not str(target_id).isdigit():
+                raise HTTPException(status_code=400, detail="Valid trip_id is required for trip documents.")
+            trp = await db.get(Trip, int(target_id))
+            if not trp or trp.company_id != own_driver.company_id or trp.driver_id != own_driver.id:
+                raise HTTPException(status_code=403, detail="Drivers can only upload documents to their own assigned trips.")
+        else:
+            if norm_target_type and norm_target_type != "DRIVER":
+                raise HTTPException(status_code=403, detail="Drivers can only upload documents for their own driver profile or assigned trips.")
+            if target_id and str(target_id) != str(own_driver.id):
+                raise HTTPException(status_code=403, detail="Drivers cannot upload documents for another driver.")
+            norm_target_type = "DRIVER"
+            target_id = str(own_driver.id)
 
+    resolved_trip_id = int(target_id) if (norm_target_type == "TRIP" and target_id and str(target_id).isdigit()) else trip_id
     if target_id and norm_target_type and str(target_id).isdigit() and current_user.role != UserRole.SUPER_ADMIN:
         tid = int(target_id)
         if norm_target_type == "DRIVER":
@@ -419,6 +451,10 @@ async def upload_document(
             veh = await db.get(Vehicle, tid)
             if not veh or veh.company_id != current_user.company_id:
                 raise HTTPException(status_code=403, detail="Target vehicle does not belong to your company")
+        elif norm_target_type == "TRIP":
+            trp = await db.get(Trip, tid)
+            if not trp or trp.company_id != current_user.company_id:
+                raise HTTPException(status_code=403, detail="Target trip does not belong to your company")
     try:
         doc_resp = await service.upload_document(
             file=file,
@@ -430,12 +466,13 @@ async def upload_document(
             document_number=document_number.strip() if document_number else None,
             issue_date=norm_issue,
             issuing_authority=issuing_authority.strip() if issuing_authority else None,
-            is_non_expiring=is_non_expiring,
-            non_expiring_justification=non_expiring_justification.strip() if non_expiring_justification else None,
-            non_expiring_authorized_by=f"{current_user.role.value}:{current_user.id}" if is_non_expiring else None,
+            is_non_expiring=effective_non_expiring,
+            non_expiring_justification=effective_justification.strip() if effective_justification else None,
+            non_expiring_authorized_by=f"{current_user.role.value}:{current_user.id}" if effective_non_expiring else None,
             document_metadata=parsed_meta,
             target_id=target_id,
             target_type=norm_target_type,
+            trip_id=resolved_trip_id,
         )
 
         # Propagate expiry & URL to linked domain model (Vehicle / Driver / PermitEntity)
@@ -565,6 +602,56 @@ async def update_document_metadata(
     )
 
 
+async def _assert_driver_document_access(
+    db: AsyncSession,
+    current_user: User,
+    doc: Any,
+) -> None:
+    """Enforce strict driver scoping for single-document access (own KYC or own assigned trip)."""
+    if current_user.role != UserRole.DRIVER:
+        return
+    user_id_str = str(current_user.id)
+    driver_res = await db.execute(select(Driver).where(Driver.user_id == current_user.id))
+    driver = driver_res.scalar_one_or_none()
+    allowed_targets = {user_id_str}
+    allowed_uploaders = {user_id_str}
+    if driver:
+        allowed_targets.add(str(driver.id))
+        allowed_uploaders.add(f"driver_{driver.id}")
+
+    is_owner = (doc.uploaded_by in allowed_uploaders)
+    is_driver_target = ((doc.target_type or "").lower() == "driver" and doc.target_id in allowed_targets)
+    is_assigned_trip = False
+    if getattr(doc, "trip_id", None) and driver:
+        trp = await db.get(Trip, doc.trip_id)
+        if trp and trp.company_id == driver.company_id and trp.driver_id == driver.id:
+            is_assigned_trip = True
+    if not (is_owner or is_driver_target or is_assigned_trip):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Drivers can only access their own documents or assigned trip documents.",
+        )
+
+
+@router.get(
+    "/manual-review/queue",
+    response_model=list[DocumentResponse],
+    summary="List legacy documents flagged for manual trip assignment",
+)
+async def list_manual_review_documents(
+    service: DocumentService = Depends(get_document_service),
+    current_user: User = Depends(require_permission("documents.view")),
+):
+    company_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
+    return await service.list_documents(
+        company_id=company_id,
+        needs_manual_review=True,
+        include_superseded=False,
+        exclude_trip_from_driver=False,
+        limit=200,
+    )
+
+
 @router.get(
     "/{document_id}",
     response_model=DocumentResponse,
@@ -578,31 +665,209 @@ async def get_document(
 ):
     """Retrieve metadata and signed URL of a specific document."""
     try:
-        doc = await service.get_document(document_id, company_id=current_user.company_id)
-
-        # FG-SEC-028: Prevent Horizontal IDOR across drivers (case-insensitive target_type)
-        if current_user.role == UserRole.DRIVER:
-            user_id_str = str(current_user.id)
-            driver_res = await db.execute(select(Driver).where(Driver.user_id == current_user.id))
-            driver = driver_res.scalar_one_or_none()
-            allowed_targets = [user_id_str]
-            if driver:
-                allowed_targets.append(str(driver.id))
-
-            is_owner = (doc.uploaded_by == user_id_str)
-            is_target = ((doc.target_type or "").lower() == "driver" and doc.target_id in allowed_targets)
-            if not (is_owner or is_target):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied: Drivers can only access their own documents."
-                )
-
+        company_scope = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+        doc = await service.get_document(document_id, company_id=company_scope)
+        await _assert_driver_document_access(db, current_user, doc)
         return doc
     except DocumentNotFound as e:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(e),
         )
+
+
+@router.get(
+    "/{document_id}/preview",
+    summary="Stream authenticated document inline for preview",
+)
+async def preview_document(
+    document_id: uuid.UUID,
+    service: DocumentService = Depends(get_document_service),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(_require_documents_read_or_driver_self),
+):
+    """Stream document bytes inline after strict multi-tenant and RBAC verification."""
+    try:
+        company_scope = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+        doc, content = await service.download_document_bytes(document_id, company_id=company_scope)
+        await _assert_driver_document_access(db, current_user, doc)
+        safe_name = os.path.basename(doc.original_filename or f"document_{document_id}").replace('"', "")
+        return Response(
+            content=content,
+            media_type=doc.mime_type or "application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{safe_name}"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    except DocumentNotFound as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.get(
+    "/{document_id}/download",
+    summary="Download document as attachment with audit logging",
+)
+async def download_document(
+    document_id: uuid.UUID,
+    service: DocumentService = Depends(get_document_service),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(_require_documents_read_or_driver_self),
+):
+    """Download document bytes with Content-Disposition attachment and audit trail."""
+    try:
+        company_scope = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+        doc, content = await service.download_document_bytes(document_id, company_id=company_scope)
+        await _assert_driver_document_access(db, current_user, doc)
+        if doc.company_id:
+            from services.audit_service import record_audit_event
+            await record_audit_event(
+                db,
+                company_id=doc.company_id,
+                actor_user=current_user,
+                action="DOCUMENT_DOWNLOADED",
+                category="DOCUMENTS_COMPLIANCE",
+                resource_type="DOCUMENT",
+                resource_id=str(doc.id),
+                resource_name=doc.name or doc.original_filename,
+                new_value={"category": doc.category, "version": doc.version, "trip_id": doc.trip_id},
+            )
+            await db.commit()
+        safe_name = os.path.basename(doc.original_filename or f"document_{document_id}").replace('"', "")
+        return Response(
+            content=content,
+            media_type=doc.mime_type or "application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_name}"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    except DocumentNotFound as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.get(
+    "/{document_id}/versions",
+    response_model=list[DocumentResponse],
+    summary="Get document version history",
+)
+async def get_document_versions(
+    document_id: uuid.UUID,
+    service: DocumentService = Depends(get_document_service),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(_require_documents_read_or_driver_self),
+):
+    """Return full version history (newest first) for a document."""
+    try:
+        company_scope = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+        anchor = await service.get_document(document_id, company_id=company_scope)
+        await _assert_driver_document_access(db, current_user, anchor)
+        return await service.get_document_versions(document_id, company_id=company_scope)
+    except DocumentNotFound as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/{document_id}/replace",
+    response_model=DocumentResponse,
+    summary="Replace an attachment while preserving previous versions",
+)
+async def replace_document(
+    document_id: uuid.UUID,
+    file: UploadFile = File(...),
+    notes: Optional[str] = Form(None),
+    service: DocumentService = Depends(get_document_service),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_permission("documents.upload")),
+):
+    """Upload a new file version superseding this document without deleting previous versions."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Replacement file must have a filename.")
+    try:
+        company_scope = None if current_user.role == UserRole.SUPER_ADMIN else current_user.company_id
+        new_doc = await service.replace_document(
+            document_id=document_id,
+            file=file,
+            uploaded_by=str(current_user.id),
+            company_id=company_scope,
+            notes=notes,
+        )
+        if new_doc.company_id:
+            from services.audit_service import record_audit_event
+            await record_audit_event(
+                db,
+                company_id=new_doc.company_id,
+                actor_user=current_user,
+                action="DOCUMENT_REPLACED",
+                category="DOCUMENTS_COMPLIANCE",
+                resource_type="DOCUMENT",
+                resource_id=str(new_doc.id),
+                resource_name=new_doc.name or new_doc.original_filename,
+                new_value={"previous_version_id": str(new_doc.previous_version_id), "version": new_doc.version},
+            )
+        await db.commit()
+        return new_doc
+    except DocumentNotFound as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/{document_id}/reassign-trip",
+    response_model=DocumentResponse,
+    summary="Assign a legacy manual-review document to its authoritative trip",
+)
+async def reassign_document_to_trip(
+    document_id: uuid.UUID,
+    payload: DocumentReassignRequest,
+    service: DocumentService = Depends(get_document_service),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_permission("documents.upload")),
+):
+    """Safely associate a flagged legacy document with a tenant-owned trip."""
+    doc = await db.get(Document, document_id)
+    if not doc or (current_user.role != UserRole.SUPER_ADMIN and doc.company_id != current_user.company_id):
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    trip = await db.get(Trip, payload.trip_id)
+    if not trip or (current_user.role != UserRole.SUPER_ADMIN and trip.company_id != current_user.company_id):
+        raise HTTPException(status_code=404, detail="Target trip not found")
+    if doc.company_id and trip.company_id != doc.company_id:
+        raise HTTPException(status_code=403, detail="Cross-tenant trip assignment denied")
+
+    new_cat = payload.category.strip() if payload.category else (doc.category or "OTHER")
+    doc.trip_id = trip.id
+    doc.target_type = "TRIP"
+    doc.target_id = str(trip.id)
+    doc.category = new_cat
+    doc.document_group = resolve_document_group("TRIP", new_cat)
+    doc.needs_manual_review = False
+    doc.document_status = "UPLOADED"
+    meta = dict(doc.document_metadata) if isinstance(doc.document_metadata, dict) else {}
+    meta["manually_reassigned_by"] = str(current_user.id)
+    meta["manually_reassigned_at"] = datetime.now(timezone.utc).isoformat()
+    doc.document_metadata = meta
+    db.add(doc)
+
+    if doc.company_id:
+        from services.audit_service import record_audit_event
+        await record_audit_event(
+            db,
+            company_id=doc.company_id,
+            actor_user=current_user,
+            action="DOCUMENT_REASSIGNED_TO_TRIP",
+            category="DOCUMENTS_COMPLIANCE",
+            resource_type="DOCUMENT",
+            resource_id=str(doc.id),
+            resource_name=doc.name or doc.original_filename,
+            new_value={"trip_id": trip.id, "category": new_cat},
+        )
+    await db.commit()
+    await db.refresh(doc)
+    from services.file_upload_service import storage_service
+    signed_url = storage_service.create_signed_url(doc.storage_path, expected_company_id=doc.company_id)
+    return enrich_document_response(doc, signed_url)
 
 
 @router.get(
@@ -614,9 +879,13 @@ async def list_documents(
     storage_status: Optional[DocumentStorageStatus] = None,
     target_type: Optional[str] = None,
     target_id: Optional[str] = None,
+    trip_id: Optional[int] = None,
     category: Optional[str] = None,
+    document_group: Optional[str] = None,
     expiry_status: Optional[str] = None,
     verification_status: Optional[str] = None,
+    include_superseded: bool = False,
+    needs_manual_review: Optional[bool] = None,
     search: Optional[str] = None,
     limit: int = 1000,
     offset: int = 0,
@@ -626,7 +895,8 @@ async def list_documents(
 ):
     """
     List documents with multi-tenant filtering, case-insensitive matching,
-    expiry status computation, and automatic reconciliation with vehicle and driver documents.
+    strict separation between permanent Driver documents and Trip documents,
+    expiry status computation, and legacy vehicle/driver reconciliation.
     """
     company_id = current_user.company_id if current_user.role != UserRole.SUPER_ADMIN else None
 
@@ -648,7 +918,12 @@ async def list_documents(
         driver_target_ids=driver_target_ids,
         target_type=target_type,
         target_id=target_id,
+        trip_id=trip_id,
         category=category,
+        document_group=document_group,
+        include_superseded=include_superseded,
+        needs_manual_review=needs_manual_review,
+        exclude_trip_from_driver=True,
         limit=limit,
         offset=offset,
     ))
@@ -753,7 +1028,7 @@ async def list_documents(
                 ("license_back_url", "Driving License", "Driving License Back", None),
                 ("aadhaar_front_url", "Aadhaar Card", "Aadhaar Front", None),
                 ("aadhaar_back_url", "Aadhaar Card", "Aadhaar Back", None),
-                ("selfie_url", "Medical Fitness Certificate", "Driver Selfie & Medical Verification", None),
+                ("selfie_url", "Driver Selfie", "Driver Profile Selfie", None),
             ]
 
             for drv in drivers:

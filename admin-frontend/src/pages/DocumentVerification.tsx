@@ -10,8 +10,15 @@ interface Document {
   verification_status: string;
   uploaded_by: string | null;
   company_id: number | null;
+  name?: string | null;
+  category?: string | null;
   target_type: string | null;
   target_id: string | null;
+  trip_id?: number | null;
+  version?: number;
+  is_generated?: boolean;
+  needs_manual_review?: boolean;
+  document_status?: string | null;
   rejection_reason: string | null;
   created_at: string;
 }
@@ -21,16 +28,23 @@ export default function DocumentVerification() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const [entityFilter, setEntityFilter] = useState<'ALL' | 'DRIVER' | 'VEHICLE' | 'TRIP' | 'MANUAL_REVIEW'>('ALL');
   
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [rejectingDocId, setRejectingDocId] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
 
-  const fetchDocuments = async () => {
+  const fetchDocuments = async (filterVal = entityFilter) => {
     setLoading(true);
     setError('');
     try {
-      const response = await api.get('/documents');
+      const params: Record<string, any> = {};
+      if (filterVal === 'MANUAL_REVIEW') {
+        params.needs_manual_review = true;
+      } else if (filterVal !== 'ALL') {
+        params.target_type = filterVal;
+      }
+      const response = await api.get('/documents', { params });
       setDocuments(response.data);
     } catch (err: any) {
       console.error("Document verification fetch failed", {
@@ -45,8 +59,8 @@ export default function DocumentVerification() {
   };
 
   useEffect(() => {
-    fetchDocuments();
-  }, []);
+    fetchDocuments(entityFilter);
+  }, [entityFilter]);
 
   const handleApprove = async (id: string) => {
     if (!window.confirm("Are you sure you want to approve this document?")) return;
@@ -89,6 +103,8 @@ export default function DocumentVerification() {
 
   const filteredDocs = documents.filter(d => 
     d.original_filename.toLowerCase().includes(search.toLowerCase()) || 
+    (d.name && d.name.toLowerCase().includes(search.toLowerCase())) ||
+    (d.category && d.category.toLowerCase().includes(search.toLowerCase())) ||
     (d.target_type && d.target_type.toLowerCase().includes(search.toLowerCase()))
   );
 
@@ -105,23 +121,39 @@ export default function DocumentVerification() {
     <div className="space-y-6">
       <div className="flex justify-between items-center">
         <h1 className="text-2xl font-bold text-slate-900">Document Verification</h1>
-        <button onClick={fetchDocuments} className="flex items-center gap-2 bg-white border border-slate-300 text-slate-700 px-4 py-2 rounded-lg font-medium hover:bg-slate-50 transition shadow-sm">
+        <button onClick={() => fetchDocuments()} className="flex items-center gap-2 bg-white border border-slate-300 text-slate-700 px-4 py-2 rounded-lg font-medium hover:bg-slate-50 transition shadow-sm">
           <RefreshCw size={18} />
           Refresh
         </button>
       </div>
 
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-        <div className="p-4 border-b border-slate-200 bg-slate-50 flex gap-4 items-center">
-          <div className="relative flex-1 max-w-md">
+        <div className="p-4 border-b border-slate-200 bg-slate-50 flex flex-wrap gap-4 items-center justify-between">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
             <input 
               type="text" 
-              placeholder="Search documents by filename or type..." 
+              placeholder="Search documents by filename, category or entity..." 
               value={search}
               onChange={e => setSearch(e.target.value)}
               className="w-full pl-10 pr-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-white"
             />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(['ALL', 'DRIVER', 'VEHICLE', 'TRIP', 'MANUAL_REVIEW'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setEntityFilter(tab)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                  entityFilter === tab
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                {tab === 'ALL' ? 'All' : tab === 'MANUAL_REVIEW' ? 'Needs Review' : tab}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -134,7 +166,7 @@ export default function DocumentVerification() {
           <div className="p-12 text-center">
             <AlertCircle className="mx-auto h-12 w-12 text-red-400 mb-3" />
             <p className="text-red-600 font-medium">{error}</p>
-            <button onClick={fetchDocuments} className="mt-4 text-emerald-600 hover:underline">Try again</button>
+            <button onClick={() => fetchDocuments()} className="mt-4 text-emerald-600 hover:underline">Try again</button>
           </div>
         ) : filteredDocs.length === 0 ? (
           <div className="p-12 text-center text-slate-500">
@@ -163,8 +195,12 @@ export default function DocumentVerification() {
                           <FileText size={20} />
                         </div>
                         <div>
-                          <p className="font-semibold text-slate-800">{doc.original_filename}</p>
-                          <p className="text-slate-500 text-xs">{doc.mime_type}</p>
+                          <p className="font-semibold text-slate-800">{doc.name || doc.original_filename}</p>
+                          <p className="text-slate-500 text-xs">
+                            {doc.category || doc.mime_type}
+                            {doc.version ? ` · v${doc.version}` : ''}
+                            {doc.needs_manual_review ? ' · Needs Trip Link Review' : ''}
+                          </p>
                         </div>
                       </div>
                     </td>

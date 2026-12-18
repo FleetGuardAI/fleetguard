@@ -355,10 +355,10 @@ async def upload_trip_start_selfie(
     if not vehicle or vehicle.company_id != driver.company_id:
         raise HTTPException(status_code=400, detail="Assigned vehicle not found")
 
-    # Upload selfie scoped to company
-    url = await storage_service.upload_file(
+    # Upload selfie scoped to company & trip
+    url, file_size, sha256_hex = await storage_service.upload_file_with_metadata(
         file=file,
-        folder=f"trips/{trip_id}/selfies",
+        folder=f"trips/{trip_id}/driver",
         company_id=driver.company_id,
     )
 
@@ -373,6 +373,37 @@ async def upload_trip_start_selfie(
         verification_status="COMPLETED"
     )
     db.add(selfie_record)
+
+    # Link into centralized Trip Documents repository
+    import uuid
+    from models.document import Document, DocumentStorageStatus, DocumentVerificationStatus
+    selfie_doc = Document(
+        id=uuid.uuid4(),
+        original_filename=file.filename or f"trip_{trip.id}_start_selfie.jpg",
+        mime_type=file.content_type or "image/jpeg",
+        storage_path=url,
+        status=DocumentStorageStatus.AVAILABLE,
+        verification_status=DocumentVerificationStatus.APPROVED,
+        uploaded_by=f"driver_{driver.id}",
+        company_id=driver.company_id,
+        name=f"Trip Start Selfie ({trip.trip_id})",
+        category="TRIP_SELFIE",
+        is_non_expiring=True,
+        non_expiring_justification="Trip start driver identity verification",
+        target_id=str(trip.id),
+        target_type="TRIP",
+        trip_id=trip.id,
+        driver_id=driver.id,
+        vehicle_id=vehicle.id,
+        document_group="DRIVER",
+        file_size=file_size,
+        checksum_sha256=sha256_hex,
+        is_current=True,
+        is_generated=False,
+        needs_manual_review=False,
+        document_status="CAPTURED",
+    )
+    db.add(selfie_doc)
     
     trip.start_selfie_url = url
     await db.commit()

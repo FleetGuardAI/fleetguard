@@ -1088,40 +1088,66 @@ async def register_driver_profile(
 
 @router.post("/upload-document")
 async def upload_document(
-    document_type: str = Form(..., description="license_front, license_back, aadhaar_front, aadhaar_back, selfie"),
+    document_type: str = Form(..., description="license_front, license_back, aadhaar_front, aadhaar_back, selfie, signature, pod_photo, invoice, receipt"),
     file: UploadFile = File(...),
     expiry_date: Optional[str] = Form(None),
     is_non_expiring: bool = Form(False),
     non_expiring_justification: Optional[str] = Form(None),
     document_number: Optional[str] = Form(None),
+    trip_id: Optional[int] = Form(None, description="Required for trip/POD artifacts (signature, pod_photo, invoice, receipt, trip selfie)"),
     driver: Driver = Depends(get_onboarding_driver),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Upload a driver document (license, aadhaar, selfie).
-    Enforces expiry date on expiring driver KYC documents (driving license) and uses
-    UnifiedPipelineService to upload, OCR, and store metadata + expiry tracking.
+    Upload a driver KYC document or trip-specific delivery/POD artifact.
+    Strictly separates permanent driver KYC records (target_type='DRIVER') from
+    trip artifacts (target_type='TRIP' or 'TRIP_PENDING').
     """
     try:
-        logger.info(f"[UPLOAD DEBUG] doc upload type={document_type} driver={driver.id}")
+        logger.info(f"[UPLOAD DEBUG] doc upload type={document_type} driver={driver.id} trip_id={trip_id}")
 
-        # Validate document type
         kyc_types = ["license_front", "license_back", "aadhaar_front", "aadhaar_back", "selfie"]
         pod_types = ["signature", "pod_photo", "invoice", "receipt"]
         valid_types = kyc_types + pod_types
         if document_type not in valid_types:
             raise HTTPException(400, f"Invalid document type. Must be one of: {valid_types}")
 
-        if document_type in pod_types:
-            logger.info(f"[POD UPLOAD] Fast-track direct storage starting for {document_type} (driver {driver.id})")
+        is_trip_artifact = (document_type in pod_types) or (document_type == "selfie" and trip_id is not None)
+        if is_trip_artifact:
+            from models.trip_domain import Trip
+            from models.document import Document, DocumentStorageStatus, DocumentVerificationStatus
+            from services.document_taxonomy import resolve_storage_folder, resolve_trip_group
+
+            cat_map = {
+                "signature": "RECEIVER_SIGNATURE",
+                "pod_photo": "DELIVERY_PHOTO",
+                "invoice": "INVOICE",
+                "receipt": "RECEIPT",
+                "selfie": "TRIP_SELFIE",
+            }
+            canon_cat = cat_map.get(document_type, document_type.upper())
+
+            validated_trip_id: Optional[int] = None
+            if trip_id is not None:
+                trip = await db.get(Trip, trip_id)
+                if not trip or trip.company_id != driver.company_id or trip.driver_id != driver.id:
+                    raise HTTPException(403, "Cannot upload trip artifact for an unassigned or invalid trip.")
+                validated_trip_id = trip.id
+
+            folder = (
+                resolve_storage_folder("TRIP", str(validated_trip_id), canon_cat)
+                if validated_trip_id is not None
+                else f"trips/staging_driver_{driver.id}"
+            )
+
             import os
             ext = os.path.splitext(file.filename or "")[1].lower() or ".png"
             if ext == ".jpeg":
                 ext = ".jpg"
             storage_filename = f"{uuid.uuid4().hex}{ext}"
-            storage_path = await storage_service.upload_file(
+            storage_path, file_size, sha256_hex = await storage_service.upload_file_with_metadata(
                 file=file,
-                folder="pod",
+                folder=folder,
                 filename=storage_filename,
                 company_id=driver.company_id,
             )
@@ -1129,34 +1155,47 @@ async def upload_document(
                 storage_path, expected_company_id=driver.company_id
             ) or storage_path
 
-            # Lightweight Document record creation
-            try:
-                from models.document import Document, DocumentStorageStatus, DocumentVerificationStatus
-                doc_record = Document(
-                    id=uuid.uuid4(),
-                    original_filename=file.filename or f"{document_type}{ext}",
-                    mime_type=file.content_type or ("image/jpeg" if ext == ".jpg" else "image/png"),
-                    storage_path=storage_path,
-                    status=DocumentStorageStatus.AVAILABLE,
-                    verification_status=DocumentVerificationStatus.APPROVED,
-                    uploaded_by=f"driver_{driver.id}",
-                    company_id=driver.company_id,
-                    category=document_type,
-                    target_id=str(driver.id),
-                    target_type="DRIVER",
-                )
-                db.add(doc_record)
-                await db.commit()
-            except Exception as e:
-                logger.warning(f"[POD UPLOAD] Notice saving doc record: {e}")
+            doc_record = Document(
+                id=uuid.uuid4(),
+                original_filename=file.filename or f"{canon_cat.lower()}{ext}",
+                mime_type=file.content_type or ("image/jpeg" if ext == ".jpg" else "image/png"),
+                storage_path=storage_path,
+                status=DocumentStorageStatus.AVAILABLE,
+                verification_status=DocumentVerificationStatus.APPROVED,
+                uploaded_by=f"driver_{driver.id}",
+                company_id=driver.company_id,
+                name=f"{canon_cat.replace('_', ' ').title()}",
+                category=canon_cat,
+                is_non_expiring=True,
+                non_expiring_justification="Trip delivery/POD operational evidence",
+                target_id=str(validated_trip_id) if validated_trip_id is not None else None,
+                target_type="TRIP" if validated_trip_id is not None else "TRIP_PENDING",
+                trip_id=validated_trip_id,
+                driver_id=driver.id,
+                document_group=resolve_trip_group(canon_cat),
+                file_size=file_size,
+                checksum_sha256=sha256_hex,
+                is_current=True,
+                is_generated=False,
+                needs_manual_review=False,
+                document_status=(
+                    ("CAPTURED" if "SIGNATURE" in canon_cat or canon_cat == "TRIP_SELFIE" else "UPLOADED")
+                    if validated_trip_id is not None
+                    else "PENDING_TRIP_LINK"
+                ),
+            )
+            db.add(doc_record)
+            await db.commit()
 
-            logger.info(f"[POD UPLOAD] Fast-track finished for {document_type} -> {storage_path}")
+            logger.info(f"[TRIP ARTIFACT UPLOAD] {canon_cat} stored -> {storage_path} (trip={validated_trip_id})")
             return {
                 "message": f"{document_type} uploaded successfully",
                 "url": signed_url,
                 "raw_path": storage_path,
+                "document_id": str(doc_record.id),
+                "trip_id": validated_trip_id,
                 "verification_status": driver.verification_status.value if driver.verification_status else None,
-                "extracted_fields": None
+                "extracted_fields": None,
             }
 
         from services.unified_pipeline_service import UnifiedPipelineService
@@ -1285,14 +1324,23 @@ async def get_my_documents(
     """
     from models.document import Document
     from services.file_upload_service import storage_service
+    from services.document_taxonomy import is_trip_specific_category
 
     result = await db.execute(
         select(Document)
-        .where(Document.target_id == str(driver.id))
-        .where(Document.target_type == "DRIVER")
+        .where(
+            Document.target_id == str(driver.id),
+            Document.target_type == "DRIVER",
+            Document.trip_id.is_(None),
+            Document.needs_manual_review == False,
+            Document.is_current == True,
+        )
         .order_by(desc(Document.created_at))
     )
-    all_docs = result.scalars().all()
+    all_docs = [
+        d for d in result.scalars().all()
+        if not is_trip_specific_category(d.category)
+    ]
 
     # Only return the latest document per category
     latest_by_category = {}

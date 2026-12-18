@@ -1,4 +1,4 @@
-import api from './client';
+import api, { uploadAuthenticatedFormData } from './client';
 
 /**
  * Normalize a raw backend Trip response to the UI structure.
@@ -233,4 +233,28 @@ export const getCorridorBenchmark = async ({ origin_lat, origin_lng, destination
     radius_km: String(radius_km),
   });
   return await api.get(`/v1/trips/intelligence/corridor-benchmark?${q.toString()}`);
+};
+
+export const getTripDocuments = async (tripId, params = {}) => {
+  const q = new URLSearchParams();
+  if (params.include_superseded) q.set('include_superseded', 'true');
+  if (params.group && params.group !== 'ALL') q.set('group', params.group);
+  if (params.category && params.category !== 'ALL') q.set('category', params.category);
+  if (params.search && params.search.trim()) q.set('search', params.search.trim());
+  const qs = q.toString();
+  return await api.get(`/v1/trips/${tripId}/documents${qs ? `?${qs}` : ''}`);
+};
+
+export const generateTripDocument = async (tripId, payload) => {
+  return await api.post(`/v1/trips/${tripId}/documents/generate`, payload);
+};
+
+export const uploadTripDocument = async (tripId, file, { category = 'OTHER', name = '', document_number = '', notes = '' } = {}) => {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('category', category);
+  if (name && name.trim()) formData.append('name', name.trim());
+  if (document_number && document_number.trim()) formData.append('document_number', document_number.trim());
+  if (notes && notes.trim()) formData.append('notes', notes.trim());
+  return await uploadAuthenticatedFormData(`/v1/trips/${tripId}/documents/upload`, formData, 'Trip document upload failed');
 };

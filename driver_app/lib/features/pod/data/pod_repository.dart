@@ -17,12 +17,16 @@ class PodRepository {
   PodRepository(this._dio);
   final Dio _dio;
 
-  Future<String> uploadFile(File file, String documentType) async {
+  Future<String> uploadFile(File file, String documentType, {int? tripId}) async {
     try {
-      final formData = FormData.fromMap({
+      final formMap = <String, dynamic>{
         'document_type': documentType,
         'file': await MultipartFile.fromFile(file.path),
-      });
+      };
+      if (tripId != null) {
+        formMap['trip_id'] = tripId.toString();
+      }
+      final formData = FormData.fromMap(formMap);
 
       final response = await _dio.post(
         ApiEndpoints.uploadDocument,
@@ -32,7 +36,7 @@ class PodRepository {
           sendTimeout: const Duration(seconds: 60),
         ),
       );
-      return (response.data['url'] ?? response.data['storage_path'] ?? '').toString();
+      return (response.data['raw_path'] ?? response.data['url'] ?? response.data['storage_path'] ?? '').toString();
     } catch (e) {
       throw Exception('Failed to upload $documentType: $e');
     }
@@ -90,10 +94,10 @@ class PodRepository {
     }
 
     try {
-      final signatureUrl = await uploadFile(signatureFile, 'signature');
+      final signatureUrl = await uploadFile(signatureFile, 'signature', tripId: tripId);
       String? photoUrl;
       if (photoFile != null) {
-        photoUrl = await uploadFile(photoFile, 'pod_photo');
+        photoUrl = await uploadFile(photoFile, 'pod_photo', tripId: tripId);
       }
 
       await _dio.post(

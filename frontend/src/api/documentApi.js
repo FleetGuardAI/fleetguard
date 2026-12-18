@@ -1,4 +1,4 @@
-import api, { uploadAuthenticatedFormData } from './client';
+import api, { uploadAuthenticatedFormData, fetchAuthenticatedBlob } from './client';
 
 /**
  * Fetch documents from the backend Document API with optional filters.
@@ -166,4 +166,45 @@ export async function updateExpiryConfig(payload) {
 
 export async function triggerExpirySweep() {
   return await api.documents.sweepExpiry();
+}
+
+export async function getDocumentVersions(documentId) {
+  return await api.get(`/v1/documents/${documentId}/versions`);
+}
+
+export async function replaceDocument(documentId, file, notes = '') {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (notes && notes.trim()) formData.append('notes', notes.trim());
+  return await uploadAuthenticatedFormData(`/v1/documents/${documentId}/replace`, formData, 'Replace failed');
+}
+
+export async function getManualReviewDocuments() {
+  return await api.get('/v1/documents/manual-review/queue');
+}
+
+export async function reassignDocumentToTrip(documentId, tripId, category = null) {
+  return await api.post(`/v1/documents/${documentId}/reassign-trip`, {
+    trip_id: Number(tripId),
+    ...(category ? { category } : {}),
+  });
+}
+
+export async function fetchDocumentPreviewBlob(documentId) {
+  return await fetchAuthenticatedBlob(`/v1/documents/${documentId}/preview`);
+}
+
+export async function downloadDocumentFile(documentId, fallbackFilename = 'document') {
+  const { blob, filename } = await fetchAuthenticatedBlob(`/v1/documents/${documentId}/download`);
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = filename || fallbackFilename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+  }
 }

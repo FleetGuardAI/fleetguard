@@ -42,6 +42,10 @@ class Trip(Base):
         String(255), unique=True, index=True, nullable=False,
         comment="Business identifier for the trip"
     )
+    lr_number: Mapped[Optional[str]] = mapped_column(
+        String(80), unique=True, index=True, nullable=True,
+        comment="Unique Lorry Receipt (LR) number assigned when LR is generated"
+    )
     status: Mapped[TripStatus] = mapped_column(
         Enum(TripStatus, native_enum=False, length=50),
         nullable=False, default=TripStatus.CREATED, index=True

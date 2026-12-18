@@ -13,6 +13,7 @@ final ownerTripRepositoryProvider = Provider<OwnerTripRepository>((ref) {
 class OwnerTrip {
   final int id;
   final String tripId;
+  final String? lrNumber;
   final String status;
   final String? originLocation;
   final String? destinationLocation;
@@ -47,6 +48,7 @@ class OwnerTrip {
   const OwnerTrip({
     required this.id,
     required this.tripId,
+    this.lrNumber,
     required this.status,
     this.originLocation,
     this.destinationLocation,
@@ -83,6 +85,7 @@ class OwnerTrip {
     return OwnerTrip(
       id: (json['id'] as num?)?.toInt() ?? 0,
       tripId: (json['trip_id'] ?? '').toString(),
+      lrNumber: json['lr_number']?.toString(),
       status: (json['status'] ?? 'CREATED').toString(),
       originLocation: json['origin_location']?.toString(),
       destinationLocation: json['destination_location']?.toString(),
@@ -237,6 +240,36 @@ class OwnerTripRepository {
   Future<Map<String, dynamic>> getTripSettlement(int tripId) async {
     try {
       final response = await _dio.get('/api/v1/trips/$tripId/settlement');
+      return Map<String, dynamic>.from(response.data as Map);
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> getTripDocuments(int tripId) async {
+    try {
+      final response = await _dio.get('/api/v1/trips/$tripId/documents');
+      return Map<String, dynamic>.from(response.data as Map);
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> generateTripDocument(
+    int tripId, {
+    required String templateType,
+    bool forceRegenerate = false,
+    String? paymentTerms,
+  }) async {
+    try {
+      final response = await _dio.post(
+        '/api/v1/trips/$tripId/documents/generate',
+        data: {
+          'template_type': templateType,
+          'force_regenerate': forceRegenerate,
+          if (paymentTerms != null) 'payment_terms': paymentTerms,
+        },
+      );
       return Map<String, dynamic>.from(response.data as Map);
     } catch (e) {
       throw ApiException.fromDio(e);

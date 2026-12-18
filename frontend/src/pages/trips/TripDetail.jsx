@@ -3,7 +3,7 @@ import { useNavigate, useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft, Edit3, MapPin, Clock, Route, CheckCircle, Navigation, Info, Brain,
   AlertTriangle, RefreshCw, IndianRupee, Check, X, Share2, ShieldCheck, Copy, FileCheck, User,
-  Sparkles, Printer, Truck, Wallet
+  Sparkles, FileText, Truck, Wallet
 } from 'lucide-react';
 import {
   getTripById,
@@ -38,6 +38,7 @@ import { ErrorState } from '@/components/shared/ErrorState';
 import { useToast } from '@/components/ui/Toast';
 import { Modal } from '@/components/ui/Modal';
 import { Input, Select } from '@/components/ui/Input';
+import TripDocumentsPanel from '@/components/trip/TripDocumentsPanel';
 import './TripIntelligence.css';
 
 const TripIntelligence = lazy(() => import('./TripIntelligence'));
@@ -78,7 +79,7 @@ export default function TripDetail() {
   const [verificationLoading, setVerificationLoading] = useState(false);
   const [sharingLoading, setSharingLoading] = useState(false);
   const [settlement, setSettlement] = useState(null);
-  const [challanOpen, setChallanOpen] = useState(false);
+  const [lrTriggerCount, setLrTriggerCount] = useState(0);
   const [reassignOpen, setReassignOpen] = useState(false);
   const [reassignSaving, setReassignSaving] = useState(false);
   const [reassignForm, setReassignForm] = useState({ vehicle_id: '', driver_id: '', cargo_weight: '' });
@@ -454,10 +455,13 @@ export default function TripDetail() {
           </Button>
           <Button
             variant="outline"
-            icon={<Printer className="h-4 w-4" />}
-            onClick={() => setChallanOpen(true)}
+            icon={<FileText className="h-4 w-4 text-brand-600" />}
+            onClick={() => {
+              setActiveTab('documents');
+              setLrTriggerCount((c) => c + 1);
+            }}
           >
-            Dispatch LR
+            {trip.lr_number ? `LR PDF (${trip.lr_number})` : 'Generate LR PDF'}
           </Button>
           <Button
             variant="outline"
@@ -531,6 +535,15 @@ export default function TripDetail() {
           <span className="flex items-center gap-1.5">
             <ShieldCheck className="h-3.5 w-3.5" />
             Verification & POD
+          </span>
+        </button>
+        <button
+          className={`ti-tab-btn ${activeTab === 'documents' ? 'active' : ''}`}
+          onClick={() => setActiveTab('documents')}
+        >
+          <span className="flex items-center gap-1.5">
+            <FileText className="h-3.5 w-3.5" />
+            Documents
           </span>
         </button>
         <button
@@ -746,6 +759,14 @@ export default function TripDetail() {
               </div>
             </Card>
           )}
+
+          {/* Trip Documents Availability Overview */}
+          <TripDocumentsPanel
+            trip={trip}
+            compact
+            onOpenDocumentsTab={() => setActiveTab('documents')}
+            onTripUpdated={() => loadTrip(true)}
+          />
 
           {/* GPS Tracking & Route Playback Action Card */}
           <Card className="p-6 bg-gradient-to-r from-slate-50 via-white to-brand-50/30 border border-slate-200 shadow-sm rounded-xl">
@@ -1117,6 +1138,12 @@ export default function TripDetail() {
             </>
           )}
         </div>
+      ) : activeTab === 'documents' ? (
+        <TripDocumentsPanel
+          trip={trip}
+          onTripUpdated={() => loadTrip(true)}
+          externalLrTriggerCount={lrTriggerCount}
+        />
       ) : (
         /* ══════ Trip Intelligence Tab ══════ */
         <Suspense fallback={
@@ -1213,56 +1240,6 @@ export default function TripDetail() {
         </div>
       </Modal>
 
-      {/* Printable Dispatch LR / Challan Modal */}
-      <Modal
-        open={challanOpen}
-        onClose={() => setChallanOpen(false)}
-        title={`Dispatch LR / Challan — ${trip.trip_id}`}
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setChallanOpen(false)}>Close</Button>
-            <Button variant="primary" icon={<Printer className="h-4 w-4" />} onClick={() => window.print()}>
-              Print LR
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3 text-xs border border-border rounded-lg p-4 bg-white">
-          <div className="flex justify-between border-b border-border pb-2">
-            <div>
-              <p className="font-bold text-sm text-content">{trip.trip_id}</p>
-              <p className="text-content-secondary">Status: {trip.status.toUpperCase()}</p>
-            </div>
-            <div className="text-right">
-              <p className="font-semibold text-content">Vehicle: {trip.truck_plate}</p>
-              <p className="text-content-secondary">Driver: {trip.driver_name}</p>
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <p className="text-content-muted uppercase font-semibold text-[10px]">Consignor / Origin</p>
-              <p className="font-medium text-content">{trip.start_point || '—'}</p>
-              {trip.customer_name && <p className="text-content-secondary">Customer: {trip.customer_name}</p>}
-            </div>
-            <div>
-              <p className="text-content-muted uppercase font-semibold text-[10px]">Consignee / Destination</p>
-              <p className="font-medium text-content">{trip.end_point || '—'}</p>
-              {trip.receiver_name && <p className="text-content-secondary">{trip.receiver_name} ({trip.receiver_phone || ''})</p>}
-              {trip.receiver_address && <p className="text-content-secondary">{trip.receiver_address}</p>}
-            </div>
-          </div>
-          <div className="flex justify-between border-t border-border pt-2">
-            <span>Distance: <strong>{trip.distance_km != null ? `${trip.distance_km} km` : '—'}</strong></span>
-            <span>Cargo: <strong>{trip.cargo_category || 'GENERAL'}{trip.cargo_weight ? ` (${trip.cargo_weight}T)` : ''}</strong></span>
-          </div>
-          {Array.isArray(trip.waypoints) && trip.waypoints.length > 0 && (
-            <div className="border-t border-border pt-2">
-              <p className="font-semibold text-content">En-route Stops:</p>
-              <p className="text-content-secondary">{trip.waypoints.map((w, i) => `${i + 1}. ${w.name} (${w.stop_type || 'STOP'})`).join(' → ')}</p>
-            </div>
-          )}
-        </div>
-      </Modal>
     </div>
   );
 }

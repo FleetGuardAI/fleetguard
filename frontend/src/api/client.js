@@ -329,6 +329,59 @@ async function uploadCopilotMultipart(path, formData) {
   return await response.json();
 }
 
+export async function fetchAuthenticatedBlob(endpoint) {
+  let cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  if (API_BASE.endsWith('/api') && cleanEndpoint.startsWith('/api/')) {
+    cleanEndpoint = cleanEndpoint.substring(4);
+  }
+  const url = `${API_BASE}${cleanEndpoint}`;
+
+  const runFetch = () =>
+    raceWithTimeout(
+      fetch(url, {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          ...getCsrfHeaders('GET'),
+        },
+      }),
+      DEFAULT_REQUEST_TIMEOUT_MS
+    );
+
+  let response = await runFetch();
+  captureCsrfFromResponse(response);
+  if (response.status === 401) {
+    const refreshed = await refreshSessionCookie();
+    if (refreshed) {
+      response = await runFetch();
+      captureCsrfFromResponse(response);
+    } else {
+      redirectToExpiredLogin();
+      throw new ApiError('Your session has expired. Please log in again.', {
+        status: 401,
+        statusText: response.statusText,
+      });
+    }
+  }
+  if (!response.ok) {
+    const errData = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new ApiError(getApiErrorMessage(errData, response.status), {
+      status: response.status,
+      statusText: response.statusText,
+      data: errData,
+      detail: errData?.detail,
+    });
+  }
+  const blob = await response.blob();
+  const disp = response.headers.get('Content-Disposition') || '';
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  return {
+    blob,
+    filename: match ? match[1] : null,
+    contentType: response.headers.get('Content-Type') || blob.type || 'application/octet-stream',
+  };
+}
+
 const api = {
   // Generic methods
   get: (url, options = {}) => request(url, { ...options, method: 'GET' }),

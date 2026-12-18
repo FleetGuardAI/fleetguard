@@ -211,7 +211,7 @@ class SyncService {
       });
       final res = await dio.post(endpoint, data: formData);
       if (res.data is Map) {
-        return (res.data['url'] ?? res.data['receipt_reference'] ?? res.data['receipt_url'] ?? res.data['storage_path'])?.toString();
+        return (res.data['raw_path'] ?? res.data['url'] ?? res.data['receipt_reference'] ?? res.data['receipt_url'] ?? res.data['storage_path'])?.toString();
       }
       return null;
     } finally {
@@ -233,7 +233,7 @@ class SyncService {
                 pod.signatureBase64,
                 'pod_sig_${pod.tripId}.png',
                 '/api/v1/driver-app/upload-document',
-                {'document_type': 'signature'},
+                {'document_type': 'signature', 'trip_id': pod.tripId},
               )) ??
               '';
         }
@@ -243,7 +243,7 @@ class SyncService {
             pod.base64Image,
             'pod_photo_${pod.tripId}.jpg',
             '/api/v1/driver-app/upload-document',
-            {'document_type': 'pod_photo'},
+            {'document_type': 'pod_photo', 'trip_id': pod.tripId},
           );
           if (photoUrl != null && photoUrl.isNotEmpty) photos.add(photoUrl);
         }
