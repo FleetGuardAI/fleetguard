@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.document import Document, DocumentStorageStatus
 from schemas.document import DocumentCreate, DocumentUpdate
-from services.document_taxonomy import TRIP_ONLY_CATEGORIES, is_trip_specific_category
+from domain.document_taxonomy import TRIP_ONLY_CATEGORIES, is_trip_specific_category
 
 
 class DocumentNotFoundError(Exception):

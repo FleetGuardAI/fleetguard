@@ -5,30 +5,31 @@ gateway to all repositories.
 """
 
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# Import all repositories
-from repositories.asset_repository import AssetRepository
-from repositories.document_repository import DocumentRepository
-from repositories.driver_repository import DriverRepository
-from repositories.evidence_repository import EvidenceRepository
-from repositories.expense_repository import ExpenseRepository
-from repositories.fuel_repository import FuelRepository
-from repositories.fuel_state_repository import FuelStateRepository
-from repositories.maintenance_repository import MaintenanceRepository
-from repositories.operational_event_repository import OperationalEventRepository
-from repositories.processing_repository import ProcessingRepository
-from repositories.trip_repository import TripRepository
-from repositories.tyre_repository import TyreRepository
-from repositories.vehicle_repository import VehicleRepository
-from repositories.outbox_repository import OutboxRepository
-from repositories.derived_fuel_metric_repository import DerivedFuelMetricRepository
-from repositories.entity_baseline_repository import EntityBaselineRepository
-from repositories.fuel_anomaly_repository import FuelAnomalyRepository
-from repositories.fuel_financial_impact_repository import FuelFinancialImpactRepository
-from repositories.fuel_root_cause_repository import FuelRootCauseRepository
-from repositories.conversation_repository import ConversationRepository
-from infrastructure.idempotency.repository import IdempotencyRepository
+if TYPE_CHECKING:
+    from repositories.asset_repository import AssetRepository
+    from repositories.document_repository import DocumentRepository
+    from repositories.driver_repository import DriverRepository
+    from repositories.evidence_repository import EvidenceRepository
+    from repositories.expense_repository import ExpenseRepository
+    from repositories.fuel_repository import FuelRepository
+    from repositories.fuel_state_repository import FuelStateRepository
+    from repositories.maintenance_repository import MaintenanceRepository
+    from repositories.operational_event_repository import OperationalEventRepository
+    from repositories.processing_repository import ProcessingRepository
+    from repositories.trip_repository import TripRepository
+    from repositories.tyre_repository import TyreRepository
+    from repositories.vehicle_repository import VehicleRepository
+    from repositories.outbox_repository import OutboxRepository
+    from repositories.derived_fuel_metric_repository import DerivedFuelMetricRepository
+    from repositories.entity_baseline_repository import EntityBaselineRepository
+    from repositories.fuel_anomaly_repository import FuelAnomalyRepository
+    from repositories.fuel_financial_impact_repository import FuelFinancialImpactRepository
+    from repositories.fuel_root_cause_repository import FuelRootCauseRepository
+    from repositories.conversation_repository import ConversationRepository
+    from infrastructure.idempotency.repository import IdempotencyRepository
 
 
 class RepositoryRegistry:
@@ -36,6 +37,30 @@ class RepositoryRegistry:
     Groups all transactional repositories for easy access via UnitOfWork.
     """
     def __init__(self, db: AsyncSession):
+        # Defer repository imports to instantiation time so importing UoW interfaces
+        # never triggers repository/service circular imports at startup.
+        from repositories.asset_repository import AssetRepository
+        from repositories.document_repository import DocumentRepository
+        from repositories.driver_repository import DriverRepository
+        from repositories.evidence_repository import EvidenceRepository
+        from repositories.expense_repository import ExpenseRepository
+        from repositories.fuel_repository import FuelRepository
+        from repositories.fuel_state_repository import FuelStateRepository
+        from repositories.maintenance_repository import MaintenanceRepository
+        from repositories.operational_event_repository import OperationalEventRepository
+        from repositories.processing_repository import ProcessingRepository
+        from repositories.trip_repository import TripRepository
+        from repositories.tyre_repository import TyreRepository
+        from repositories.vehicle_repository import VehicleRepository
+        from repositories.outbox_repository import OutboxRepository
+        from repositories.derived_fuel_metric_repository import DerivedFuelMetricRepository
+        from repositories.entity_baseline_repository import EntityBaselineRepository
+        from repositories.fuel_anomaly_repository import FuelAnomalyRepository
+        from repositories.fuel_financial_impact_repository import FuelFinancialImpactRepository
+        from repositories.fuel_root_cause_repository import FuelRootCauseRepository
+        from repositories.conversation_repository import ConversationRepository
+        from infrastructure.idempotency.repository import IdempotencyRepository
+
         self.asset = AssetRepository(db)
         self.document = DocumentRepository(db)
         self.driver = DriverRepository(db)

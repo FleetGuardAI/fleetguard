@@ -55,7 +55,6 @@ import logging
 from typing import Any, Optional, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from infrastructure.uow import AbstractUnitOfWork
 from config import settings
 
 from models.operational_event import (
@@ -134,8 +133,9 @@ class OperationalEventService:
         if hasattr(uow, "repositories"):
             self.uow = uow
         else:
-            # Fallback wrapper for raw AsyncSession
-            from infrastructure.uow import RepositoryRegistry
+            # Fallback wrapper for raw AsyncSession (deferred import avoids service <-> uow cycles)
+            from infrastructure.uow import AbstractUnitOfWork, RepositoryRegistry
+
             class _SessionUoW(AbstractUnitOfWork):
                 def __init__(self, s):
                     self.session = s
