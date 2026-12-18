@@ -300,14 +300,16 @@ class OwnerTripRepository {
   Future<Map<String, dynamic>> approveRoute(
     int tripId, {
     required String routeId,
+    Map<String, dynamic>? routeData,
     String? reason,
   }) async {
     try {
       final response = await _dio.post(
         '/api/v1/trips/$tripId/routes/approve',
         data: {
-          'route_id': routeId,
-          if (reason != null && reason.isNotEmpty) 'approval_reason': reason,
+          'route_option_id': routeId,
+          if (routeData != null) 'route_data': routeData,
+          if (reason != null && reason.isNotEmpty) 'selection_reason': reason,
         },
       );
       return Map<String, dynamic>.from(response.data as Map);

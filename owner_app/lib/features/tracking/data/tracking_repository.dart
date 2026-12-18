@@ -20,7 +20,7 @@ class LiveDriverLocation {
   final String? dutyStatus;
   final int? vehicleId;
   final String? vehicleRegistration;
-  final int? tripId;
+  final String? tripId;
   final DateTime? lastUpdated;
   final String? deviationStatus;
 
@@ -89,7 +89,7 @@ class LiveDriverLocation {
       dutyStatus: json['duty_status']?.toString(),
       vehicleId: (json['vehicle_id'] as num?)?.toInt(),
       vehicleRegistration: json['vehicle_registration']?.toString(),
-      tripId: (json['trip_id'] as num?)?.toInt(),
+      tripId: json['trip_id']?.toString(),
       lastUpdated: DateTime.tryParse(
         (json['last_updated'] ?? json['received_at'] ?? json['timestamp'] ?? '')
             .toString(),
@@ -174,7 +174,7 @@ class TrackingRepository {
     }
   }
 
-  Future<List<TrackingBreadcrumbPoint>> getTripRouteLocations(int tripId) async {
+  Future<List<TrackingBreadcrumbPoint>> getTripRouteLocations(String tripId) async {
     try {
       final response = await _dio.get('/api/v1/tracking/trip/$tripId/route');
       final data = response.data is List ? response.data as List : const [];
