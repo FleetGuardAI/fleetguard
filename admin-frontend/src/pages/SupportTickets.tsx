@@ -119,7 +119,7 @@ export default function SupportTickets() {
         setTickets(prev => prev.map(t => t.id === tRes.data.id ? tRes.data : t));
       }
     } catch (err) {
-      alert('Failed to send message');
+      alert(`Failed to send message: ${getApiErrorMessage(err)}`);
     } finally {
       setSendingMessage(false);
     }
@@ -138,7 +138,7 @@ export default function SupportTickets() {
       const msgRes = await api.get(`/tickets/${selectedTicket.id}/messages`);
       setMessages(msgRes.data);
     } catch (err) {
-      alert('Failed to update ticket status');
+      alert(`Failed to update ticket status: ${getApiErrorMessage(err)}`);
     } finally {
       setStatusUpdating(false);
     }

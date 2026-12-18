@@ -17,7 +17,7 @@ logger = logging.getLogger("fleetguard.routing.geoapify")
 class GeoapifyRoutesProvider(BaseRoutingProvider):
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or settings.GEOAPIFY_API_KEY
-        self.client = httpx.AsyncClient(timeout=12.0)
+        self.timeout = 12.0
 
     @property
     def name(self) -> str:
@@ -43,7 +43,8 @@ class GeoapifyRoutesProvider(BaseRoutingProvider):
         }
 
         try:
-            response = await self.client.get(url, params=params)
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.get(url, params=params)
             response.raise_for_status()
             data = response.json()
         except httpx.TimeoutException:

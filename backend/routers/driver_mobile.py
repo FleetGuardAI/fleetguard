@@ -912,8 +912,9 @@ async def create_fleet_transfer(
     db.add(transfer)
     invite.use_count += 1
 
-    # Reuse existing verified documents for target company
+    # Reuse existing verified documents for target company by copying into target tenant namespace
     from models.document import Document, DocumentVerificationStatus
+    from services.file_upload_service import storage_service
     doc_res = await db.execute(
         select(Document).where(
             Document.target_id == str(driver.id),
@@ -926,13 +927,23 @@ async def create_fleet_transfer(
         if doc.category and doc.category not in copied_cats:
             copied_cats.add(doc.category)
             if doc.verification_status == DocumentVerificationStatus.APPROVED:
+                new_storage_path = doc.storage_path
+                if doc.storage_path and not storage_service._is_valid_storage_path(
+                    doc.storage_path, expected_company_id=payload.target_company_id
+                ):
+                    copied_path = await storage_service.copy_to_company(
+                        doc.storage_path, target_company_id=payload.target_company_id
+                    )
+                    if not copied_path:
+                        continue
+                    new_storage_path = copied_path
                 reused_doc = Document(
                     company_id=payload.target_company_id,
                     target_id=str(driver.id),
                     target_type="DRIVER",
                     category=doc.category,
                     original_filename=doc.original_filename,
-                    storage_path=doc.storage_path,
+                    storage_path=new_storage_path,
                     mime_type=doc.mime_type,
                     status=doc.status,
                     verification_status=DocumentVerificationStatus.APPROVED,

@@ -101,6 +101,17 @@ async def _require_non_driver(current_user: User = Depends(get_current_user)) ->
     return current_user
 
 
+_require_maintenance_write = require_any_permission(
+    "maintenance.schedule",
+    "maintenance.update",
+    "maintenance.approve",
+    "maintenance.close",
+    "spare_parts.create",
+    "spare_parts.update",
+    "spare_parts.adjust",
+)
+
+
 def _compute_stock_status(part: SparePart) -> str:
     if (part.current_stock or 0.0) <= 0:
         return "OUT_OF_STOCK"
@@ -157,7 +168,9 @@ async def _serialize_maintenance_record(
         signed = None
         if doc and doc.storage_path:
             try:
-                signed = await storage_service.get_signed_url(doc.storage_path, expires_in=3600)
+                signed = await storage_service.create_signed_url_async(
+                    doc.storage_path, expires_in=3600, expected_company_id=doc.company_id
+                )
             except Exception:
                 signed = doc.storage_path
         doc_items.append(
@@ -1726,7 +1739,7 @@ async def add_maintenance_task(
     id: int,
     payload: MaintenanceTaskCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await _get_locked_maintenance_record(db, id, current_user.company_id)
     if not record:
@@ -1753,7 +1766,7 @@ async def update_maintenance_task(
     task_id: int,
     payload: MaintenanceTaskUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await _get_locked_maintenance_record(db, id, current_user.company_id)
     if not record:
@@ -1781,7 +1794,7 @@ async def delete_maintenance_task(
     id: int,
     task_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await _get_locked_maintenance_record(db, id, current_user.company_id)
     if not record:
@@ -1800,7 +1813,7 @@ async def add_maintenance_part(
     id: int,
     payload: MaintenancePartCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await _get_locked_maintenance_record(db, id, current_user.company_id)
     if not record:
@@ -1866,7 +1879,7 @@ async def update_maintenance_part(
     part_id: int,
     payload: MaintenancePartUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await _get_locked_maintenance_record(db, id, current_user.company_id)
     if not record:
@@ -1937,7 +1950,7 @@ async def delete_maintenance_part(
     id: int,
     part_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await _get_locked_maintenance_record(db, id, current_user.company_id)
     if not record:
@@ -1984,7 +1997,7 @@ async def add_maintenance_labour(
     id: int,
     payload: MaintenanceLabourCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await _get_locked_maintenance_record(db, id, current_user.company_id)
     if not record:
@@ -2015,7 +2028,7 @@ async def update_maintenance_labour(
     labour_id: int,
     payload: MaintenanceLabourUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await _get_locked_maintenance_record(db, id, current_user.company_id)
     if not record:
@@ -2049,7 +2062,7 @@ async def delete_maintenance_labour(
     id: int,
     labour_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await _get_locked_maintenance_record(db, id, current_user.company_id)
     if not record:
@@ -2075,7 +2088,7 @@ async def add_maintenance_document(
     id: int,
     payload: MaintenanceDocumentCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await db.get(MaintenanceRecord, id)
     if not record or record.company_id != current_user.company_id:
@@ -2097,7 +2110,9 @@ async def add_maintenance_document(
     signed = None
     if doc.storage_path:
         try:
-            signed = await storage_service.get_signed_url(doc.storage_path, expires_in=3600)
+            signed = await storage_service.create_signed_url_async(
+                doc.storage_path, expires_in=3600, expected_company_id=doc.company_id
+            )
         except Exception:
             signed = doc.storage_path
     return MaintenanceDocumentResponse(
@@ -2130,7 +2145,9 @@ async def get_maintenance_documents(
         signed = None
         if doc and doc.storage_path:
             try:
-                signed = await storage_service.get_signed_url(doc.storage_path, expires_in=3600)
+                signed = await storage_service.create_signed_url_async(
+                    doc.storage_path, expires_in=3600, expected_company_id=doc.company_id
+                )
             except Exception:
                 signed = doc.storage_path
         items.append(
@@ -2150,13 +2167,16 @@ async def delete_maintenance_document(
     id: int,
     document_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_maintenance_write),
 ):
     record = await db.get(MaintenanceRecord, id)
     if not record or record.company_id != current_user.company_id:
         raise HTTPException(404, "Maintenance record not found")
 
-    doc_uuid = uuid.UUID(document_id)
+    try:
+        doc_uuid = uuid.UUID(document_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid document_id")
     maint_doc = (
         await db.execute(
             select(MaintenanceDocument).where(

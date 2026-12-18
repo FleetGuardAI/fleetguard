@@ -176,8 +176,12 @@ class _AuthInterceptor extends Interceptor {
     if (statusCode == 401 && !isAuthMutation && err.requestOptions.extra['_retried'] != true) {
       final newAccess = await _attemptRefreshToken();
       if (newAccess != null && newAccess.isNotEmpty) {
+        final opts = err.requestOptions;
+        if (opts.data is FormData) {
+          // Multipart FormData streams cannot be safely replayed after initial send
+          return handler.next(err);
+        }
         try {
-          final opts = err.requestOptions;
           opts.extra['_retried'] = true;
           opts.headers['Authorization'] = 'Bearer $newAccess';
           final retryRes = await _ref.read(apiClientProvider).dio.fetch(opts);

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Shield, Mail, Lock, Eye, EyeOff } from 'lucide-react';
-import { login, getCurrentUser, requestOtp, verifyOtp as verifyOtpApi } from '@/api/authApi';
+import { login, getCurrentUser, requestOtp, verifyOtp as verifyOtpApi, resendOtp } from '@/api/authApi';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { useToast } from '@/components/ui/Toast';
@@ -265,7 +265,6 @@ export default function Login() {
     }
 
     try {
-      const { resendOtp } = await import('@/api/authApi');
       const res = await resendOtp(reqId);
       success('OTP Resent', res.message || 'A new verification code has been sent.');
       setCountdown(60);

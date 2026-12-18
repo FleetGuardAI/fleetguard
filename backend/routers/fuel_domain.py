@@ -55,8 +55,8 @@ async def get_fuel_caller(
         if payload.get("token_type") == "admin_access" and payload.get("admin_id") is not None:
             admin_id = int(payload.get("admin_id"))
             token_jti = payload.get("jti")
-            from services.admin_auth_service import is_admin_token_revoked
-            if is_admin_token_revoked(token_jti, admin_id=admin_id, token_iat=payload.get("iat")):
+            from services.admin_auth_service import is_admin_token_revoked_db
+            if await is_admin_token_revoked_db(token_jti, db=db, admin_id=admin_id, token_iat=payload.get("iat")):
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Admin token has been revoked",

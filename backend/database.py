@@ -4,6 +4,8 @@ Async SQLAlchemy setup with session dependency injection for FastAPI.
 """
 
 from contextlib import asynccontextmanager
+import logging
+from fastapi import Request
 from starlette.requests import HTTPConnection
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
@@ -236,8 +238,12 @@ async def set_tenant_context(
         else:
             await session.execute(text("SELECT set_config('app.is_super_admin', 'false', true);"))
             await session.execute(text("SELECT set_config('app.current_company_id', '', true);"))
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger("fleetguard.db").warning(
+            "Failed to configure database tenant context (company_id=%s): %s",
+            company_id,
+            exc,
+        )
 
 
 # --- Dependency ---

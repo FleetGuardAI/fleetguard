@@ -422,7 +422,7 @@ async def list_assets_legacy(
 async def get_asset_legacy(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("hardware_assets.view")),
 ) -> AssetResponse:
     """Get a single asset by ID with company ownership check."""
     company_id = current_user.company_id

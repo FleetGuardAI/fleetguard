@@ -66,6 +66,7 @@ export function resolveAbortSignal(candidate) {
 }
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const DEFAULT_REQUEST_TIMEOUT_MS = 45000;
 let activeRefreshPromise = null;
 let inMemoryCsrfToken = null;
 
@@ -74,6 +75,26 @@ export function captureCsrfFromResponse(response) {
   if (token && String(token).trim()) {
     inMemoryCsrfToken = String(token).trim();
   }
+}
+
+function raceWithTimeout(fetchPromise, timeoutMs) {
+  if (typeof timeoutMs !== 'number' || timeoutMs <= 0) {
+    return fetchPromise;
+  }
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new ApiError('Request timed out while waiting for the server. Please try again.', {
+          status: 408,
+          isNetworkError: true,
+        })
+      );
+    }, timeoutMs);
+  });
+  return Promise.race([fetchPromise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 export function getCookieValue(name) {
@@ -213,8 +234,10 @@ async function request(endpoint, options = {}) {
     config.signal = validSignal;
   }
 
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+
   try {
-    const response = await fetch(url, config);
+    const response = await raceWithTimeout(fetch(url, config), timeoutMs);
     captureCsrfFromResponse(response);
     if (response.status === 401) {
       const canAttemptRefresh =

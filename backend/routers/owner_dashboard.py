@@ -220,16 +220,11 @@ async def approve_expense(
     expense_id: int,
     payload: Optional[dict] = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("expenses.approve")),
 ):
     """Delegate owner app expense approval to authoritative expense_domain logic."""
-    from fastapi import HTTPException
     from schemas.expense_domain import ExpenseApproveRequest
     from routers.expense_domain import approve_expense_claim
-
-    REVIEWER_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN}
-    if current_user.role not in REVIEWER_ROLES:
-        raise HTTPException(403, "You do not have permission to approve expenses")
 
     req = ExpenseApproveRequest(
         approved_amount=payload.get("approved_amount") if isinstance(payload, dict) else None,
@@ -244,16 +239,11 @@ async def reject_expense(
     expense_id: int,
     payload: Optional[dict] = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("expenses.reject")),
 ):
     """Delegate owner app expense rejection to authoritative expense_domain logic."""
-    from fastapi import HTTPException
     from schemas.expense_domain import ExpenseRejectRequest
     from routers.expense_domain import reject_expense_claim
-
-    REVIEWER_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ADMIN}
-    if current_user.role not in REVIEWER_ROLES:
-        raise HTTPException(403, "You do not have permission to reject expenses")
 
     reason = (
         payload.get("rejection_reason") or payload.get("reason")

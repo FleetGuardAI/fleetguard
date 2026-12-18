@@ -54,7 +54,7 @@ async def add_evidence(
     event_id: uuid.UUID,
     payload: EvidenceCreate,
     service: EvidenceService = Depends(get_evidence_service),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_EVIDENCE_READ_ROLES)),
 ):
     """
     Attach new, immutable evidence to an existing Operational Event.
@@ -100,16 +100,16 @@ async def update_evidence_status(
     evidence_id: uuid.UUID,
     payload: EvidenceStatusUpdate,
     service: EvidenceService = Depends(get_evidence_service),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requires_role(*_EVIDENCE_READ_ROLES)),
 ):
     """
     Update the status of an existing evidence record (e.g., from PENDING to COMPLETED).
-    All other fields remain immutable.
+    All other fields remain immutable. Enforces event_id association and company isolation.
     """
     try:
-        # Note: We aren't strictly enforcing that the evidence belongs to the event_id in the URL
-        # for this specific lookup (it relies on evidence_id), but in a larger app, we'd add that check.
-        return await service.update_evidence_status(evidence_id, current_user.company_id, payload)
+        return await service.update_evidence_status(
+            evidence_id, current_user.company_id, payload, event_id=event_id
+        )
     except EvidenceNotFound as e:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

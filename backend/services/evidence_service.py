@@ -6,7 +6,7 @@ Ensures Operational Events exist before attaching Evidence.
 """
 
 import uuid
-from typing import Sequence
+from typing import Optional, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -94,12 +94,15 @@ class EvidenceService:
         evidence_id: uuid.UUID,
         company_id: int,
         payload: EvidenceStatusUpdate,
+        event_id: Optional[uuid.UUID] = None,
     ) -> EvidenceResponse:
         """
         Update the status of an existing async evidence request.
         """
         try:
-            evidence = await self._repo.update_status(evidence_id, company_id, payload.status)
+            evidence = await self._repo.update_status(
+                evidence_id, company_id, payload.status, event_id=event_id
+            )
             return EvidenceResponse.model_validate(evidence)
         except EvidenceNotFoundError:
             raise EvidenceNotFound(evidence_id)

@@ -6,7 +6,10 @@ from datetime import datetime, timezone, timedelta
 import uuid
 
 from database import get_db
-from models.user import User
+from models.user import User, UserRole
+from models.driver_domain import Driver
+from models.vehicle_domain import Vehicle
+from models.trip_domain import Trip
 from models.support_domain import (
     SupportTicket,
     SupportTicketMessage,
@@ -22,9 +25,18 @@ from schemas.support_domain import (
     SupportTicketMessageResponse,
     SupportTicketMessageCreate,
 )
-from services.auth_service import get_current_user
+from services.auth_service import require_any_permission
 
 router = APIRouter(prefix="/support", tags=["Owner Support"])
+
+
+def _require_company_id(current_user: User) -> int:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Active company association is required for support access.",
+        )
+    return int(current_user.company_id)
 
 
 def _parse_ticket_lookup(ticket_id_str: str):
@@ -39,12 +51,36 @@ def _parse_ticket_lookup(ticket_id_str: str):
 async def create_support_ticket(
     payload: SupportTicketCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_any_permission("support.create", "support.manage"))
 ):
     """
     Create a new support ticket on behalf of the authenticated fleet owner/user.
-    Guarantees tenant isolation by associating with current_user.company_id.
+    Guarantees tenant isolation by associating with current_user.company_id
+    and validating any referenced driver, vehicle, or trip belongs to that company.
     """
+    company_id = _require_company_id(current_user)
+
+    if payload.driver_id is not None:
+        drv = await db.execute(
+            select(Driver.id).where(Driver.id == payload.driver_id, Driver.company_id == company_id)
+        )
+        if drv.scalar_one_or_none() is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Referenced driver not found in your company")
+
+    if payload.vehicle_id is not None:
+        veh = await db.execute(
+            select(Vehicle.id).where(Vehicle.id == payload.vehicle_id, Vehicle.company_id == company_id)
+        )
+        if veh.scalar_one_or_none() is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Referenced vehicle not found in your company")
+
+    if payload.trip_id is not None:
+        trp = await db.execute(
+            select(Trip.id).where(Trip.id == payload.trip_id, Trip.company_id == company_id)
+        )
+        if trp.scalar_one_or_none() is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Referenced trip not found in your company")
+
     ticket_code = f"TICK-{uuid.uuid4().hex[:8].upper()}"
     ticket = SupportTicket(
         ticket_id=ticket_code,
@@ -58,7 +94,7 @@ async def create_support_ticket(
         requester_name=current_user.full_name,
         requester_email=current_user.email,
         requester_phone=current_user.mobile_number,
-        company_id=current_user.company_id,
+        company_id=company_id,
         driver_id=payload.driver_id,
         vehicle_id=payload.vehicle_id,
         trip_id=payload.trip_id,
@@ -86,17 +122,22 @@ async def create_support_ticket(
 async def list_support_tickets(
     status: Optional[TicketStatus] = Query(None, description="Filter by ticket status"),
     category: Optional[TicketCategory] = Query(None, description="Filter by category"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_any_permission("support.view", "support.create", "support.manage"))
 ):
     """
-    List all tickets for the authenticated tenant company.
+    List tickets for the authenticated tenant company with bounded pagination.
     Strictly scoped to current_user.company_id.
     """
+    company_id = _require_company_id(current_user)
     query = (
         select(SupportTicket)
-        .where(SupportTicket.company_id == current_user.company_id)
+        .where(SupportTicket.company_id == company_id)
         .order_by(SupportTicket.created_at.desc())
+        .limit(limit)
+        .offset(offset)
     )
 
     if status:
@@ -112,23 +153,24 @@ async def list_support_tickets(
 async def get_support_ticket(
     ticket_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_any_permission("support.view", "support.create", "support.manage"))
 ):
     """
     Get detailed support ticket.
     Supports either integer ID or string ticket code (e.g. TICK-ABCDEF12).
     Enforces multi-tenant isolation.
     """
+    company_id = _require_company_id(current_user)
     parsed_id, is_int = _parse_ticket_lookup(ticket_id)
     if is_int:
         query = select(SupportTicket).where(
             or_(SupportTicket.id == parsed_id, SupportTicket.ticket_id == ticket_id),
-            SupportTicket.company_id == current_user.company_id
+            SupportTicket.company_id == company_id
         )
     else:
         query = select(SupportTicket).where(
             SupportTicket.ticket_id == ticket_id,
-            SupportTicket.company_id == current_user.company_id
+            SupportTicket.company_id == company_id
         )
 
     result = await db.execute(query)
@@ -146,22 +188,23 @@ async def get_support_ticket(
 async def get_ticket_messages(
     ticket_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_any_permission("support.view", "support.create", "support.manage"))
 ):
     """
     List conversation messages for a ticket.
     SECURITY: Strips internal admin notes (INTERNAL_NOTE) — only returns PUBLIC messages to users.
     """
+    company_id = _require_company_id(current_user)
     parsed_id, is_int = _parse_ticket_lookup(ticket_id)
     if is_int:
         ticket_query = select(SupportTicket).where(
             or_(SupportTicket.id == parsed_id, SupportTicket.ticket_id == ticket_id),
-            SupportTicket.company_id == current_user.company_id
+            SupportTicket.company_id == company_id
         )
     else:
         ticket_query = select(SupportTicket).where(
             SupportTicket.ticket_id == ticket_id,
-            SupportTicket.company_id == current_user.company_id
+            SupportTicket.company_id == company_id
         )
 
     ticket_result = await db.execute(ticket_query)
@@ -190,23 +233,24 @@ async def send_ticket_message(
     ticket_id: str,
     payload: SupportTicketMessageCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_any_permission("support.create", "support.manage"))
 ):
     """
     Fleet owner posts a reply to an existing support ticket.
     Forces message_type to PUBLIC.
     If ticket was RESOLVED or WAITING_FOR_USER, transitions back to IN_PROGRESS.
     """
+    company_id = _require_company_id(current_user)
     parsed_id, is_int = _parse_ticket_lookup(ticket_id)
     if is_int:
         ticket_query = select(SupportTicket).where(
             or_(SupportTicket.id == parsed_id, SupportTicket.ticket_id == ticket_id),
-            SupportTicket.company_id == current_user.company_id
+            SupportTicket.company_id == company_id
         )
     else:
         ticket_query = select(SupportTicket).where(
             SupportTicket.ticket_id == ticket_id,
-            SupportTicket.company_id == current_user.company_id
+            SupportTicket.company_id == company_id
         )
 
     ticket_result = await db.execute(ticket_query)

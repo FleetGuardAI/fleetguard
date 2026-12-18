@@ -105,17 +105,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ],
             ),
           ),
-          const InformationCard(
+          InformationCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Application & Server', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                SizedBox(height: 10),
-                Text('App Name: ${AppConfig.appName}', style: TextStyle(fontSize: 13, color: AppColors.slate)),
-                SizedBox(height: 4),
-                Text('Version: ${AppConfig.appVersion}', style: TextStyle(fontSize: 13, color: AppColors.slate)),
-                SizedBox(height: 4),
-                Text('Backend: ${AppConfig.apiBaseUrl}', style: TextStyle(fontSize: 12.5, color: AppColors.coolGray)),
+                const Text('Application & Server', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                const SizedBox(height: 10),
+                const Text('App Name: ${AppConfig.appName}', style: TextStyle(fontSize: 13, color: AppColors.slate)),
+                const SizedBox(height: 4),
+                const Text('Version: ${AppConfig.appVersion}', style: TextStyle(fontSize: 13, color: AppColors.slate)),
+                const SizedBox(height: 4),
+                Text('Backend: ${AppConfig.apiBaseUrl}', style: const TextStyle(fontSize: 12.5, color: AppColors.coolGray)),
               ],
             ),
           ),

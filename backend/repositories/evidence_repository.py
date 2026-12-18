@@ -5,7 +5,7 @@ Handles database operations for the Evidence model.
 """
 
 import uuid
-from typing import Sequence
+from typing import Optional, Sequence
 
 from sqlalchemy import select, exists
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -95,13 +95,19 @@ class EvidenceRepository:
         return result.scalars().all()
 
     async def update_status(
-        self, evidence_id: uuid.UUID, company_id: int, new_status: EvidenceStatus
+        self,
+        evidence_id: uuid.UUID,
+        company_id: int,
+        new_status: EvidenceStatus,
+        event_id: Optional[uuid.UUID] = None,
     ) -> Evidence:
         """
         Update ONLY the status of an evidence record.
-        This is typically used for async evidence generation (PENDING -> COMPLETED).
+        Enforces event_id ownership when supplied.
         """
         evidence = await self.get_by_id(evidence_id, company_id)
+        if event_id is not None and evidence.event_id != event_id:
+            raise EvidenceNotFoundError(evidence_id)
         evidence.status = new_status
         await self._session.flush()
         return evidence

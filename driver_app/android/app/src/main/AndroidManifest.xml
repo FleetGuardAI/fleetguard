@@ -18,7 +18,8 @@
     <application
         android:label="THE VAHAN Driver"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="false">
 
         <activity
             android:name=".MainActivity"
@@ -45,7 +46,7 @@
         <service
             android:name="id.flutter.flutter_background_service.BackgroundService"
             android:foregroundServiceType="location"
-            android:exported="true"/>
+            android:exported="false"/>
 
         <meta-data
             android:name="flutterEmbedding"

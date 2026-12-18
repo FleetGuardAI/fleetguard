@@ -84,7 +84,14 @@ qa_slides_final/
 assets/cropped_cache/
 
 # -----------------------
-# Runtime Logs
+# Runtime Logs & Secret/Archive Exclusions
 # -----------------------
 *.log
 backend/debug.log
+env.txt
+backend/firebase-adminsdk.json
+backend/.env
+backend/pytest_*.txt
+backend/test_fresh_mig.sqlite*
+driver_app/*.zip
+driver_app/*.rar
