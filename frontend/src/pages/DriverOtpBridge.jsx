@@ -53,6 +53,9 @@ export default function DriverOtpBridge() {
       );
     };
 
+    let cancelled = false;
+    let pollTimer = null;
+
     // Load MSG91 script
     if (!document.getElementById('msg91-widget-script-bridge')) {
       const script = document.createElement('script');
@@ -60,6 +63,7 @@ export default function DriverOtpBridge() {
       script.src = 'https://control.msg91.com/app/assets/widget/chat-widget.js';
       script.async = true;
       script.onload = () => {
+        if (cancelled) return;
         sendMessageToFlutter('MSG91_SCRIPT_LOADED');
         setStatus('Script loaded, initializing widget...');
         
@@ -71,7 +75,10 @@ export default function DriverOtpBridge() {
           failure: (error) => sendMessageToFlutter('OTP_ERROR', error)
         };
         
+        let attempts = 0;
+        const maxAttempts = 100;
         const checkReady = () => {
+          if (cancelled) return;
           if (window.sendOtp && window.initSendOTP) {
             try {
               window.initSendOTP(configurationRef.current);
@@ -81,35 +88,46 @@ export default function DriverOtpBridge() {
               sendMessageToFlutter('OTP_ERROR', 'Init failed: ' + err.message);
               setStatus('Initialization Failed');
             }
+          } else if (attempts < maxAttempts) {
+            attempts += 1;
+            pollTimer = setTimeout(checkReady, 100);
           } else {
-            setTimeout(checkReady, 100);
+            sendMessageToFlutter('OTP_ERROR', 'MSG91 widget initialization timed out');
+            setStatus('Widget Timed Out');
           }
         };
         checkReady();
       };
       
       script.onerror = () => {
+        if (cancelled) return;
         sendMessageToFlutter('OTP_ERROR', 'Failed to load MSG91 script');
         setStatus('Script Load Error');
       };
       
       document.body.appendChild(script);
     }
+
+    return () => {
+      cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
+    };
   }, []);
 
   return (
     <div style={{ padding: '20px', fontFamily: 'sans-serif' }}>
       <h3>Driver OTP Bridge</h3>
       <p>Status: {status}</p>
-      {/* Expose buttons for manual testing in Chrome */}
-      <div style={{ marginTop: '20px', display: 'flex', gap: '10px' }}>
-        <button onClick={() => window.invokeSendOtp && window.invokeSendOtp('919876543210')}>
-          Test sendOtp
-        </button>
-        <button onClick={() => window.invokeVerifyOtp && window.invokeVerifyOtp('123456')}>
-          Test verifyOtp
-        </button>
-      </div>
+      {import.meta.env.DEV && (
+        <div style={{ marginTop: '20px', display: 'flex', gap: '10px' }}>
+          <button onClick={() => window.invokeSendOtp && window.invokeSendOtp('919876543210')}>
+            Test sendOtp
+          </button>
+          <button onClick={() => window.invokeVerifyOtp && window.invokeVerifyOtp('123456')}>
+            Test verifyOtp
+          </button>
+        </div>
+      )}
     </div>
   );
 }

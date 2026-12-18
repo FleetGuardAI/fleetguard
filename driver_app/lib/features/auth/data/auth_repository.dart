@@ -160,7 +160,10 @@ class AuthRepository {
       final errorData = e.response?.data;
       debugPrint('[AUTH REPO] HTTP ${e.response?.statusCode}: ${e.response?.statusMessage}');
       debugPrint('[AUTH REPO] Endpoint: ${e.requestOptions.path}');
-      debugPrint('[AUTH REPO] Request keys: ${e.requestOptions.data.keys.toList()}');
+      final reqData = e.requestOptions.data;
+      if (reqData is Map) {
+        debugPrint('[AUTH REPO] Request keys: ${reqData.keys.toList()}');
+      }
       
       String errorDetail = 'Unknown error';
       if (errorData is Map) {

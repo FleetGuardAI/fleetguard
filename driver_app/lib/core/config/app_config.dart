@@ -1,18 +1,34 @@
-/// the vahan Driver App Configuration
+import 'package:flutter/foundation.dart';
+
+/// The Vahan Driver App Configuration
 ///
-/// Central configuration constants loaded from environment or compile-time flags.
-/// For demo mode, defaults point to localhost backend.
+/// Central configuration constants loaded from compile-time `--dart-define` flags.
 class AppConfig {
   AppConfig._();
 
   static const String appName = 'THE VAHAN Driver';
   static const String appVersion = '1.0.0';
 
-  /// Backend API base URL
-  static const String apiBaseUrl = String.fromEnvironment(
+  static const String _rawApiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
     defaultValue: 'https://fleetguard-hpip.onrender.com',
   );
+
+  /// Backend API base URL with release transport safety validation
+  static String get apiBaseUrl {
+    final trimmed = _rawApiBaseUrl.trim().replaceFirst(RegExp(r'/+$'), '');
+    if (kReleaseMode) {
+      final isLocal = trimmed.contains('127.0.0.1') ||
+          trimmed.contains('localhost') ||
+          trimmed.contains('10.0.2.2');
+      if (!trimmed.startsWith('https://') || isLocal) {
+        throw StateError(
+          'Production Driver App release builds require a non-local HTTPS API_BASE_URL.',
+        );
+      }
+    }
+    return trimmed;
+  }
 
   /// WebSocket URL
   static String get wsBaseUrl {

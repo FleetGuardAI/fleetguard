@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:dio/dio.dart';
 
@@ -81,11 +82,15 @@ class NotificationService {
       }
 
       if (token == null) {
+        if (!kDebugMode) {
+          AppLogger.warning('FCM token unavailable in non-debug build; skipping device token registration');
+          return;
+        }
         AppLogger.warning('Falling back to mock FCM token since Firebase is missing google-services.json');
         token = 'mock_fcm_token_${Random().nextInt(999999)}';
       }
-      
-      AppLogger.info('FCM Token generated: $token');
+
+      AppLogger.info(kDebugMode ? 'FCM Token generated: $token' : 'FCM token ready');
       
       final driverId = await SecureStorage.getDriverId();
       if (driverId != null) {
