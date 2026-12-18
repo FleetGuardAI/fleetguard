@@ -54,6 +54,8 @@ class StopPoint(BaseModel):
     location: str
     stop_order: int
     status: str = "PENDING"  # PENDING / REACHED / COMPLETED
+    lat: Optional[float] = None
+    lng: Optional[float] = None
 
 
 class DriverTripResponse(BaseModel):
@@ -109,8 +111,23 @@ def _build_trip_response(trip: Trip, driver: Optional[Driver] = None) -> DriverT
         )
     ]
     for idx, wp in enumerate(waypoints, start=2):
-        wp_label = wp.get("location") or wp.get("address") or wp.get("name") if isinstance(wp, dict) else str(wp)
-        stops.append(StopPoint(location=wp_label or f"Stop {idx}", stop_order=idx, status="PENDING"))
+        if isinstance(wp, dict):
+            wp_label = wp.get("location") or wp.get("address") or wp.get("name")
+            wp_lat = wp.get("lat")
+            wp_lng = wp.get("lng")
+        else:
+            wp_label = str(wp)
+            wp_lat = None
+            wp_lng = None
+        stops.append(
+            StopPoint(
+                location=wp_label or f"Stop {idx}",
+                stop_order=idx,
+                status="PENDING",
+                lat=wp_lat,
+                lng=wp_lng,
+            )
+        )
     stops.append(
         StopPoint(
             location=trip.destination_location or "Delivery",
@@ -486,7 +503,7 @@ async def start_trip(
     await db.refresh(trip)
 
     logger.info(f"Trip {trip_id} started by driver {driver.id}")
-    return DriverTripResponse.model_validate(trip)
+    return _build_trip_response(trip, driver=driver)
 
 
 @router.post("/trips/{trip_id}/pause", response_model=DriverTripResponse)
