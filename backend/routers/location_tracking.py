@@ -28,8 +28,8 @@ from models.driver_domain import Driver, DutyStatus
 from models.location_tracking import DriverLocation, LocationSource, VehicleCurrentLocation
 from models.trip_domain import Trip, TripStatus
 from models.vehicle_domain import Vehicle
-from models.user import User
-from services.auth_service import get_current_user
+from models.user import User, UserRole
+from services.auth_service import require_any_permission
 from utils.geo_analytics import (
     haversine_distance_meters,
     detect_gaps_and_stops,
@@ -41,6 +41,13 @@ from utils.geo_analytics import (
 logger = logging.getLogger("fleetguard.tracking")
 
 router = APIRouter(tags=["Location Tracking"])
+
+_require_tracking_view = require_any_permission(
+    "gps_tracking.view", "gps_tracking.history", "gps_tracking.export"
+)
+_require_tracking_history = require_any_permission(
+    "gps_tracking.history", "gps_tracking.view", "gps_tracking.export"
+)
 
 
 # ==========================================================================
@@ -535,7 +542,7 @@ async def list_tracking_drivers(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_tracking_view),
 ):
     """
     List all drivers for the authenticated fleet owner's company, enriched with:
@@ -724,7 +731,7 @@ async def list_driver_trips(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_tracking_history),
 ):
     """
     Fetch all trips for a specific driver with GPS point counts and vehicle assignments.
@@ -777,32 +784,45 @@ async def list_driver_trips(
     result = await db.execute(query)
     rows = result.all()
 
-    trips_response: List[DriverTripSummary] = []
-    for trip, veh in rows:
-        # Determine GPS point count for this trip
-        # Check by trip_id directly OR by time-window if trip_id column not set
-        t_start = trip.actual_start_time or trip.planned_start_time
-        t_end = trip.actual_end_time or datetime.now(timezone.utc)
-
-        conditions = [DriverLocation.trip_id == trip.trip_id]
-        if t_start:
-            conditions.append(
-                and_(
-                    DriverLocation.driver_id == driver_id,
-                    DriverLocation.trip_id.is_(None),
-                    DriverLocation.timestamp >= t_start,
-                    DriverLocation.timestamp <= t_end
-                )
-            )
-
-        gps_count_res = await db.execute(
-            select(func.count(DriverLocation.id)).where(
+    trip_ids = [trip.trip_id for trip, _ in rows if trip.trip_id]
+    direct_counts: Dict[str, int] = {}
+    if trip_ids:
+        direct_res = await db.execute(
+            select(DriverLocation.trip_id, func.count(DriverLocation.id))
+            .where(
                 DriverLocation.company_id == current_user.company_id,
                 DriverLocation.driver_id == driver_id,
-                or_(*conditions)
+                DriverLocation.trip_id.in_(trip_ids),
+            )
+            .group_by(DriverLocation.trip_id)
+        )
+        direct_counts = {str(tid): int(cnt) for tid, cnt in direct_res.all() if tid is not None}
+
+    null_trip_timestamps: List[datetime] = []
+    if rows:
+        null_res = await db.execute(
+            select(DriverLocation.timestamp).where(
+                DriverLocation.company_id == current_user.company_id,
+                DriverLocation.driver_id == driver_id,
+                DriverLocation.trip_id.is_(None),
             )
         )
-        point_count = gps_count_res.scalar_one() or 0
+        null_trip_timestamps = [
+            ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts
+            for ts in null_res.scalars().all()
+            if ts is not None
+        ]
+
+    now_utc = datetime.now(timezone.utc)
+    trips_response: List[DriverTripSummary] = []
+    for trip, veh in rows:
+        point_count = direct_counts.get(trip.trip_id, 0) if trip.trip_id else 0
+        t_start = trip.actual_start_time or trip.planned_start_time
+        t_end = trip.actual_end_time or now_utc
+        if t_start and null_trip_timestamps:
+            t_start_utc = t_start.replace(tzinfo=timezone.utc) if t_start.tzinfo is None else t_start
+            t_end_utc = t_end.replace(tzinfo=timezone.utc) if t_end.tzinfo is None else t_end
+            point_count += sum(1 for ts in null_trip_timestamps if t_start_utc <= ts <= t_end_utc)
 
         trips_response.append(DriverTripSummary(
             id=trip.id,
@@ -837,7 +857,7 @@ async def get_driver_locations_paginated(
     page_size: int = Query(2000, ge=10, le=5000),
     downsample_max: Optional[int] = Query(None, ge=50, le=2000, description="Max points to return for map rendering"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_tracking_history),
 ):
     """
     Retrieve chronological historical GPS points for a selected driver and time window.
@@ -1039,7 +1059,7 @@ async def get_driver_tracking_analytics(
     end_time: Optional[datetime] = Query(None),
     trip_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_tracking_history),
 ):
     """
     Compute rigorous operational and geospatial analytics for a driver's GPS track:
@@ -1173,7 +1193,7 @@ async def get_driver_tracking_analytics(
 async def get_driver_live_location(
     driver_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_tracking_view),
 ):
     """Get a driver's latest known location (for dashboard map). Company-scoped."""
     driver = await db.get(Driver, driver_id)
@@ -1260,7 +1280,7 @@ async def get_driver_location_history(
     end_time: Optional[datetime] = Query(None),
     limit: int = Query(1000, ge=1, le=5000),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_tracking_history),
 ):
     """
     Get driver's location history in chronological order.
@@ -1303,7 +1323,7 @@ async def get_driver_location_history(
 async def get_trip_route_history(
     trip_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_tracking_history),
 ):
     """
     Get the actual GPS route for a specific trip based on trip_id or numeric ID.
@@ -1377,7 +1397,7 @@ async def get_trip_route_history(
 @router.get("/api/tracking/fleet/live", response_model=List[LiveDriverLocation], include_in_schema=False)
 async def get_fleet_live_locations(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_tracking_view),
 ):
     """
     Get live locations of all active drivers in the fleet.
@@ -1473,7 +1493,7 @@ async def compare_gps_sources(
     truck_lat: float,
     truck_lng: float,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_tracking_view),
 ):
     """
     Compare truck hardware GPS with driver phone GPS.

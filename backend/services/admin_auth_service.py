@@ -10,7 +10,7 @@ from sqlalchemy import select
 from fastapi import HTTPException, status, Depends, Request
 from fastapi.security import OAuth2PasswordBearer
 
-from models.admin_domain import AdminUser, AdminRole, Permission, AdminRolePermission
+from models.admin_domain import AdminUser, AdminRole, Permission, AdminRolePermission, RevokedAdminToken
 from schemas.admin_domain import AdminLogin, Token
 from config import settings
 from database import get_db
@@ -22,13 +22,16 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60  # 60 minutes (FG-SEC-053)
 _TEST_ADMIN_SECRET = "test-only-admin-jwt-secret-not-for-production-min32chars"
 
-# FG-SEC-055: Admin Token Revocation Registry
+# FG-SEC-055: Admin Token Revocation Registry (DB-backed + process cache for sync helpers)
 _REVOKED_ADMIN_JTIS: set[str] = set()
 _REVOKED_ADMIN_USERS: dict[int, datetime] = {}
 
-def revoke_admin_token(token_or_jti: str) -> None:
-    """Revoke an individual admin token by its JTI or raw token string."""
+
+def _extract_jti_and_exp(token_or_jti: str) -> tuple[str, Optional[datetime], Optional[int]]:
+    """Extract JTI, expiration timestamp, and admin_id from a raw JWT or bare JTI."""
     jti = token_or_jti
+    expires_at: Optional[datetime] = None
+    parsed_admin_id: Optional[int] = None
     if "." in token_or_jti:
         try:
             payload = jwt.decode(
@@ -38,30 +41,109 @@ def revoke_admin_token(token_or_jti: str) -> None:
                 options={"verify_exp": False},
             )
             jti = payload.get("jti") or token_or_jti
+            raw_exp = payload.get("exp")
+            if raw_exp is not None:
+                expires_at = datetime.fromtimestamp(int(raw_exp), tz=timezone.utc)
+            raw_aid = payload.get("admin_id")
+            if raw_aid is not None:
+                parsed_admin_id = int(raw_aid)
         except Exception:
             jti = token_or_jti
+    return jti, expires_at, parsed_admin_id
+
+
+def revoke_admin_token(token_or_jti: str) -> None:
+    """Synchronously revoke an individual admin token in local memory (use revoke_admin_token_db in async handlers)."""
+    jti, _, _ = _extract_jti_and_exp(token_or_jti)
     if jti:
         _REVOKED_ADMIN_JTIS.add(jti)
 
+
+async def revoke_admin_token_db(
+    token_or_jti: str,
+    db: AsyncSession,
+    admin_id: Optional[int] = None,
+) -> None:
+    """Persistently revoke an admin token JTI in PostgreSQL across all workers and restarts."""
+    jti, expires_at, token_admin_id = _extract_jti_and_exp(token_or_jti)
+    if not jti:
+        return
+    _REVOKED_ADMIN_JTIS.add(jti)
+    resolved_admin_id = admin_id if admin_id is not None else token_admin_id
+    existing = await db.execute(select(RevokedAdminToken).where(RevokedAdminToken.jti == jti))
+    if existing.scalar_one_or_none() is None:
+        db.add(
+            RevokedAdminToken(
+                jti=jti,
+                admin_id=resolved_admin_id,
+                expires_at=expires_at,
+            )
+        )
+        await db.commit()
+
+
 def revoke_all_admin_tokens_for_user(admin_id: int) -> None:
-    """Invalidate all tokens for an admin user issued prior to now."""
+    """Synchronously record per-admin token cutoff in local memory (use revoke_all_admin_tokens_for_user_db with DB)."""
     _REVOKED_ADMIN_USERS[admin_id] = datetime.now(timezone.utc)
+
+
+async def revoke_all_admin_tokens_for_user_db(admin_id: int, db: AsyncSession) -> None:
+    """Persistently invalidate all existing tokens for an admin user in PostgreSQL."""
+    now = datetime.now(timezone.utc)
+    _REVOKED_ADMIN_USERS[admin_id] = now
+    res = await db.execute(select(AdminUser).where(AdminUser.id == admin_id))
+    admin = res.scalar_one_or_none()
+    if admin is not None:
+        admin.tokens_valid_after = now
+        await db.commit()
+
+
+def _is_cutoff_revoked(cutoff: Optional[datetime], token_iat: Optional[int]) -> bool:
+    if cutoff is None:
+        return False
+    if token_iat is None:
+        return True
+    aware_cutoff = cutoff.replace(tzinfo=timezone.utc) if cutoff.tzinfo is None else cutoff
+    return int(token_iat) <= int(aware_cutoff.timestamp())
+
 
 def is_admin_token_revoked(
     jti: Optional[str],
     admin_id: Optional[int] = None,
     token_iat: Optional[int] = None,
 ) -> bool:
-    """Check if an admin token has been explicitly revoked."""
+    """Check in-memory admin revocation state."""
     if jti and jti in _REVOKED_ADMIN_JTIS:
         return True
     if admin_id and admin_id in _REVOKED_ADMIN_USERS:
-        revoked_at = _REVOKED_ADMIN_USERS[admin_id]
-        if token_iat is None:
+        return _is_cutoff_revoked(_REVOKED_ADMIN_USERS[admin_id], token_iat)
+    return False
+
+
+async def is_admin_token_revoked_db(
+    jti: Optional[str],
+    db: AsyncSession,
+    admin_id: Optional[int] = None,
+    token_iat: Optional[int] = None,
+) -> bool:
+    """Check both DB-backed revocation records and in-memory revocation registry."""
+    if is_admin_token_revoked(jti, admin_id=admin_id, token_iat=token_iat):
+        return True
+    if jti:
+        rev_res = await db.execute(
+            select(RevokedAdminToken.id).where(RevokedAdminToken.jti == jti).limit(1)
+        )
+        if rev_res.scalar_one_or_none() is not None:
             return True
-        if int(token_iat) <= int(revoked_at.timestamp()):
+    if admin_id is not None:
+        cutoff_res = await db.execute(
+            select(AdminUser.tokens_valid_after).where(AdminUser.id == admin_id).limit(1)
+        )
+        tokens_valid_after = cutoff_res.scalar_one_or_none()
+        if _is_cutoff_revoked(tokens_valid_after, token_iat):
             return True
     return False
+
 
 def clear_admin_revocations_for_testing() -> None:
     """Helper for test cleanup."""
@@ -170,7 +252,7 @@ async def get_current_admin(
         if raw_admin_id is None:
             raise credentials_exception
         parsed_admin_id = int(raw_admin_id)
-        if is_admin_token_revoked(token_jti, admin_id=parsed_admin_id, token_iat=token_iat):
+        if await is_admin_token_revoked_db(token_jti, db=db, admin_id=parsed_admin_id, token_iat=token_iat):
             logger.warning(f"Rejected revoked admin token for admin_id={parsed_admin_id}")
             raise credentials_exception
     except (jwt.PyJWTError, ValueError, TypeError):

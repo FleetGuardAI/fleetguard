@@ -120,10 +120,16 @@ async def run_async_migrations() -> None:
     Creates a transient sync connection from the async engine so that
     Alembic (which is synchronous) can execute DDL statements.
     """
-    connect_args = {
-        "statement_cache_size": 0,
-        "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4()}__",
-    }
+    configured_url = config.get_main_option("sqlalchemy.url") or ""
+    is_postgres = "postgresql" in configured_url.lower()
+    connect_args = (
+        {
+            "statement_cache_size": 0,
+            "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4()}__",
+        }
+        if is_postgres
+        else {}
+    )
     connectable = async_engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
@@ -132,10 +138,11 @@ async def run_async_migrations() -> None:
     )
 
     async with connectable.connect() as connection:
-        await connection.execute(text("SET statement_timeout = 0"))
-        schema = os.environ.get("DB_SCHEMA")
-        if schema:
-            await connection.execute(text(f"SET search_path = {schema}, public"))
+        if is_postgres:
+            await connection.execute(text("SET statement_timeout = 0"))
+            schema = os.environ.get("DB_SCHEMA")
+            if schema:
+                await connection.execute(text(f"SET search_path = {schema}, public"))
         await connection.run_sync(do_run_migrations)
         await connection.commit()
 

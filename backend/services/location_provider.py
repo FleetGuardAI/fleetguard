@@ -34,8 +34,7 @@ class LocationProvider:
     def __init__(self):
         self.provider = settings.LOCATION_PROVIDER
         self.api_key = settings.GOOGLE_MAPS_API_KEY if self.provider == "google" else settings.GEOAPIFY_API_KEY
-        # httpx client for external calls
-        self.client = httpx.AsyncClient(timeout=10.0)
+        self.timeout = 10.0
 
     async def autocomplete(self, query: str, session_token: Optional[str] = None) -> List[PlacePrediction]:
         if not query or len(query) < 2:
@@ -69,7 +68,8 @@ class LocationProvider:
                     "apiKey": self.api_key,
                     "filter": "countrycode:in"
                 }
-                response = await self.client.get(url, params=params)
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    response = await client.get(url, params=params)
                 response.raise_for_status()
                 data = response.json()
                 
@@ -102,7 +102,8 @@ class LocationProvider:
             if session_token:
                 payload["sessionToken"] = session_token
 
-            response = await self.client.post(url, headers=headers, json=payload)
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.post(url, headers=headers, json=payload)
             response.raise_for_status()
             data = response.json()
             
@@ -171,7 +172,8 @@ class LocationProvider:
                     "id": place_id,
                     "apiKey": self.api_key
                 }
-                response = await self.client.get(url, params=params)
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    response = await client.get(url, params=params)
                 response.raise_for_status()
                 data = response.json()
                 
@@ -197,7 +199,8 @@ class LocationProvider:
             if session_token:
                 params["sessionToken"] = session_token
 
-            response = await self.client.get(url, headers=headers, params=params)
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.get(url, headers=headers, params=params)
             response.raise_for_status()
             data = response.json()
             
@@ -243,7 +246,8 @@ class LocationProvider:
         try:
             if self.provider == "geoapify":
                 url = f"https://api.geoapify.com/v1/geocode/reverse?lat={lat}&lon={lng}&apiKey={self.api_key}"
-                response = await self.client.get(url)
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    response = await client.get(url)
                 response.raise_for_status()
                 data = response.json()
                 features = data.get("features", [])

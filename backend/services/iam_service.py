@@ -504,8 +504,20 @@ async def get_user_permission_details(user: User, db: AsyncSession) -> dict[str,
             inherited.update(rp_res.scalars().all())
 
     # Legacy enum fallback when existing account has not been assigned primary_role_id yet
+    raw_role_val = getattr(user.role, "value", str(user.role or "")).upper()
     if not role_ids:
         mapped_code = ROLE_ENUM_TO_TENANT_CODE.get(user.role)
+        if not mapped_code:
+            str_role_aliases = {
+                "OWNER": "COMPANY_OWNER",
+                "COMPANY_ADMIN": "COMPANY_OWNER",
+                "ADMIN": "COMPANY_OWNER",
+                "FLEET_MANAGER": "FLEET_MANAGER",
+                "DISPATCHER": "ROUTE_DISPATCHER",
+                "ACCOUNTANT": "ACCOUNTANT",
+                "SUPER_ADMIN": "COMPANY_OWNER",
+            }
+            mapped_code = str_role_aliases.get(raw_role_val)
         if user.role == UserRole.SUPER_ADMIN:
             mapped_code = "COMPANY_OWNER"
         if mapped_code:
@@ -540,7 +552,7 @@ async def get_user_permission_details(user: User, db: AsyncSession) -> dict[str,
                     inherited.update(spec["permissions"])
 
     # Owner guarantee (except explicit user DENY overrides)
-    if user.role == UserRole.COMPANY_ADMIN or role_code == "COMPANY_OWNER":
+    if user.role == UserRole.COMPANY_ADMIN or raw_role_val in ("COMPANY_ADMIN", "OWNER") or role_code == "COMPANY_OWNER":
         inherited.update(ALL_PERMISSION_CODES)
         hierarchy_level = max(hierarchy_level, 100)
 
@@ -566,8 +578,8 @@ async def get_user_permission_details(user: User, db: AsyncSession) -> dict[str,
         "grants": sorted(grants),
         "denies": sorted(denies),
         "effective": effective,
-        "role_code": role_code or user.role.value,
-        "role_name": role_name or user.role.value.replace("_", " ").title(),
+        "role_code": role_code or raw_role_val,
+        "role_name": role_name or raw_role_val.replace("_", " ").title(),
         "hierarchy_level": hierarchy_level,
     }
 

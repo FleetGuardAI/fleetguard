@@ -51,6 +51,7 @@ class AdminUser(Base):
     role: Mapped["AdminRole"] = relationship("AdminRole", back_populates="users", lazy="joined")
     
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    tokens_valid_after: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -84,3 +85,16 @@ class AdminNotification(Base):
     reference_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True) # e.g. ticket ID
     
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class RevokedAdminToken(Base):
+    """PostgreSQL-backed registry of explicitly revoked admin JWT JTIs."""
+    __tablename__ = "revoked_admin_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    jti: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    admin_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("admin_users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    revoked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)

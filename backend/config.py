@@ -73,23 +73,14 @@ class Settings(BaseSettings):
     ROUTE_DEVIATION_CONFIRMATION_COUNT: int = 3
     ROUTE_DEVIATION_NOTIFICATION_COOLDOWN_MINUTES: int = 15
 
-    # --- Hardware Telematics Webhook ---
-    TELEMATICS_WEBHOOK_SECRET: Optional[str] = None
-    ALLOW_REGISTRATION_ONLY_TELEMATICS: bool = False
-
     # --- Validation Pipeline ---
     KAFKA_VALIDATION_RESULTS_TOPIC: str = "fleetguard.validation.results"
-
-    # Outbox Pattern
-    OUTBOX_POLL_INTERVAL_MS: int = 2000
-    OUTBOX_BATCH_SIZE: int = 50
 
     # -----------------------------------------------------------------------
     # --- CORS ---
     CORS_ORIGINS: list[str] = [
         "https://super-admin-seven-sepia.vercel.app",
         "https://fleetguard-delta.vercel.app",
-        "https://fleetgaurd-delta.vercel.app",
         "https://fleetguard-git-main-rudra810s-projects.vercel.app",
         "http://localhost:5173",
         "http://localhost:5174",
@@ -133,7 +124,6 @@ class Settings(BaseSettings):
         default_origins = [
             "https://super-admin-seven-sepia.vercel.app",
             "https://fleetguard-delta.vercel.app",
-            "https://fleetgaurd-delta.vercel.app",
             "https://fleetguard-git-main-rudra810s-projects.vercel.app",
             "http://localhost:5173",
             "http://localhost:5174",

@@ -6,7 +6,7 @@ Domain service orchestrating business rules for Asset Management.
 from typing import Optional, Sequence
 from sqlalchemy.ext.asyncio import AsyncSession
 from infrastructure.uow import AbstractUnitOfWork
-from datetime import datetime
+from datetime import datetime, timezone
 
 from models.operational_event import OperationalEvent, EventType, EntityType
 from models.asset_domain import (
@@ -167,7 +167,7 @@ class AssetService:
         await self._append_history_record(asset.id, AssetHistoryCategory.RETIRED, payload, origin_id)
 
     async def _append_history_record(self, asset_id: int, category: AssetHistoryCategory, payload: dict, origin_id: str) -> None:
-        performed_at = datetime.utcnow()
+        performed_at = datetime.now(timezone.utc)
         if "performed_at" in payload:
             try:
                 performed_at = datetime.fromisoformat(payload["performed_at"])

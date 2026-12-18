@@ -11,7 +11,7 @@ from services.admin_auth_service import (
     create_access_token,
     ACCESS_TOKEN_EXPIRE_MINUTES,
     get_current_admin,
-    revoke_admin_token,
+    revoke_admin_token_db,
     oauth2_scheme,
 )
 from models.admin_domain import AdminUser
@@ -73,9 +73,10 @@ async def logout(
     response: Response,
     token: Optional[str] = Depends(oauth2_scheme),
     current_admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
 ):
     resolved_token = extract_bearer_or_cookie_token(request, token, settings.AUTH_COOKIE_NAME)
     if resolved_token:
-        revoke_admin_token(resolved_token)
+        await revoke_admin_token_db(resolved_token, db=db, admin_id=current_admin.id)
     clear_auth_cookies(response, request=request)
     return {"message": "Admin session revoked successfully"}

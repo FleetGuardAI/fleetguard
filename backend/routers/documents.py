@@ -8,7 +8,7 @@ Allows clients to upload documents and query their processing status.
 import json
 import uuid
 from typing import Optional, Dict, Any
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import random
 
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Query, status, Request
@@ -65,6 +65,25 @@ def get_document_service(db: AsyncSession = Depends(get_db)) -> DocumentService:
     return DocumentService(db)
 
 
+def _require_company_id(current_user: User) -> int:
+    if not current_user.company_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Active company context is required for document operations.",
+        )
+    return int(current_user.company_id)
+
+
+async def _require_documents_read_or_driver_self(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    if current_user.role == UserRole.DRIVER or getattr(current_user, "user_type", None) == "DRIVER":
+        return current_user
+    checker = require_permission("documents.view")
+    return await checker(user=current_user, db=db)
+
+
 @router.get(
     "/categories",
     response_model=dict[str, list[CategoryItem]],
@@ -104,13 +123,13 @@ async def get_document_categories(
 )
 async def list_permit_entities(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("documents.view")),
 ):
     """
     List all corporate/branch entities for permits and licenses for the current user's company.
     Always includes a default Company General Permits entity.
     """
-    company_id = current_user.company_id or 1
+    company_id = _require_company_id(current_user)
     stmt = select(PermitEntity).where(
         PermitEntity.company_id == company_id,
         PermitEntity.status != "ARCHIVED"
@@ -145,8 +164,8 @@ async def list_permit_entities(
             registration_number="Fleet Corporate",
             description="Fleet-wide corporate regulatory filings, GST, and trade licenses",
             status="ACTIVE",
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow()
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc)
         )
         resp = PermitEntityResponse.model_validate(default_entity)
         resp.document_count = general_doc_count
@@ -172,7 +191,7 @@ async def list_permit_entities(
 async def create_permit_entity(
     payload: PermitEntityCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_any_permission("documents.upload", "documents.verify", "documents.approve")),
 ):
     """
     Create a new compliance/permit entity (Branch, Transport Office, Business Unit, etc.).
@@ -180,7 +199,7 @@ async def create_permit_entity(
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Drivers cannot create permit entities")
 
-    company_id = current_user.company_id or 1
+    company_id = _require_company_id(current_user)
     new_entity = PermitEntity(
         company_id=company_id,
         name=payload.name,
@@ -210,12 +229,12 @@ async def update_permit_entity(
     entity_id: int,
     payload: PermitEntityUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_any_permission("documents.upload", "documents.verify", "documents.approve")),
 ):
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Drivers cannot update permit entities")
 
-    company_id = current_user.company_id or 1
+    company_id = _require_company_id(current_user)
     entity = await db.get(PermitEntity, entity_id)
     if not entity or (current_user.role != UserRole.SUPER_ADMIN and entity.company_id != company_id):
         raise HTTPException(status_code=404, detail="Permit entity not found")
@@ -225,7 +244,7 @@ async def update_permit_entity(
         if hasattr(entity, field):
             setattr(entity, field, val)
 
-    entity.updated_at = datetime.utcnow()
+    entity.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(entity)
     return PermitEntityResponse.model_validate(entity)
@@ -239,12 +258,12 @@ async def update_permit_entity(
 async def delete_permit_entity(
     entity_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_any_permission("documents.delete", "documents.approve")),
 ):
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Drivers cannot delete permit entities")
 
-    company_id = current_user.company_id or 1
+    company_id = _require_company_id(current_user)
     entity = await db.get(PermitEntity, entity_id)
     if not entity or (current_user.role != UserRole.SUPER_ADMIN and entity.company_id != company_id):
         raise HTTPException(status_code=404, detail="Permit entity not found")
@@ -259,7 +278,7 @@ async def get_document_expiry_summary(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("documents.view")),
 ):
-    company_id = current_user.company_id or 1
+    company_id = _require_company_id(current_user)
     svc = DocumentExpiryService(db)
     summary = await svc.get_expiry_summary(company_id)
     await db.commit()
@@ -271,7 +290,7 @@ async def get_document_expiry_config(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("documents.view")),
 ):
-    company_id = current_user.company_id or 1
+    company_id = _require_company_id(current_user)
     svc = DocumentExpiryService(db)
     cfg = await svc.get_or_create_config(company_id)
     await db.commit()
@@ -286,7 +305,7 @@ async def update_document_expiry_config(
 ):
     if current_user.role == UserRole.DRIVER:
         raise HTTPException(status_code=403, detail="Drivers cannot modify company expiry alert settings.")
-    company_id = current_user.company_id or 1
+    company_id = _require_company_id(current_user)
     svc = DocumentExpiryService(db)
     res_cfg = await svc.update_config(
         company_id=company_id,
@@ -540,7 +559,10 @@ async def update_document_metadata(
     await db.commit()
     await db.refresh(updated_doc)
     from services.file_upload_service import storage_service
-    return enrich_document_response(updated_doc, storage_service.create_signed_url(updated_doc.storage_path))
+    return enrich_document_response(
+        updated_doc,
+        storage_service.create_signed_url(updated_doc.storage_path, expected_company_id=updated_doc.company_id),
+    )
 
 
 @router.get(
@@ -552,7 +574,7 @@ async def get_document(
     document_id: uuid.UUID,
     service: DocumentService = Depends(get_document_service),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_documents_read_or_driver_self),
 ):
     """Retrieve metadata and signed URL of a specific document."""
     try:
@@ -600,7 +622,7 @@ async def list_documents(
     offset: int = 0,
     service: DocumentService = Depends(get_document_service),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_documents_read_or_driver_self),
 ):
     """
     List documents with multi-tenant filtering, case-insensitive matching,
@@ -705,8 +727,8 @@ async def list_documents(
                         days_remaining=days_rem,
                         target_id=str(veh.id),
                         target_type="VEHICLE",
-                        created_at=datetime.utcnow(),
-                        updated_at=datetime.utcnow()
+                        created_at=datetime.now(timezone.utc),
+                        updated_at=datetime.now(timezone.utc)
                     )
                     docs.append(doc_item)
                     seen_keys.add(key)
@@ -766,8 +788,8 @@ async def list_documents(
                         days_remaining=days_rem,
                         target_id=str(drv.id),
                         target_type="DRIVER",
-                        created_at=datetime.utcnow(),
-                        updated_at=datetime.utcnow()
+                        created_at=datetime.now(timezone.utc),
+                        updated_at=datetime.now(timezone.utc)
                     )
                     docs.append(doc_item)
                     seen_keys.add(key)
@@ -1061,13 +1083,13 @@ async def ocr_vehicle_rc(
 async def list_driver_documents(
     driver_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("documents.view")),
 ):
     """
     List all documents associated with a specific driver.
     """
-    if current_user.role not in [UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN]:
-        raise HTTPException(status_code=403, detail="Only admins can view driver documents")
+    if current_user.role == UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Drivers cannot view arbitrary driver documents")
 
     # Fetch documents where target_id == str(driver_id) and target_type == "DRIVER"
     stmt = select(Document).where(Document.target_id == str(driver_id)).where(Document.target_type == "DRIVER")

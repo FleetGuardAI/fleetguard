@@ -1272,8 +1272,10 @@ async def generate_owner_qr_token(user: User, db: AsyncSession):
     await db.refresh(token_entry)
 
     # Calculate expires_in_seconds
-    now = datetime.utcnow()
-    expires_at = token_entry.expires_at.replace(tzinfo=None)
+    now = _utcnow()
+    expires_at = token_entry.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
     expires_in = int((expires_at - now).total_seconds())
 
     return OwnerQRPairingResponse(
@@ -1427,12 +1429,6 @@ async def verify_otp(identifier: str, req_id: Optional[str], code: Optional[str]
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Your account has been deactivated. Contact your administrator.",
-        )
-
     if msg91_token:
         otp_result = await otp_provider.verify_access_token(msg91_token, expected_identifier=identifier, db=db)
     else:
@@ -1496,6 +1492,12 @@ async def verify_otp(identifier: str, req_id: Optional[str], code: Optional[str]
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired OTP.",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been deactivated. Contact your administrator.",
         )
 
     await _assert_dashboard_access_allowed_with_audit(user, db)

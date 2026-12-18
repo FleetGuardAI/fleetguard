@@ -20,7 +20,7 @@ class OSRMProvider(BaseRoutingProvider):
 
     def __init__(self, base_url: str = "https://router.project-osrm.org"):
         self.base_url = base_url.rstrip("/")
-        self.client = httpx.AsyncClient(timeout=10.0)
+        self.timeout = 10.0
 
     @property
     def name(self) -> str:
@@ -47,7 +47,8 @@ class OSRMProvider(BaseRoutingProvider):
         }
 
         try:
-            response = await self.client.get(url, params=params)
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.get(url, params=params)
             if response.status_code == 429:
                 raise RuntimeError("OSRM rate limit encountered.")
             response.raise_for_status()

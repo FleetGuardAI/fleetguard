@@ -10,12 +10,13 @@ import logging
 from typing import Dict, List, Optional
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, status, Depends
+from contextlib import asynccontextmanager
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, status
 import jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database import get_db
+from database import AsyncSessionLocal, get_db
 from config import settings
 from models.user import User, UserRole
 from models.auth_session import AuthSession
@@ -199,61 +200,88 @@ async def authenticate_ws_token(websocket: WebSocket, token_query: Optional[str]
     return user
 
 
+@asynccontextmanager
+async def _open_ws_db(websocket: WebSocket):
+    """
+    Open a short-lived DB session strictly for WebSocket authentication/authorization.
+    Closes before the long-lived message loop so pooled DB connections are never pinned.
+    Preserves FastAPI `app.dependency_overrides[get_db]` used by test suites.
+    """
+    override = websocket.app.dependency_overrides.get(get_db)
+    if override is not None:
+        dep = override()
+        if hasattr(dep, "__anext__"):
+            session = await dep.__anext__()
+            try:
+                yield session
+            finally:
+                try:
+                    await dep.aclose()
+                except Exception:
+                    pass
+            return
+        yield dep
+        return
+
+    async with AsyncSessionLocal() as session:
+        yield session
+
+
 @router.websocket("/driver/{driver_id}")
 async def driver_websocket_endpoint(
     websocket: WebSocket,
     driver_id: int,
     token: Optional[str] = Query(None),
-    db: AsyncSession = Depends(get_db),
 ):
     """
     WebSocket connection for real-time driver updates.
     Requires authenticated driver or authorized company manager.
     """
-    user = await authenticate_ws_token(websocket, token, db)
-    if not user:
-        logger.warning(f"Rejected unauthenticated driver WS connection for driver #{driver_id}")
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
+    async with _open_ws_db(websocket) as db:
+        user = await authenticate_ws_token(websocket, token, db)
+        if not user:
+            logger.warning(f"Rejected unauthenticated driver WS connection for driver #{driver_id}")
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
 
-    driver_result = await db.execute(select(Driver).where(Driver.id == driver_id))
-    driver = driver_result.scalar_one_or_none()
-    if not driver:
-        logger.warning(f"Rejected WS connection: Driver #{driver_id} not found (user #{user.id})")
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
+        driver_result = await db.execute(select(Driver).where(Driver.id == driver_id))
+        driver = driver_result.scalar_one_or_none()
+        if not driver:
+            logger.warning(f"Rejected WS connection: Driver #{driver_id} not found (user #{user.id})")
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
 
-    # Authorization:
-    # Drivers can only subscribe to their own stream
-    if user.role == UserRole.DRIVER:
-        if driver.user_id != user.id and driver.phone_number != user.mobile_number:
-            logger.warning(
-                f"Rejected unauthorized driver WS: Driver user #{user.id} tried accessing driver #{driver_id}"
-            )
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
-    else:
-        # Fleet manager / admin / dispatcher must belong to same company
-        allowed_roles = [
-            UserRole.COMPANY_ADMIN,
-            UserRole.FLEET_MANAGER,
-            UserRole.DISPATCHER,
-            UserRole.ADMIN,
-            UserRole.SUPER_ADMIN,
-        ]
-        if user.role not in allowed_roles:
-            logger.warning(
-                f"Rejected unauthorized driver WS: User #{user.id} with role {user.role} cannot subscribe"
-            )
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
-        if user.role != UserRole.SUPER_ADMIN and driver.company_id != user.company_id:
-            logger.warning(
-                f"Rejected cross-tenant driver WS: User #{user.id} (company #{user.company_id}) "
-                f"tried accessing driver #{driver_id} (company #{driver.company_id})"
-            )
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
+        # Authorization:
+        # Drivers can only subscribe to their own stream
+        if user.role == UserRole.DRIVER:
+            if driver.user_id != user.id and driver.phone_number != user.mobile_number:
+                logger.warning(
+                    f"Rejected unauthorized driver WS: Driver user #{user.id} tried accessing driver #{driver_id}"
+                )
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
+        else:
+            # Fleet manager / admin / dispatcher must belong to same company
+            allowed_roles = [
+                UserRole.COMPANY_ADMIN,
+                UserRole.FLEET_MANAGER,
+                UserRole.DISPATCHER,
+                UserRole.ADMIN,
+                UserRole.SUPER_ADMIN,
+            ]
+            if user.role not in allowed_roles:
+                logger.warning(
+                    f"Rejected unauthorized driver WS: User #{user.id} with role {user.role} cannot subscribe"
+                )
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
+            if user.role != UserRole.SUPER_ADMIN and driver.company_id != user.company_id:
+                logger.warning(
+                    f"Rejected cross-tenant driver WS: User #{user.id} (company #{user.company_id}) "
+                    f"tried accessing driver #{driver_id} (company #{driver.company_id})"
+                )
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
 
     from services.auth_service import _release_read_transaction
     await _release_read_transaction(db)
@@ -294,48 +322,48 @@ async def fleet_websocket_endpoint(
     websocket: WebSocket,
     company_id: int,
     token: Optional[str] = Query(None),
-    db: AsyncSession = Depends(get_db),
 ):
     """
     WebSocket connection for real-time fleet telemetry.
     Requires authenticated company manager or admin. Rejects drivers and cross-tenant users.
     """
-    user = await authenticate_ws_token(websocket, token, db)
-    if not user:
-        logger.warning(f"Rejected unauthenticated fleet WS connection for company #{company_id}")
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
+    async with _open_ws_db(websocket) as db:
+        user = await authenticate_ws_token(websocket, token, db)
+        if not user:
+            logger.warning(f"Rejected unauthenticated fleet WS connection for company #{company_id}")
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
 
-    # Drivers are not permitted to listen to company-wide fleet tracking
-    if user.role == UserRole.DRIVER:
-        logger.warning(
-            f"Rejected unauthorized fleet WS: Driver user #{user.id} tried accessing company #{company_id} fleet stream"
-        )
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
+        # Drivers are not permitted to listen to company-wide fleet tracking
+        if user.role == UserRole.DRIVER:
+            logger.warning(
+                f"Rejected unauthorized fleet WS: Driver user #{user.id} tried accessing company #{company_id} fleet stream"
+            )
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
 
-    allowed_roles = [
-        UserRole.COMPANY_ADMIN,
-        UserRole.FLEET_MANAGER,
-        UserRole.DISPATCHER,
-        UserRole.ADMIN,
-        UserRole.SUPER_ADMIN,
-    ]
-    if user.role not in allowed_roles:
-        logger.warning(
-            f"Rejected unauthorized fleet WS: User #{user.id} with role {user.role} cannot subscribe"
-        )
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
+        allowed_roles = [
+            UserRole.COMPANY_ADMIN,
+            UserRole.FLEET_MANAGER,
+            UserRole.DISPATCHER,
+            UserRole.ADMIN,
+            UserRole.SUPER_ADMIN,
+        ]
+        if user.role not in allowed_roles:
+            logger.warning(
+                f"Rejected unauthorized fleet WS: User #{user.id} with role {user.role} cannot subscribe"
+            )
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
 
-    # Tenant isolation
-    if user.role != UserRole.SUPER_ADMIN and user.company_id != company_id:
-        logger.warning(
-            f"Rejected cross-tenant fleet WS: User #{user.id} (company #{user.company_id}) "
-            f"tried accessing company #{company_id}"
-        )
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
+        # Tenant isolation
+        if user.role != UserRole.SUPER_ADMIN and user.company_id != company_id:
+            logger.warning(
+                f"Rejected cross-tenant fleet WS: User #{user.id} (company #{user.company_id}) "
+                f"tried accessing company #{company_id}"
+            )
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
 
     from services.auth_service import _release_read_transaction
     await _release_read_transaction(db)

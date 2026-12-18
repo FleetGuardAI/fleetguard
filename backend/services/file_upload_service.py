@@ -446,6 +446,8 @@ class MockSupabaseStorage:
             return {"signedURL": f"https://mock-supabase.com/storage/v1/object/sign/{path}?token=mock"}
         def remove(self, paths):
             pass
+        def copy(self, from_path, to_path):
+            return {"Key": to_path}
 
     def __init__(self):
         self.storage = self.StorageMock()
@@ -598,6 +600,41 @@ class StorageService:
         except Exception as e:
             logger.error(f"Failed to upload bytes to Supabase: {e}")
             raise HTTPException(status_code=503, detail="Document storage temporarily unavailable. Please retry.")
+
+    async def copy_to_company(
+        self,
+        source_path: str,
+        target_company_id: int,
+        folder: str = "driver_transfer_docs",
+    ) -> Optional[str]:
+        """Copy an existing stored object into target_company_id's namespace."""
+        if not self._is_valid_storage_path(source_path):
+            logger.warning("Refused to copy invalid storage path during transfer: %s", source_path)
+            return None
+        clean_src = source_path.strip()
+        ext = ""
+        if "." in clean_src.rsplit("/", 1)[-1]:
+            candidate = "." + clean_src.rsplit(".", 1)[-1].lower()
+            if len(candidate) <= 6 and candidate[1:].isalnum():
+                ext = candidate
+        dest_folder = self._sanitize_folder(folder, company_id=target_company_id)
+        dest_path = f"{dest_folder}/{uuid.uuid4().hex}{ext}"
+        try:
+            import asyncio
+            await asyncio.to_thread(
+                self.supabase.storage.from_(self.bucket).copy,
+                clean_src,
+                dest_path,
+            )
+            return dest_path
+        except Exception as e:
+            logger.warning(
+                "Failed to copy storage object %s into company_%s: %s",
+                clean_src,
+                target_company_id,
+                e,
+            )
+            return None
 
     @staticmethod
     def is_safe_raster_image(object_path: str) -> bool:
