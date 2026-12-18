@@ -10,7 +10,7 @@ import json
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Sequence, Union
+from typing import Any, Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
@@ -70,6 +70,49 @@ def _add_col_if_missing(table_name: str, existing_cols: set[str], column: sa.Col
 def _create_idx_if_missing(table_name: str, existing_idxs: set[str], idx_name: str, cols: list[str], unique: bool = False) -> None:
     if idx_name not in existing_idxs:
         op.create_index(idx_name, table_name, cols, unique=unique)
+
+
+def _pg_col_is_tz_aware(bind: Any, table_name: str, column_name: str, default: bool = True) -> bool:
+    """Inspect PostgreSQL information_schema to check whether a timestamp column is tz-aware."""
+    if bind.dialect.name != "postgresql":
+        return default
+    row = bind.execute(
+        sa.text(
+            """
+            SELECT data_type
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = :table_name
+              AND column_name = :column_name
+            LIMIT 1
+            """
+        ),
+        {"table_name": table_name, "column_name": column_name},
+    ).fetchone()
+    if not row or not row[0]:
+        return default
+    dt_str = str(row[0]).lower()
+    return "with time zone" in dt_str or dt_str == "timestamptz"
+
+
+def _normalize_dt(value: Any, tz_aware: bool, *, parse_strings: bool = False) -> Any:
+    """Normalize a datetime value to match target PostgreSQL timestamp tz-awareness for asyncpg."""
+    if value is None:
+        return None
+    if parse_strings and isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return value
+    if not isinstance(value, datetime):
+        return value
+    if tz_aware:
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
 
 
 def upgrade() -> None:
@@ -223,7 +266,7 @@ def upgrade() -> None:
                 linked_fk_count += 1
             updates.setdefault("document_group", _trip_group_for_cat(norm_cat))
             if spath:
-                existing_trip_paths.add((tid_int, str(spath)))
+                existing_trip_paths.add((tid_int, str(spath).strip()))
 
         elif norm_ttype == "DRIVER" and norm_cat in _TRIP_ONLY_CATS:
             # Legacy misclassified POD/signature/invoice/receipt uploaded under DRIVER!
@@ -289,6 +332,8 @@ def upgrade() -> None:
 
     # 4. Backfill missing Document records from existing TripStartSelfie & ProofOfDelivery rows (preserving storage paths!)
     now_utc = datetime.now(timezone.utc)
+    created_at_tz = _pg_col_is_tz_aware(bind, "documents", "created_at", default=True)
+    updated_at_tz = _pg_col_is_tz_aware(bind, "documents", "updated_at", default=True)
     selfie_linked = 0
     pod_linked = 0
 
@@ -302,6 +347,9 @@ def upgrade() -> None:
             key = (s_trip_id, str(s_url).strip())
             if key in existing_trip_paths:
                 continue
+            safe_drv_id = s_driver_id if s_driver_id in valid_driver_ids else None
+            safe_veh_id = s_vehicle_id if s_vehicle_id in valid_vehicle_ids else None
+            ts_val = s_cap or now_utc
             bind.execute(
                 sa.text(
                     """
@@ -323,20 +371,20 @@ def upgrade() -> None:
                     "original_filename": f"trip_{s_trip_id}_start_selfie.jpg",
                     "mime_type": "image/jpeg",
                     "storage_path": str(s_url).strip(),
-                    "uploaded_by": f"driver_{s_driver_id}" if s_driver_id else "system",
+                    "uploaded_by": f"driver_{safe_drv_id}" if safe_drv_id else "system",
                     "company_id": s_comp_id,
-                    "name": f"Trip Start Verification Selfie (#{s_id})",
+                    "name": f"Trip Start Verification Selfie (#{s_id})"[:255],
                     "is_non_expiring": True,
                     "justif": "Trip verification artifact captured at trip start",
                     "target_id": str(s_trip_id),
                     "trip_id": s_trip_id,
-                    "driver_id": s_driver_id,
-                    "vehicle_id": s_vehicle_id,
+                    "driver_id": safe_drv_id,
+                    "vehicle_id": safe_veh_id,
                     "is_current": True,
                     "is_generated": False,
                     "needs_review": False,
-                    "created_at": s_cap or now_utc,
-                    "updated_at": s_cap or now_utc,
+                    "created_at": _normalize_dt(ts_val, created_at_tz, parse_strings=not is_sqlite),
+                    "updated_at": _normalize_dt(ts_val, updated_at_tz, parse_strings=not is_sqlite),
                 },
             )
             existing_trip_paths.add(key)
@@ -374,6 +422,8 @@ def upgrade() -> None:
                 if key in existing_trip_paths:
                     continue
                 ext = ".pdf" if mime_val == "application/pdf" else (".png" if mime_val == "image/png" else ".jpg")
+                safe_pod_drv_id = p_driver_id if p_driver_id in valid_driver_ids else None
+                pod_ts_val = p_created or now_utc
                 bind.execute(
                     sa.text(
                         """
@@ -392,24 +442,24 @@ def upgrade() -> None:
                     ),
                     {
                         "id": uuid.uuid4().hex if bind.dialect.name == "sqlite" else str(uuid.uuid4()),
-                        "original_filename": f"pod_{pod_id}_{cat_val.lower()}{ext}",
+                        "original_filename": f"pod_{pod_id}_{cat_val.lower()}{ext}"[:255],
                         "mime_type": mime_val,
                         "storage_path": path_val,
-                        "uploaded_by": f"driver_{p_driver_id}" if p_driver_id else "system",
+                        "uploaded_by": f"driver_{safe_pod_drv_id}" if safe_pod_drv_id else "system",
                         "company_id": p_comp_id,
-                        "name": disp_name,
+                        "name": disp_name[:255],
                         "category": cat_val,
                         "is_non_expiring": True,
                         "justif": "POD delivery artifact migrated to trip documents",
                         "target_id": str(p_trip_id),
                         "trip_id": p_trip_id,
-                        "driver_id": p_driver_id,
+                        "driver_id": safe_pod_drv_id,
                         "document_group": grp_val,
                         "is_current": True,
                         "is_generated": False,
                         "needs_review": False,
-                        "created_at": p_created or now_utc,
-                        "updated_at": p_created or now_utc,
+                        "created_at": _normalize_dt(pod_ts_val, created_at_tz, parse_strings=not is_sqlite),
+                        "updated_at": _normalize_dt(pod_ts_val, updated_at_tz, parse_strings=not is_sqlite),
                     },
                 )
                 existing_trip_paths.add(key)
