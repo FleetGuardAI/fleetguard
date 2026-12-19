@@ -228,9 +228,8 @@ def upgrade() -> None:
         legacy_plan_id = int(legacy_row[0])
         now_utc = datetime.now(timezone.utc)
         start_tz = _pg_col_is_tz_aware(bind, "company_subscriptions", "start_date", default=True)
-        norm_now = now_utc if (start_tz or is_sqlite) else now_utc.replace(tzinfo=None)
-        if is_sqlite:
-            norm_now = now_utc.replace(tzinfo=None)
+        use_tz = bool(start_tz and not is_sqlite)
+        norm_now = now_utc if use_tz else now_utc.replace(tzinfo=None)
 
         existing_sub_cids = {
             r[0] for r in bind.execute(sa.text("SELECT company_id FROM company_subscriptions")).fetchall()
@@ -242,7 +241,7 @@ def upgrade() -> None:
             sa.column("plan_id", sa.Integer),
             sa.column("vehicle_limit", sa.Integer),
             sa.column("subscription_status", sa.String),
-            sa.column("start_date", sa.DateTime),
+            sa.column("start_date", sa.DateTime(timezone=use_tz)),
             sa.column("monthly_amount", sa.Numeric),
             sa.column("admin_notes", sa.Text),
         )

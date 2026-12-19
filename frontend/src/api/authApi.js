@@ -3,9 +3,21 @@
  * Integrates with FastAPI backend HttpOnly cookie + double-submit CSRF layer.
  */
 
-import { API_BASE, captureCsrfFromResponse, clearLegacyAuthStorage, getCsrfHeaders, refreshSessionCookie } from './client';
+import {
+  API_BASE,
+  captureCsrfFromResponse,
+  clearLegacyAuthStorage,
+  getCsrfHeaders,
+  refreshSessionCookie,
+  resetRefreshAttemptGuard,
+} from './client';
 
 let cachedUserProfile = null;
+let activeMePromise = null;
+
+export function hasStoredAuthSession() {
+  return Boolean(getCachedUser());
+}
 
 function formatApiError(detail, fallbackMessage) {
   if (!detail) return fallbackMessage;
@@ -62,6 +74,7 @@ function getCachedUser() {
 export function clearAuth() {
   cachedUserProfile = null;
   clearLegacyAuthStorage();
+  resetRefreshAttemptGuard();
   notifyAuthChanged();
 }
 
@@ -104,6 +117,7 @@ export async function login(identifier, password, options = {}) {
 
   clearAuth();
   captureCsrfFromResponse(response);
+  resetRefreshAttemptGuard();
 
   // Retrieve details of the authenticated user via HttpOnly session cookie
   const user = await fetchCurrentUserProfile(rememberMe, { throwOnFailure: true });
@@ -316,7 +330,11 @@ async function fetchCurrentUserProfile(preferredRememberMe = true, { throwOnFail
  * @returns {Promise<object | null>} Mapped user profile object or null
  */
 export async function getCurrentUser(preferredRememberMe = true) {
-  return fetchCurrentUserProfile(preferredRememberMe, { throwOnFailure: false });
+  if (activeMePromise) return activeMePromise;
+  activeMePromise = fetchCurrentUserProfile(preferredRememberMe, { throwOnFailure: false }).finally(() => {
+    activeMePromise = null;
+  });
+  return activeMePromise;
 }
 
 /**

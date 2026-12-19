@@ -24,6 +24,10 @@ export default function Login() {
   const [countdown, setCountdown] = useState(0);
 
   useEffect(() => {
+    const hasHint =
+      (typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('fleetguard_user'))) ||
+      (typeof sessionStorage !== 'undefined' && Boolean(sessionStorage.getItem('fleetguard_user')));
+    if (!hasHint) return;
     async function checkSession() {
       const user = await getCurrentUser();
       if (user) {

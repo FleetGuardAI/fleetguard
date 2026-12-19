@@ -144,6 +144,11 @@ def test_public_plans_catalog_and_pricing_calculator(client):
     assert est_data["gst_amount"] == 2156.4
     assert est_data["total_with_gst"] == 14136.4
 
+    # Repeated GET /plans never creates duplicate plan rows
+    res2 = client.get("/api/v1/subscriptions/plans")
+    assert res2.status_code == 200
+    assert [p["plan_code"] for p in res2.json()["plans"]] == ["STARTER", "GROWTH", "PRO"]
+
 
 def test_public_self_registration_disabled_when_flag_false(client, monkeypatch):
     monkeypatch.setattr(settings, "ALLOW_PUBLIC_COMPANY_REGISTRATION", False)

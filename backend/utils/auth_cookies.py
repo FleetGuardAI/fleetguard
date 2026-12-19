@@ -19,6 +19,7 @@ _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 _CSRF_EXEMPT_PATHS = frozenset({
     "/api/v1/auth/login",
+    "/api/v1/auth/refresh",
     "/api/v1/auth/register",
     "/api/v1/auth/forgot-password/request",
     "/api/v1/auth/forgot-password/reset",

@@ -80,6 +80,7 @@ class Settings(BaseSettings):
     # --- CORS ---
     CORS_ORIGINS: list[str] = [
         "https://super-admin-seven-sepia.vercel.app",
+        "https://fleetgaurd-delta.vercel.app",
         "https://fleetguard-delta.vercel.app",
         "https://fleetguard-git-main-rudra810s-projects.vercel.app",
         "http://localhost:5173",
@@ -123,6 +124,7 @@ class Settings(BaseSettings):
         # Default fallback for development/testing when CORS_ORIGINS is not set in environment:
         default_origins = [
             "https://super-admin-seven-sepia.vercel.app",
+            "https://fleetgaurd-delta.vercel.app",
             "https://fleetguard-delta.vercel.app",
             "https://fleetguard-git-main-rudra810s-projects.vercel.app",
             "http://localhost:5173",
@@ -288,7 +290,7 @@ class Settings(BaseSettings):
 
     # --- SaaS Provisioning & Public Registration Gate ---
     ALLOW_PUBLIC_COMPANY_REGISTRATION: bool = False
-    FRONTEND_APP_URL: str = "https://fleetguard-delta.vercel.app"
+    FRONTEND_APP_URL: str = "https://fleetgaurd-delta.vercel.app"
 
     # --- Google Sheets API Integration (Subscription Requests Sync) ---
     GOOGLE_SHEETS_ENABLED: bool = False

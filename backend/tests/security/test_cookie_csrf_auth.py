@@ -354,3 +354,31 @@ def test_settings_debug_disables_cookie_secure_without_env_override(monkeypatch)
         DEBUG=True,
     )
     assert dev_settings.COOKIE_SECURE is False
+
+
+@pytest.mark.asyncio
+async def test_stale_refresh_cookie_without_csrf_returns_401_and_clears_cookies(db_session):
+    app.dependency_overrides[get_db] = lambda: db_session
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Simulate cross-origin SPA reload holding an invalid/expired refresh cookie without X-CSRF-Token
+            client.cookies.set(settings.REFRESH_COOKIE_NAME, "stale-invalid-refresh-jwt")
+            client.cookies.set(settings.CSRF_COOKIE_NAME, "stale-csrf-value")
+
+            res = await client.post(
+                "/api/v1/auth/refresh",
+                json={},
+                headers={"X-Client-Type": "web"},
+            )
+            assert res.status_code == 401
+            set_cookies = res.headers.get_list("set-cookie")
+            for cname in (
+                settings.AUTH_COOKIE_NAME,
+                settings.REFRESH_COOKIE_NAME,
+                settings.CSRF_COOKIE_NAME,
+            ):
+                hdr = _find_set_cookie_header(set_cookies, cname)
+                assert "max-age=0" in hdr.lower() or "expires=" in hdr.lower()
+    finally:
+        app.dependency_overrides.pop(get_db, None)

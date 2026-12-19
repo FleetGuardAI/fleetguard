@@ -4,6 +4,7 @@ FleetGuard — Public Subscription Catalog, Plan Request Submission & Tenant Con
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
@@ -43,9 +44,15 @@ async def list_public_subscription_plans(
     """
     Return the centralized public subscription plans catalog (Starter, Growth, Pro),
     pricing per vehicle, GST percentage, and audited feature comparison matrix.
+    Read-only when plans already exist in PostgreSQL; seeds defaults idempotently only if empty.
     """
-    await ensure_default_plans_seeded(db)
-    await db.commit()
+    any_plan = (await db.execute(select(SubscriptionPlan.id).limit(1))).scalar_one_or_none()
+    if any_plan is None:
+        try:
+            await ensure_default_plans_seeded(db)
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
 
     rows = (
         await db.execute(

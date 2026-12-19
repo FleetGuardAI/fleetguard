@@ -6,7 +6,7 @@
 
 
 const rawApiUrl = (import.meta.env.VITE_API_URL || '/api').trim();
-const trimmedBase = rawApiUrl.replace(/\/+$/, '');
+const trimmedBase = rawApiUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
 export const API_BASE = (trimmedBase && !trimmedBase.endsWith('/api'))
   ? `${trimmedBase}/api`
   : (trimmedBase || '/api');
@@ -71,11 +71,42 @@ const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const DEFAULT_REQUEST_TIMEOUT_MS = 45000;
 let activeRefreshPromise = null;
 let inMemoryCsrfToken = null;
+let refreshAttemptBlocked = false;
+
+const CSRF_SESSION_KEY = 'fg_csrf_token';
+
+function isPublicAuthRoutePath(pathname = '') {
+  if (!pathname) return false;
+  return (
+    pathname === '/' ||
+    pathname.startsWith('/login') ||
+    pathname.startsWith('/plans') ||
+    pathname.startsWith('/request-plan') ||
+    pathname.startsWith('/register') ||
+    pathname.startsWith('/forgot-password') ||
+    pathname.startsWith('/accept-invite') ||
+    pathname.startsWith('/downloads') ||
+    pathname.startsWith('/track/') ||
+    pathname.startsWith('/bridge/')
+  );
+}
+
+export function resetRefreshAttemptGuard() {
+  refreshAttemptBlocked = false;
+}
 
 export function captureCsrfFromResponse(response) {
   const token = response?.headers?.get?.('X-CSRF-Token');
   if (token && String(token).trim()) {
-    inMemoryCsrfToken = String(token).trim();
+    const clean = String(token).trim();
+    inMemoryCsrfToken = clean;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(CSRF_SESSION_KEY, clean);
+      }
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
   }
 }
 
@@ -115,7 +146,15 @@ export function getCookieValue(name) {
 export function getCsrfHeaders(method = 'GET') {
   const upper = String(method || 'GET').toUpperCase();
   if (!MUTATING_METHODS.has(upper)) return {};
-  const csrfToken = getCookieValue('fg_csrf_token') || inMemoryCsrfToken;
+  let cachedSessionCsrf = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      cachedSessionCsrf = sessionStorage.getItem(CSRF_SESSION_KEY);
+    }
+  } catch {
+    cachedSessionCsrf = null;
+  }
+  const csrfToken = getCookieValue('fg_csrf_token') || inMemoryCsrfToken || cachedSessionCsrf;
   return csrfToken ? { 'X-CSRF-Token': csrfToken } : {};
 }
 
@@ -130,10 +169,12 @@ export function clearLegacyAuthStorage() {
     sessionStorage.removeItem('fleetguard_token');
     sessionStorage.removeItem('fleetguard_token_type');
     sessionStorage.removeItem('fleetguard_user');
+    sessionStorage.removeItem(CSRF_SESSION_KEY);
   }
 }
 
 export async function refreshSessionCookie() {
+  if (refreshAttemptBlocked) return false;
   if (activeRefreshPromise) return activeRefreshPromise;
   activeRefreshPromise = (async () => {
     try {
@@ -148,7 +189,15 @@ export async function refreshSessionCookie() {
         body: JSON.stringify({}),
       });
       captureCsrfFromResponse(res);
-      return res.ok;
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          refreshAttemptBlocked = true;
+          clearLegacyAuthStorage();
+        }
+        return false;
+      }
+      refreshAttemptBlocked = false;
+      return true;
     } catch {
       return false;
     } finally {
@@ -160,7 +209,7 @@ export async function refreshSessionCookie() {
 
 function redirectToExpiredLogin() {
   clearLegacyAuthStorage();
-  if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login') && window.location.pathname !== '/') {
+  if (typeof window !== 'undefined' && !isPublicAuthRoutePath(window.location.pathname)) {
     window.location.href = '/login?expired=true';
   }
 }

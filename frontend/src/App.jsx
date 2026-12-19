@@ -26,22 +26,28 @@ import PublicTripTrack from './pages/trips/PublicTripTrack';
  */
 export default function App() {
   return (
-    <AuthProvider>
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/login" element={<Login />} />
-        <Route path="/plans" element={<Plans />} />
-        <Route path="/request-plan" element={<Plans />} />
-        <Route path="/register" element={<Navigate to="/plans" replace />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/accept-invite" element={<AcceptInvite />} />
-        <Route path="/downloads" element={<Downloads />} />
-
-        <Route path="/bridge/driver-otp" element={<DriverOtpBridge />} />
-        <Route path="/track/:token" element={<PublicTripTrack />} />
-        <Route path="/dashboard/*" element={<Dashboard />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </AuthProvider>
+    <Routes>
+      <Route path="/" element={<LandingPage />} />
+      <Route path="/plans" element={<Plans />} />
+      <Route path="/request-plan" element={<Plans />} />
+      <Route path="/register" element={<Navigate to="/plans" replace />} />
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/downloads" element={<Downloads />} />
+      <Route path="/bridge/driver-otp" element={<DriverOtpBridge />} />
+      <Route path="/track/:token" element={<PublicTripTrack />} />
+      <Route
+        path="/*"
+        element={
+          <AuthProvider>
+            <Routes>
+              <Route path="/login" element={<Login />} />
+              <Route path="/accept-invite" element={<AcceptInvite />} />
+              <Route path="/dashboard/*" element={<Dashboard />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </AuthProvider>
+        }
+      />
+    </Routes>
   );
 }

@@ -167,6 +167,8 @@ async def refresh_token_endpoint(
     from services.auth_service import refresh_access_token
     from utils.security import decode_access_token
 
+    from fastapi.responses import JSONResponse
+
     raw_refresh = (
         payload.refresh_token.strip()
         if payload and payload.refresh_token and payload.refresh_token.strip()
@@ -174,13 +176,26 @@ async def refresh_token_endpoint(
     ) or request.cookies.get(settings.REFRESH_COOKIE_NAME)
 
     if not raw_refresh:
-        raise HTTPException(
+        err_res = JSONResponse(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials.",
+            content={"detail": "Could not validate credentials."},
             headers={"WWW-Authenticate": "Bearer"},
         )
+        clear_auth_cookies(err_res, request=request)
+        return err_res
 
-    token_res = await refresh_access_token(raw_refresh, db=db)
+    try:
+        token_res = await refresh_access_token(raw_refresh, db=db)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            err_res = JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                content={"detail": exc.detail},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+            clear_auth_cookies(err_res, request=request)
+            return err_res
+        raise
     remember_me = False
     try:
         decoded = decode_access_token(token_res.access_token)

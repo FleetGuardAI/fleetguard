@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import * as authApi from '@/api/authApi';
 
 const AuthContext = createContext({
@@ -20,6 +21,20 @@ function normalizeCode(code) {
   return lower;
 }
 
+function isPublicAuthRoute(pathname = '') {
+  if (!pathname) return false;
+  return (
+    pathname.startsWith('/login') ||
+    pathname.startsWith('/plans') ||
+    pathname.startsWith('/request-plan') ||
+    pathname.startsWith('/register') ||
+    pathname.startsWith('/forgot-password') ||
+    pathname.startsWith('/downloads') ||
+    pathname.startsWith('/track/') ||
+    pathname.startsWith('/bridge/')
+  );
+}
+
 function safeGetStoredUser() {
   try {
     const raw =
@@ -32,6 +47,7 @@ function safeGetStoredUser() {
 }
 
 export function AuthProvider({ children }) {
+  const location = useLocation();
   const [user, setUser] = useState(() => safeGetStoredUser());
   const [loading, setLoading] = useState(true);
 
@@ -50,7 +66,14 @@ export function AuthProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    refreshUser();
+    const pathname = location?.pathname || '';
+    const storedUser = safeGetStoredUser();
+    if (!storedUser && isPublicAuthRoute(pathname)) {
+      setUser(null);
+      setLoading(false);
+    } else {
+      refreshUser();
+    }
     const onAuthChanged = () => {
       setUser(safeGetStoredUser());
     };
@@ -60,7 +83,7 @@ export function AuthProvider({ children }) {
       window.removeEventListener('fleetguard:auth-changed', onAuthChanged);
       window.removeEventListener('storage', onAuthChanged);
     };
-  }, [refreshUser]);
+  }, [location?.pathname, refreshUser]);
 
   const permissions = useMemo(() => {
     if (!user || user.role === 'DRIVER' || user.user_type === 'DRIVER') return [];

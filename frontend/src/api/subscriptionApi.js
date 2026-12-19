@@ -5,13 +5,44 @@
 import api, { API_BASE, ApiError } from './client';
 
 async function publicFetch(path, options = {}) {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-  });
+  const timeoutMs = options.timeoutMs ?? 20000;
+  const controller = new AbortController();
+  const externalSignal = options.signal;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError' && !externalSignal?.aborted) {
+      throw new ApiError('Request timed out while loading plans. Please try again.', {
+        status: 408,
+        isNetworkError: true,
+      });
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({ detail: response.statusText }));
@@ -38,8 +69,8 @@ async function publicFetch(path, options = {}) {
   return response.json();
 }
 
-export function getSubscriptionPlans() {
-  return publicFetch('/v1/subscriptions/plans', { method: 'GET' });
+export function getSubscriptionPlans(options = {}) {
+  return publicFetch('/v1/subscriptions/plans', { method: 'GET', ...options });
 }
 
 export function estimateSubscriptionPricing(planCode, vehicleCount) {

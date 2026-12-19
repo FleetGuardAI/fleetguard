@@ -119,6 +119,18 @@ describe('Plans & Multi-Step Subscription Request Flow', () => {
       expect(screen.getByText('Choose the right plan for your fleet')).toBeInTheDocument();
     });
 
+    expect(
+      screen.getByText('Everything you need to manage, monitor and grow your fleet.')
+    ).toBeInTheDocument();
+
+    const logo = screen.getByRole('img', { name: 'The Vahan' });
+    expect(logo).toHaveAttribute('src', '/assets/the_vahan_logo.png');
+    expect(logo).toHaveAttribute('alt', 'The Vahan');
+    expect(logo.className).toContain('object-contain');
+    expect(logo.className).toContain('h-auto');
+    expect(logo.className).toContain('w-[160px]');
+    expect(logo.className).toContain('sm:w-[196px]');
+
     expect(screen.getByText('₹299')).toBeInTheDocument();
     expect(screen.getByText('₹599')).toBeInTheDocument();
     expect(screen.getByText('₹899')).toBeInTheDocument();
@@ -175,5 +187,54 @@ describe('Plans & Multi-Step Subscription Request Flow', () => {
       expect(screen.getByText('Subscription Request Submitted')).toBeInTheDocument();
       expect(screen.getByText('REQ-20261219-TEST01')).toBeInTheDocument();
     });
+  });
+
+  it('shows skeleton cards while loading, handles empty plans, and hides raw 404 Not Found error with Retry', async () => {
+    let resolvePending;
+    subscriptionApi.getSubscriptionPlans.mockImplementationOnce(
+      () => new Promise((resolve) => { resolvePending = resolve; })
+    );
+
+    renderWithMemoryRouter(<Plans />, { initialEntries: ['/plans'] });
+    expect(screen.getByTestId('plans-loading-skeleton')).toBeInTheDocument();
+
+    resolvePending({ plans: [], comparison_sections: [], feature_catalog: {} });
+    await waitFor(() => {
+      expect(screen.getByText('No Active Subscription Plans')).toBeInTheDocument();
+    });
+
+    const err404 = Object.assign(new Error('Not Found'), { status: 404 });
+    subscriptionApi.getSubscriptionPlans.mockRejectedValueOnce(err404);
+    fireEvent.click(screen.getByRole('button', { name: /Refresh Plans/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Plans Temporarily Unavailable')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/^Not Found$/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Retry Loading Plans/i })).toBeInTheDocument();
+  });
+
+  it('does not call /auth/me or /auth/refresh when an unauthenticated visitor opens /plans', async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+    window.history.pushState({}, 'Plans', '/plans');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => MOCK_CATALOG,
+    });
+
+    renderWithMemoryRouter(<Plans />, { initialEntries: ['/plans'] });
+    await waitFor(() => {
+      expect(screen.getByText('Choose the right plan for your fleet')).toBeInTheDocument();
+    });
+
+    const authCalls = fetchSpy.mock.calls.filter(([url]) =>
+      String(url).includes('/auth/me') || String(url).includes('/auth/refresh')
+    );
+    expect(authCalls).toHaveLength(0);
+    fetchSpy.mockRestore();
+    window.history.pushState({}, '', '/');
   });
 });
