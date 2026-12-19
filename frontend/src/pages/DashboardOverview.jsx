@@ -19,6 +19,8 @@ import { usePersistentMap } from '@/context/PersistentMapContext';
 import { OperationsEngine } from '@/components/dashboard/OperationsEngine';
 import { useFleetWebSocket } from '@/hooks/useFleetWebSocket';
 import MorningBriefCard from '@/components/MorningBriefCard';
+import { useSubscription } from '@/context/SubscriptionContext';
+import { LockedFeatureScreen } from '@/components/shared/LockedFeatureScreen';
 
 function PersistentFleetMapSlot({ trucks, onRefresh, isRefreshing }) {
   const slotRef = useRef(null);
@@ -102,6 +104,9 @@ export default function DashboardOverview() {
   const { t } = useLanguage();
   const navigate = useNavigate();
   const { success, error, info } = useToast();
+  const { hasFeature } = useSubscription();
+  const canGpsTracking = hasFeature('gps_tracking');
+  const canIntelligence = hasFeature('operational_intelligence');
   
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -219,9 +224,10 @@ export default function DashboardOverview() {
     setTrackingError(null);
   }, []);
 
-  useFleetWebSocket(handleLocationUpdate, { enabled: true });
+  useFleetWebSocket(handleLocationUpdate, { enabled: canGpsTracking });
 
   useEffect(() => {
+    if (!canGpsTracking) return undefined;
     void refreshLiveTracking();
     const interval = window.setInterval(() => {
       void refreshLiveTracking();
@@ -231,7 +237,7 @@ export default function DashboardOverview() {
       trackingRequestRef.current?.abort();
       trackingRequestRef.current = null;
     };
-  }, [refreshLiveTracking]);
+  }, [refreshLiveTracking, canGpsTracking]);
 
   const loadData = async (isSilent = false) => {
     if (isSilent) setRefreshing(true);
@@ -239,7 +245,7 @@ export default function DashboardOverview() {
     setFetchError(null);
     try {
       const [healthData, alertsData, dbData] = await Promise.all([
-        getFleetHealth().catch(() => ({})),
+        canIntelligence ? getFleetHealth().catch(() => ({})) : Promise.resolve({}),
         getUpcomingAlerts().catch(() => []),
         getDashboardData(), // Throws error now if real API fails
       ]);
@@ -346,32 +352,34 @@ export default function DashboardOverview() {
             </div>
           </div>
 
-          <div className="relative group w-full max-w-5xl space-y-2.5">
-            <div className="flex items-center gap-3 bg-white border border-border rounded-2xl px-5 py-3.5 hover:border-brand-300 focus-within:border-[#16A34A] focus-within:ring-2 focus-within:ring-[#16A34A]/15 transition-all duration-300">
-              <Search className="w-5 h-5 text-content-muted flex-shrink-0" />
-              <input type="text" value={searchValue} onChange={(e) => setSearchValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSearchSubmit()} placeholder={`Ask something, ${userName}...`} className="flex-1 bg-transparent border-none outline-none text-sm text-content placeholder:text-content-muted font-light" />
-              <button onClick={handleSearchSubmit} className="p-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white transition-colors shadow-sm cursor-pointer">
-                <Send className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 pl-1">
-              {quickActionChips.map((chip) => (
-                <button
-                  key={chip.label}
-                  type="button"
-                  onClick={() => navigate('/dashboard/chatbox', { state: { initialMessage: chip.prompt } })}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-border/80 bg-white hover:bg-emerald-50/70 hover:border-[#16A34A]/40 text-xs font-medium text-content-secondary hover:text-[#16A34A] transition-colors cursor-pointer shadow-2xs"
-                >
-                  <Sparkles className="w-3 h-3 text-[#16A34A]" />
-                  <span>{chip.label}</span>
+          {canIntelligence && (
+            <div className="relative group w-full max-w-5xl space-y-2.5">
+              <div className="flex items-center gap-3 bg-white border border-border rounded-2xl px-5 py-3.5 hover:border-brand-300 focus-within:border-[#16A34A] focus-within:ring-2 focus-within:ring-[#16A34A]/15 transition-all duration-300">
+                <Search className="w-5 h-5 text-content-muted flex-shrink-0" />
+                <input type="text" value={searchValue} onChange={(e) => setSearchValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSearchSubmit()} placeholder={`Ask something, ${userName}...`} className="flex-1 bg-transparent border-none outline-none text-sm text-content placeholder:text-content-muted font-light" />
+                <button onClick={handleSearchSubmit} className="p-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white transition-colors shadow-sm cursor-pointer">
+                  <Send className="w-4 h-4" />
                 </button>
-              ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-1">
+                {quickActionChips.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    onClick={() => navigate('/dashboard/chatbox', { state: { initialMessage: chip.prompt } })}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-border/80 bg-white hover:bg-emerald-50/70 hover:border-[#16A34A]/40 text-xs font-medium text-content-secondary hover:text-[#16A34A] transition-colors cursor-pointer shadow-2xs"
+                  >
+                    <Sparkles className="w-3 h-3 text-[#16A34A]" />
+                    <span>{chip.label}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Proactive Morning Briefing */}
-        <MorningBriefCard dismissible limit={5} />
+        {canIntelligence && <MorningBriefCard dismissible limit={5} />}
 
         {/* KPIs */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
@@ -394,9 +402,11 @@ export default function DashboardOverview() {
         </div>
 
         {/* ═══════════ OPERATIONS ENGINE ═══════════ */}
-        <div className="mt-6">
-          <OperationsEngine />
-        </div>
+        {canIntelligence && (
+          <div className="mt-6">
+            <OperationsEngine />
+          </div>
+        )}
 
         {/* ═══════════ FINANCIAL OVERVIEW & MAP ═══════════ */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 mt-6">
@@ -441,25 +451,33 @@ export default function DashboardOverview() {
             </div>
           </div>
           <div className="lg:col-span-7 h-[540px] relative">
-             {trackingError && (
-               <div
-                 role="alert"
-                 className="absolute top-3 right-3 z-[1000] max-w-sm rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 shadow-md"
-               >
-                 <div className="flex items-center gap-2">
-                   <span>Live GPS unavailable: {trackingError}</span>
-                   <button
-                     type="button"
-                     onClick={refreshMap}
-                     disabled={mapRefreshing}
-                     className="shrink-0 font-semibold underline disabled:opacity-50"
+             {canGpsTracking ? (
+               <>
+                 {trackingError && (
+                   <div
+                     role="alert"
+                     className="absolute top-3 right-3 z-[1000] max-w-sm rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 shadow-md"
                    >
-                     Retry
-                   </button>
-                 </div>
+                     <div className="flex items-center gap-2">
+                       <span>Live GPS unavailable: {trackingError}</span>
+                       <button
+                         type="button"
+                         onClick={refreshMap}
+                         disabled={mapRefreshing}
+                         className="shrink-0 font-semibold underline disabled:opacity-50"
+                       >
+                         Retry
+                       </button>
+                     </div>
+                   </div>
+                 )}
+                 <PersistentFleetMapSlot trucks={liveTrucks} onRefresh={refreshMap} isRefreshing={mapRefreshing} />
+               </>
+             ) : (
+               <div className="flex h-full items-center justify-center rounded-2xl border border-emerald-200 bg-white p-6">
+                 <LockedFeatureScreen featureCode="gps_tracking" compact />
                </div>
              )}
-             <PersistentFleetMapSlot trucks={liveTrucks} onRefresh={refreshMap} isRefreshing={mapRefreshing} />
           </div>
         </div>
 

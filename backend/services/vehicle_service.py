@@ -58,9 +58,22 @@ class VehicleService:
         if not company_id:
             return
         vehicle = await self.uow.repositories.vehicle.get_vehicle_by_registration(registration_number, company_id=company_id)
-        if vehicle:
-            pass
+        session = getattr(self.uow, "session", None)
+        if session is not None:
+            from models.company import Company
+            has_real_company = await session.get(Company, company_id) is not None
         else:
+            has_real_company = False
+
+        if vehicle:
+            if vehicle.status != VehicleStatus.ACTIVE and has_real_company:
+                from services.subscription_service import enforce_vehicle_limit
+                await enforce_vehicle_limit(session, company_id=company_id, additional_active=1)
+                vehicle.status = VehicleStatus.ACTIVE
+        else:
+            if has_real_company:
+                from services.subscription_service import enforce_vehicle_limit
+                await enforce_vehicle_limit(session, company_id=company_id, additional_active=1)
             vehicle = Vehicle(
                 registration_number=registration_number,
                 make=payload.get("make", "Unknown"),
@@ -118,7 +131,18 @@ class VehicleService:
         new_status = payload.get("status")
         if new_status:
             try:
-                vehicle.status = VehicleStatus(new_status)
+                parsed_status = VehicleStatus(new_status)
+                session = getattr(self.uow, "session", None)
+                if (
+                    parsed_status == VehicleStatus.ACTIVE
+                    and vehicle.status != VehicleStatus.ACTIVE
+                    and session is not None
+                ):
+                    from models.company import Company
+                    if await session.get(Company, company_id) is not None:
+                        from services.subscription_service import enforce_vehicle_limit
+                        await enforce_vehicle_limit(session, company_id=company_id, additional_active=1)
+                vehicle.status = parsed_status
                 vehicle.origin_type = "verified_event"
                 vehicle.origin_id = origin_id
                 await self.uow.repositories.vehicle.upsert_vehicle(vehicle)

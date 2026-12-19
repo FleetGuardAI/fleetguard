@@ -33,6 +33,7 @@ from schemas.telemetry_dlq import (
     TelemetryDLQListResponse,
 )
 from services.auth_service import requires_role
+from services.subscription_service import require_feature
 from services.location_service import LocationService
 from services.telemetry_ingestion_service import (
     DEFAULT_MAX_AGE_DAYS,
@@ -52,6 +53,7 @@ router = APIRouter(
 dlq_router = APIRouter(
     prefix="/api/v1/telematics",
     tags=["Telematics DLQ & Replay"],
+    dependencies=[Depends(require_feature("third_party_integrations"))],
 )
 
 _TELEMATICS_MANAGER_ROLES = (

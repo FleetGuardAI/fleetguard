@@ -3,6 +3,7 @@ Tests for Copilot API Endpoint
 """
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 import uuid
 
@@ -79,11 +80,25 @@ def mock_openai(monkeypatch):
     monkeypatch.setattr("services.copilot_service.OpenAIProvider", MockOpenAIProvider)
 
 
-@pytest.fixture
-def mock_dependencies(db_session):
+@pytest_asyncio.fixture
+async def mock_dependencies(db_session):
     from services.auth_service import get_current_user
-    from database import get_read_uow, get_uow
+    from database import get_db, get_read_uow, get_uow
     from infrastructure.uow import AbstractUnitOfWork, RepositoryRegistry
+    from models.company import Company, CompanyStatus
+
+    if await db_session.get(Company, MOCK_COMPANY_ID) is None:
+        db_session.add(
+            Company(
+                id=MOCK_COMPANY_ID,
+                company_name="Mock Copilot Fleet",
+                owner_name="Test Owner",
+                mobile_number="1234567890",
+                email="test@fleetguard.com",
+                status=CompanyStatus.ACTIVE,
+            )
+        )
+        await db_session.flush()
 
     def override_get_current_user():
         u = User(
@@ -113,11 +128,16 @@ def mock_dependencies(db_session):
     async def override_get_read_uow():
         yield _TestSessionUoW()
 
+    async def override_get_db():
+        yield db_session
+
     app.dependency_overrides[get_current_user] = override_get_current_user
+    app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_read_uow] = override_get_read_uow
     app.dependency_overrides[get_uow] = override_get_read_uow
     yield
     app.dependency_overrides.pop(get_current_user, None)
+    app.dependency_overrides.pop(get_db, None)
     app.dependency_overrides.pop(get_read_uow, None)
     app.dependency_overrides.pop(get_uow, None)
 

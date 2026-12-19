@@ -27,6 +27,7 @@ from schemas.pre_trip_intelligence import (
 )
 from schemas.live_trip_intelligence import LiveTripIntelligenceResponse
 from services.auth_service import get_current_user, requires_role, require_any_permission, require_permission
+from services.subscription_service import require_feature
 from models.user import User, UserRole
 from sqlalchemy.ext.asyncio import AsyncSession
 import secrets
@@ -181,7 +182,8 @@ async def list_trips(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     uow: AbstractUnitOfWork = Depends(get_read_uow),
-    current_user: User = Depends(require_permission("trips.view"))
+    current_user: User = Depends(require_permission("trips.view")),
+    _feature: User = Depends(require_feature("trip_management")),
 ) -> List[TripResponse]:
     """List all trips with optional status and search filters."""
     service = TripService(uow)
@@ -193,7 +195,8 @@ async def list_trips(
 async def create_trip(
     payload: TripCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_permission("trips.create"))
+    current_user: User = Depends(require_permission("trips.create")),
+    _feature: User = Depends(require_feature("trip_management")),
 ) -> TripResponse:
     """Create a new trip explicitly with assignment validation and operational event emission."""
     from models.vehicle_domain import Vehicle, VehicleStatus
@@ -487,7 +490,8 @@ async def search_trips(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     uow: AbstractUnitOfWork = Depends(get_read_uow),
-    current_user: User = Depends(require_permission("trips.view"))
+    current_user: User = Depends(require_permission("trips.view")),
+    _feature: User = Depends(require_feature("trip_management")),
 ) -> List[TripResponse]:
     """Search for trips based on criteria."""
     service = TripService(uow)
@@ -499,7 +503,8 @@ async def search_trips(
 async def get_trip(
     trip_id: int, 
     uow: AbstractUnitOfWork = Depends(get_read_uow),
-    current_user: User = Depends(require_permission("trips.view"))
+    current_user: User = Depends(require_permission("trips.view")),
+    _feature: User = Depends(require_feature("trip_management")),
 ) -> TripResponse:
     """Get a single trip by ID."""
     service = TripService(uow)
@@ -517,7 +522,8 @@ async def update_trip(
     trip_id: int,
     payload: TripUpdated,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_any_permission("trips.update", "trips.assign"))
+    current_user: User = Depends(require_any_permission("trips.update", "trips.assign")),
+    _feature: User = Depends(require_feature("trip_management")),
 ) -> TripResponse:
     from models.trip_domain import Trip, TripStatus
     from models.vehicle_domain import Vehicle, VehicleStatus
@@ -714,7 +720,8 @@ async def update_trip(
 async def cancel_trip(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_permission("trips.cancel"))
+    current_user: User = Depends(require_permission("trips.cancel")),
+    _feature: User = Depends(require_feature("trip_management")),
 ) -> TripResponse:
     """
     Cancel an active or planned trip.
@@ -773,7 +780,8 @@ async def cancel_trip(
 async def evaluate_trip_intelligence(
     payload: PreTripEvaluateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_any_permission("trips.create", "trips.view"))
+    current_user: User = Depends(require_any_permission("trips.create", "trips.view")),
+    _feature: User = Depends(require_feature("operational_intelligence")),
 ) -> PreTripIntelligenceResponse:
     """
     Evaluate a potential trip before creation to determine economics, risk, and TAKE/REVIEW/AVOID decision.
@@ -788,6 +796,7 @@ async def get_live_trip_intelligence(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("trips.view")),
+    _feature: User = Depends(require_feature("operational_intelligence")),
 ) -> LiveTripIntelligenceResponse:
     """
     Get live health (ON_TRACK/AT_RISK/CRITICAL) and projected profitability for an IN_PROGRESS trip.
@@ -808,6 +817,7 @@ async def get_trip_intelligence(
     trip_id: int,
     uow: AbstractUnitOfWork = Depends(get_read_uow),
     current_user: User = Depends(require_permission("trips.view")),
+    _feature: User = Depends(require_feature("operational_intelligence")),
 ) -> TripIntelligenceResponse:
     """
     Get Trip Intelligence analysis for a specific trip.
@@ -828,6 +838,7 @@ async def get_trip_intelligence_snapshot(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("trips.view")),
+    _feature: User = Depends(require_feature("operational_intelligence")),
 ) -> PreTripIntelligenceResponse:
     """
     Get the pre-trip intelligence snapshot that was saved when the trip was created.
@@ -905,6 +916,7 @@ async def recommend_dispatch_assets(
     payload: AssetRecommendRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_any_permission("trips.create", "trips.view")),
+    _feature: User = Depends(require_feature("operational_intelligence")),
 ) -> AssetRecommendationResponse:
     """Rank eligible vehicles and drivers for a candidate trip."""
     from services.dispatch_recommender_service import DispatchRecommenderService
@@ -920,6 +932,7 @@ async def recommend_dispatch_assets(
 async def get_company_intelligence_settings(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("trips.view")),
+    _feature: User = Depends(require_feature("operational_intelligence")),
 ) -> CompanyIntelligenceSettingsSchema:
     """Get company-level Trip Intelligence thresholds & assumptions."""
     from services.trip_intelligence_config import load_company_intelligence_config
@@ -952,6 +965,7 @@ async def update_company_intelligence_settings(
     payload: CompanyIntelligenceSettingsSchema,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_any_permission("trips.update", "company_settings.update")),
+    _feature: User = Depends(require_feature("operational_intelligence")),
 ) -> CompanyIntelligenceSettingsSchema:
     """Update company-level Trip Intelligence thresholds & cost assumptions."""
     from sqlalchemy import select
@@ -997,6 +1011,7 @@ async def get_corridor_benchmark(
     radius_km: float = Query(25.0, ge=1.0, le=150.0),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("trips.view")),
+    _feature: User = Depends(require_feature("operational_intelligence")),
 ):
     """Aggregate completed trip performance, avg margin, detention frequency, and top truck/driver pairs along a corridor."""
     from sqlalchemy import select, desc
@@ -1159,6 +1174,7 @@ async def get_trip_telemetry_breadcrumbs(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("trips.view")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ):
     """Return chronological GPS breadcrumbs and detected stationary stops during the trip window."""
     from sqlalchemy import select, asc
@@ -1576,6 +1592,7 @@ async def create_or_get_tracking_link(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("trips.update")),
+    _feature: User = Depends(require_feature("route_history")),
 ):
     """Generate or retrieve a scoped read-only public tracking link for consignee visibility."""
     from models.trip_domain import Trip
@@ -1606,6 +1623,7 @@ async def revoke_tracking_link(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("trips.update")),
+    _feature: User = Depends(require_feature("route_history")),
 ):
     """Revoke the public tracking link for a trip."""
     from models.trip_domain import Trip

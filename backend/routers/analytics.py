@@ -34,6 +34,7 @@ from services.analytics_service import (
 )
 from services.audit_service import record_audit_event
 from services.auth_service import require_any_permission, require_permission
+from services.subscription_service import require_feature
 from services.report_generation_service import (
     REPORT_TEMPLATES,
     TEMPLATE_MAP,
@@ -133,6 +134,7 @@ async def analytics_overview(
     grouping: str = Query("month"),
     compare_previous: bool = Query(True),
     current_user: User = Depends(require_any_permission("reports.view", "dashboard.view")),
+    _feature: User = Depends(require_feature("basic_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     ck = f"{period}:{start_date}:{end_date}:{vehicle_id}:{driver_id}:{trip_status}:{grouping}:{compare_previous}"
@@ -167,6 +169,7 @@ async def analytics_financial(
     compare_previous: bool = Query(True),
     current_user: User = Depends(require_any_permission("payments.view", "expenses.view")),
     _reports_guard: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     ck = f"{period}:{start_date}:{end_date}:{vehicle_id}:{driver_id}:{customer_name}:{grouping}:{compare_previous}"
@@ -201,6 +204,7 @@ async def analytics_revenue(
     compare_previous: bool = Query(True),
     current_user: User = Depends(require_any_permission("payments.view", "expenses.view")),
     _reports_guard: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     fin = await get_financial_analytics(
@@ -221,6 +225,7 @@ async def analytics_expenses(
     grouping: str = Query("month"),
     current_user: User = Depends(require_any_permission("expenses.view", "payments.view")),
     _reports_guard: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     fin = await get_financial_analytics(
@@ -240,6 +245,7 @@ async def analytics_profitability(
     grouping: str = Query("month"),
     current_user: User = Depends(require_any_permission("payments.view", "expenses.view")),
     _reports_guard: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     fin = await get_financial_analytics(
@@ -259,6 +265,7 @@ async def analytics_cashflow(
     grouping: str = Query("month"),
     current_user: User = Depends(require_permission("payments.view")),
     _reports_guard: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     fin = await get_financial_analytics(
@@ -276,6 +283,7 @@ async def analytics_fleet_vehicles(
     end_date: Optional[str] = Query(None),
     vehicle_id: Optional[int] = Query(None),
     current_user: User = Depends(require_any_permission("reports.view", "vehicles.view", "dashboard.view")),
+    _feature: User = Depends(require_feature("basic_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     ck = f"{period}:{start_date}:{end_date}:{vehicle_id}"
@@ -300,6 +308,7 @@ async def analytics_drivers(
     w_fuel: float = Query(0.20, ge=0, le=1),
     w_safety: float = Query(0.20, ge=0, le=1),
     current_user: User = Depends(require_any_permission("reports.view", "drivers.view")),
+    _feature: User = Depends(require_feature("basic_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await get_drivers_analytics(
@@ -324,6 +333,7 @@ async def analytics_fuel(
     vehicle_id: Optional[int] = Query(None),
     grouping: str = Query("month"),
     current_user: User = Depends(require_any_permission("reports.view", "fuel.view")),
+    _feature: User = Depends(require_feature("fuel_analytics")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await get_fuel_telematics_analytics(
@@ -341,6 +351,7 @@ async def analytics_routes_trips(
     vehicle_id: Optional[int] = Query(None),
     driver_id: Optional[int] = Query(None),
     current_user: User = Depends(require_any_permission("reports.view", "trips.view")),
+    _feature: User = Depends(require_feature("basic_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await get_routes_trips_analytics(
@@ -357,6 +368,7 @@ async def analytics_maintenance(
     vehicle_id: Optional[int] = Query(None),
     grouping: str = Query("month"),
     current_user: User = Depends(require_any_permission("reports.view", "maintenance.view")),
+    _feature: User = Depends(require_feature("maintenance_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await get_maintenance_analytics(
@@ -370,6 +382,7 @@ async def analytics_compliance(
     vehicle_id: Optional[int] = Query(None),
     driver_id: Optional[int] = Query(None),
     current_user: User = Depends(require_any_permission("reports.view", "documents.view")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await get_compliance_analytics(
@@ -393,6 +406,7 @@ async def export_analytics_instant(
     grouping: str = Query("month"),
     archive: bool = Query(True),
     current_user: User = Depends(require_permission("reports.export")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     fmt = file_format.strip().upper()
@@ -450,6 +464,7 @@ async def export_analytics_instant(
 @router.get("/reports/templates")
 async def list_report_templates(
     current_user: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("basic_reports")),
 ) -> dict[str, Any]:
     return {"templates": REPORT_TEMPLATES}
 
@@ -458,6 +473,7 @@ async def list_report_templates(
 async def preview_custom_report(
     payload: ReportPreviewRequest,
     current_user: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await build_report_dataset(
@@ -475,6 +491,7 @@ async def preview_custom_report(
 async def generate_report_archive_entry(
     payload: ReportGenerateRequest,
     current_user: User = Depends(require_permission("reports.generate")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     company_name = getattr(getattr(current_user, "company", None), "company_name", None) or f"Company #{current_user.company_id}"
@@ -503,6 +520,7 @@ async def generate_report_archive_entry(
 @router.get("/reports/configs")
 async def list_saved_report_configs(
     current_user: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("custom_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     rows = (
@@ -535,6 +553,7 @@ async def list_saved_report_configs(
 async def save_report_config(
     payload: SavedConfigCreateRequest,
     current_user: User = Depends(require_permission("reports.generate")),
+    _feature: User = Depends(require_feature("custom_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     meta = TEMPLATE_MAP.get(payload.template_code.strip().upper(), TEMPLATE_MAP["EXECUTIVE_BUSINESS"])
@@ -560,6 +579,7 @@ async def save_report_config(
 async def delete_saved_report_config(
     config_id: int,
     current_user: User = Depends(require_any_permission("reports.manage", "reports.generate")),
+    _feature: User = Depends(require_feature("custom_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cfg = (
@@ -609,6 +629,7 @@ async def list_generated_reports(
     date_to: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=200),
     current_user: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     q = select(GeneratedReport).where(GeneratedReport.company_id == current_user.company_id)
@@ -653,6 +674,7 @@ async def list_generated_reports(
 async def get_generated_report_detail(
     report_id: int,
     current_user: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     rec = (
@@ -678,6 +700,7 @@ async def get_generated_report_detail(
 async def download_generated_report(
     report_id: int,
     current_user: User = Depends(require_permission("reports.export")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     rec = (
@@ -715,6 +738,7 @@ async def download_generated_report(
 async def regenerate_archived_report(
     report_id: int,
     current_user: User = Depends(require_permission("reports.generate")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     prev = (
@@ -748,6 +772,7 @@ async def regenerate_archived_report(
 async def delete_archived_report(
     report_id: int,
     current_user: User = Depends(require_permission("reports.manage")),
+    _feature: User = Depends(require_feature("advanced_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     rec = (
@@ -807,6 +832,7 @@ def _serialize_schedule(s: ScheduledReport) -> dict[str, Any]:
 @router.get("/schedules")
 async def list_scheduled_reports(
     current_user: User = Depends(require_permission("reports.view")),
+    _feature: User = Depends(require_feature("custom_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     rows = (
@@ -846,6 +872,7 @@ async def list_scheduled_reports(
 async def create_scheduled_report(
     payload: ScheduleCreateRequest,
     current_user: User = Depends(require_permission("reports.schedule")),
+    _feature: User = Depends(require_feature("custom_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     freq = payload.frequency.strip().upper()
@@ -908,6 +935,7 @@ async def update_scheduled_report(
     schedule_id: int,
     payload: ScheduleUpdateRequest,
     current_user: User = Depends(require_permission("reports.schedule")),
+    _feature: User = Depends(require_feature("custom_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     sched = (
@@ -949,6 +977,7 @@ async def update_scheduled_report(
 async def run_scheduled_report_now(
     schedule_id: int,
     current_user: User = Depends(require_permission("reports.schedule")),
+    _feature: User = Depends(require_feature("custom_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     sched = (
@@ -996,6 +1025,7 @@ async def run_scheduled_report_now(
 async def delete_scheduled_report(
     schedule_id: int,
     current_user: User = Depends(require_permission("reports.schedule")),
+    _feature: User = Depends(require_feature("custom_reports")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     sched = (

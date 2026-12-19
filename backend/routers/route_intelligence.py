@@ -29,6 +29,7 @@ from models.route_domain import (
 )
 from models.notification import Notification, NotificationCategory
 from services.auth_service import get_current_user, requires_role
+from services.subscription_service import require_feature
 from routers.driver_mobile import get_current_driver
 from services.routing.engine import RoutingEngine
 from services.routing.schemas import (
@@ -138,6 +139,7 @@ async def optimize_routes_pre_dispatch(
     payload: RouteCalculationInput,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    _feature: User = Depends(require_feature("route_history")),
 ) -> RouteCalculationOutput:
     """
     Calculates ranked route alternatives (RECOMMENDED, FASTEST, LOWEST_COST)
@@ -178,6 +180,7 @@ async def calculate_trip_routes(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    _feature: User = Depends(require_feature("route_history")),
 ) -> RouteCalculationOutput:
     """
     Calculates intelligent route alternatives for a trip.
@@ -232,6 +235,7 @@ async def approve_trip_route(
     payload: RouteApprovalRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    _feature: User = Depends(require_feature("route_history")),
 ) -> RouteVersionResponse:
     """
     Fleet owner or dispatcher approves a calculated route option.
@@ -275,6 +279,7 @@ async def get_active_route(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _feature: User = Depends(require_feature("route_history")),
 ) -> RouteVersionResponse:
     """Retrieves the active, approved route version for a trip."""
     trip = await db.get(Trip, trip_id)
@@ -318,6 +323,7 @@ async def get_route_versions(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _feature: User = Depends(require_feature("route_history")),
 ) -> List[RouteVersionResponse]:
     """Retrieves the complete route version history for auditing."""
     trip = await db.get(Trip, trip_id)
@@ -340,6 +346,7 @@ async def recalculate_route_from_current_position(
     payload: RouteRecalculateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    _feature: User = Depends(require_feature("route_history")),
 ) -> RouteCalculationOutput:
     """
     Recalculates route alternatives from driver's current coordinates to trip destination.
@@ -513,6 +520,7 @@ async def get_trip_deviations(
     trip_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _feature: User = Depends(require_feature("route_history")),
 ) -> List[DeviationEventResponse]:
     """Retrieves all deviation incidents associated with a trip."""
     trip = await db.get(Trip, trip_id)
@@ -539,6 +547,7 @@ async def acknowledge_deviation_event(
     event_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    _feature: User = Depends(require_feature("route_history")),
 ):
     """Fleet manager acknowledges a confirmed route deviation incident."""
     stmt = select(RouteDeviationEvent).where(
@@ -581,6 +590,7 @@ async def resolve_deviation_event(
     payload: IncidentResolutionRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(requires_role(UserRole.COMPANY_ADMIN, UserRole.FLEET_MANAGER, UserRole.DISPATCHER, UserRole.ADMIN, UserRole.SUPER_ADMIN)),
+    _feature: User = Depends(require_feature("route_history")),
 ):
     """Fleet manager resolves or approves detour for a deviation incident."""
     stmt = select(RouteDeviationEvent).where(

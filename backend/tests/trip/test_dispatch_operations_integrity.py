@@ -1020,6 +1020,8 @@ async def test_scenario_22_no_hardcoded_dispatch_data(db_session, setup_dispatch
             self.session = session
             self.repositories = RepositoryRegistry(session)
 
+    from database import get_db, get_read_uow
+    app.dependency_overrides[get_db] = lambda: db_session
     app.dependency_overrides[get_read_uow] = lambda: TestReadUOW(db_session)
     app.dependency_overrides[get_current_user] = lambda: admin_a
 

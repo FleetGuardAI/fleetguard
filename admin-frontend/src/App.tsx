@@ -3,6 +3,11 @@ import { AuthProvider, useAuth } from './AuthContext';
 import Layout from './components/Layout';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
+import Companies from './pages/Companies';
+import SubscriptionPlans from './pages/SubscriptionPlans';
+import PlanRequests from './pages/PlanRequests';
+import Users from './pages/Users';
+import SystemSettings from './pages/SystemSettings';
 import SupportTickets from './pages/SupportTickets';
 import PasswordResets from './pages/PasswordResets';
 import DocumentVerification from './pages/DocumentVerification';
@@ -41,6 +46,11 @@ function App() {
           >
             <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="dashboard" element={<Dashboard />} />
+            <Route path="companies" element={<Companies />} />
+            <Route path="subscription-plans" element={<SubscriptionPlans />} />
+            <Route path="plan-requests" element={<PlanRequests />} />
+            <Route path="users" element={<Users />} />
+            <Route path="system-settings" element={<SystemSettings />} />
             <Route path="tickets" element={<SupportTickets />} />
             <Route path="password-resets" element={<PasswordResets />} />
             <Route path="documents" element={<DocumentVerification />} />

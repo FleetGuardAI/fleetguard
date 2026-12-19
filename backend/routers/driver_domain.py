@@ -21,6 +21,7 @@ from models.driver_fleet_transfer import DriverFleetTransfer, TransferStatus
 from models.notification import Notification, NotificationCategory
 from schemas.driver_domain import DriverResponse, DriverCreate, DriverUpdated
 from services.auth_service import require_any_permission, require_permission
+from services.subscription_service import require_feature
 from models.user import User, UserRole
 
 DRIVER_MANAGEMENT_ROLES = [
@@ -37,7 +38,11 @@ DRIVER_ADMIN_ROLES = [
     UserRole.SUPER_ADMIN,
 ]
 
-router = APIRouter(prefix="/v1", tags=["Driver Domain"])
+router = APIRouter(
+    prefix="/v1",
+    tags=["Driver Domain"],
+    dependencies=[Depends(require_feature("driver_management"))],
+)
 
 
 @router.get("/drivers", response_model=List[DriverResponse])

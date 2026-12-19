@@ -129,6 +129,7 @@ class VehicleUpdated(BaseModel):
     tank_capacity: Optional[float] = None
     ownership_info: Optional[str] = None
     driver_id: Optional[int] = None
+    status: Optional[VehicleStatus] = None
     vehicle_class: Optional[str] = None
     payload_capacity_tonnes: Optional[float] = None
     gross_vehicle_weight_tonnes: Optional[float] = None
@@ -140,3 +141,12 @@ class VehicleUpdated(BaseModel):
 
 class VehicleStatusChanged(BaseModel):
     status: VehicleStatus
+
+
+class BulkVehicleImportRequest(BaseModel):
+    vehicles: list[VehicleCreate] = Field(..., min_length=1, max_length=250)
+
+
+class BulkVehicleImportResponse(BaseModel):
+    imported_count: int
+    vehicles: list[VehicleResponse]

@@ -38,11 +38,16 @@ from schemas.payment_domain import (
 )
 from repositories.payment_repository import PaymentRepository, _enum_val
 from services.auth_service import require_any_permission, require_permission
+from services.subscription_service import require_feature
 from services.file_upload_service import storage_service, read_bounded_file
 
 logger = logging.getLogger("fleetguard.payment_domain")
 
-router = APIRouter(prefix="/v1/payments", tags=["Payments & Financial Management"])
+router = APIRouter(
+    prefix="/v1/payments",
+    tags=["Payments & Financial Management"],
+    dependencies=[Depends(require_feature("expense_management"))],
+)
 
 FINANCIAL_ROLES = {UserRole.COMPANY_ADMIN, UserRole.SUPER_ADMIN, UserRole.FLEET_MANAGER, UserRole.ACCOUNTANT, UserRole.ADMIN}
 

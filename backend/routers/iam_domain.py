@@ -49,6 +49,7 @@ from services.auth_service import (
     require_any_permission,
     require_permission,
 )
+from services.subscription_service import require_feature
 from services.iam_service import (
     DEFAULT_DEPARTMENTS,
     PERMISSION_CATALOG,
@@ -169,6 +170,7 @@ async def _serialize_user(
 @router.get("/summary")
 async def get_iam_summary(
     current_user: User = Depends(require_any_permission("users.view", "users.manage", "roles.view")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -283,6 +285,7 @@ async def list_system_users(
     account_status: Optional[str] = Query(None),
     platform: Optional[str] = Query(None),
     current_user: User = Depends(require_any_permission("users.view", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -330,6 +333,7 @@ async def list_system_users(
 async def get_system_user_detail(
     user_id: int,
     current_user: User = Depends(require_any_permission("users.view", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     target = await db.get(User, user_id)
@@ -388,6 +392,7 @@ async def update_system_user(
     user_id: int,
     payload: UserUpdateRequest,
     current_user: User = Depends(require_any_permission("users.update", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     target = await db.get(User, user_id)
@@ -458,6 +463,7 @@ async def assign_role_to_user(
     user_id: int,
     payload: AssignRoleRequest,
     current_user: User = Depends(require_any_permission("roles.assign", "roles.manage", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -536,6 +542,7 @@ async def update_user_permission_overrides(
     user_id: int,
     payload: UserPermissionsUpdateRequest,
     current_user: User = Depends(require_any_permission("users.update", "users.manage", "roles.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -622,6 +629,7 @@ async def update_user_status(
     user_id: int,
     payload: UserStatusRequest,
     current_user: User = Depends(require_any_permission("users.suspend", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -669,6 +677,7 @@ async def force_revoke_user_sessions(
     request: Request,
     user_id: int,
     current_user: User = Depends(require_any_permission("users.suspend", "users.manage", "users.update")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -700,6 +709,7 @@ async def revoke_single_session(
     request: Request,
     session_id: int,
     current_user: User = Depends(require_any_permission("users.suspend", "users.manage", "users.update")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     sess = await db.get(AuthSession, session_id)
@@ -727,6 +737,7 @@ async def reset_user_access_link(
     request: Request,
     user_id: int,
     current_user: User = Depends(require_any_permission("users.update", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -779,6 +790,7 @@ async def deactivate_or_remove_user(
     request: Request,
     user_id: int,
     current_user: User = Depends(require_any_permission("users.suspend", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await update_user_status(
@@ -825,6 +837,7 @@ def _serialize_invitation(inv: UserInvitation, role: Optional[TenantRole], dept:
 async def list_invitations(
     status_filter: Optional[str] = Query(None, alias="status"),
     current_user: User = Depends(require_any_permission("users.view", "users.invite", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -849,6 +862,7 @@ async def create_invitation(
     request: Request,
     payload: InvitationCreateRequest,
     current_user: User = Depends(require_any_permission("users.invite", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -944,6 +958,7 @@ async def resend_invitation(
     request: Request,
     invitation_id: int,
     current_user: User = Depends(require_any_permission("users.invite", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -984,6 +999,7 @@ async def generate_staff_invitation_qr(
     request: Request,
     invitation_id: int,
     current_user: User = Depends(require_any_permission("users.invite", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -1021,6 +1037,7 @@ async def revoke_invitation(
     request: Request,
     invitation_id: int,
     current_user: User = Depends(require_any_permission("users.invite", "users.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -1114,42 +1131,72 @@ async def _consume_and_create_invited_user(
     dup_user = (
         await db.execute(select(User).where(or_(User.email == inv.email, User.mobile_number == final_phone)))
     ).scalar_one_or_none()
-    if dup_user:
-        raise HTTPException(status_code=409, detail="An account with this email or mobile number already exists.")
 
     now = datetime.now(timezone.utc)
     platforms = validate_platforms(inv.allowed_platforms, is_driver=False)
 
-    new_user = User(
-        company_id=inv.company_id,
-        full_name=(full_name or inv.full_name).strip(),
-        mobile_number=final_phone,
-        email=inv.email,
-        password_hash=hash_password(password),
-        role=map_tenant_role_to_enum(role.code),
-        user_type="DASHBOARD_USER",
-        department_id=inv.department_id or role.department_id,
-        primary_role_id=role.id,
-        allowed_platforms=platforms,
-        account_status="ACTIVE",
-        is_active=True,
-        reporting_manager_id=inv.reporting_manager_id,
-        account_start_date=inv.account_start_date,
-        invited_by=inv.invited_by,
-        last_login=now,
-    )
-    db.add(new_user)
-    await db.flush()
-    inv.created_user_id = new_user.id
-
-    db.add(
-        UserRoleAssignment(
-            user_id=new_user.id,
-            company_id=inv.company_id,
-            role_id=role.id,
-            assigned_by=inv.invited_by,
+    if dup_user:
+        can_activate_provisioned_user = (
+            dup_user.company_id == inv.company_id
+            and (dup_user.account_status or "").upper() == "PENDING_INVITATION"
+            and (inv.created_user_id is None or inv.created_user_id == dup_user.id)
         )
-    )
+        if not can_activate_provisioned_user:
+            raise HTTPException(status_code=409, detail="An account with this email or mobile number already exists.")
+
+        dup_user.full_name = (full_name or inv.full_name or dup_user.full_name).strip()
+        dup_user.mobile_number = final_phone
+        dup_user.password_hash = hash_password(password)
+        dup_user.account_status = "ACTIVE"
+        dup_user.is_active = True
+        dup_user.last_login = now
+        if not dup_user.primary_role_id:
+            dup_user.primary_role_id = role.id
+        if not dup_user.department_id:
+            dup_user.department_id = inv.department_id or role.department_id
+        new_user = dup_user
+        await db.flush()
+    else:
+        new_user = User(
+            company_id=inv.company_id,
+            full_name=(full_name or inv.full_name).strip(),
+            mobile_number=final_phone,
+            email=inv.email,
+            password_hash=hash_password(password),
+            role=map_tenant_role_to_enum(role.code),
+            user_type="DASHBOARD_USER",
+            department_id=inv.department_id or role.department_id,
+            primary_role_id=role.id,
+            allowed_platforms=platforms,
+            account_status="ACTIVE",
+            is_active=True,
+            reporting_manager_id=inv.reporting_manager_id,
+            account_start_date=inv.account_start_date,
+            invited_by=inv.invited_by,
+            last_login=now,
+        )
+        db.add(new_user)
+        await db.flush()
+        inv.created_user_id = new_user.id
+
+    existing_role_assignment = (
+        await db.execute(
+            select(UserRoleAssignment).where(
+                UserRoleAssignment.user_id == new_user.id,
+                UserRoleAssignment.company_id == inv.company_id,
+                UserRoleAssignment.role_id == role.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not existing_role_assignment:
+        db.add(
+            UserRoleAssignment(
+                user_id=new_user.id,
+                company_id=inv.company_id,
+                role_id=role.id,
+                assigned_by=inv.invited_by,
+            )
+        )
 
     ip, ua = _client_meta(request)
     await write_audit_log(
@@ -1305,6 +1352,7 @@ async def _serialize_role(role: TenantRole, db: AsyncSession) -> dict[str, Any]:
 @router.get("/roles")
 async def list_roles(
     current_user: User = Depends(require_any_permission("roles.view", "roles.manage", "users.view", "users.invite")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -1324,6 +1372,7 @@ async def create_role(
     request: Request,
     payload: RoleCreateRequest,
     current_user: User = Depends(require_any_permission("roles.create", "roles.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -1392,6 +1441,7 @@ async def update_role(
     role_id: int,
     payload: RoleUpdateRequest,
     current_user: User = Depends(require_any_permission("roles.update", "roles.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -1463,6 +1513,7 @@ async def duplicate_role(
     role_id: int,
     name: Optional[str] = Query(None),
     current_user: User = Depends(require_any_permission("roles.create", "roles.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -1491,6 +1542,7 @@ async def delete_custom_role(
     request: Request,
     role_id: int,
     current_user: User = Depends(require_any_permission("roles.delete", "roles.manage")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -1534,6 +1586,7 @@ async def delete_custom_role(
 @router.get("/departments")
 async def list_departments(
     current_user: User = Depends(require_any_permission("users.view", "roles.view", "users.invite")),
+    _feature: User = Depends(require_feature("multi_branch")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -1574,6 +1627,7 @@ async def create_department(
     request: Request,
     payload: DepartmentCreateRequest,
     current_user: User = Depends(require_any_permission("users.manage", "roles.manage", "company_settings.update")),
+    _feature: User = Depends(require_feature("multi_branch")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -1621,6 +1675,7 @@ async def update_department(
     dept_id: int,
     payload: DepartmentUpdateRequest,
     current_user: User = Depends(require_any_permission("users.manage", "roles.manage", "company_settings.update")),
+    _feature: User = Depends(require_feature("multi_branch")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     dept = await db.get(Department, dept_id)
@@ -1661,6 +1716,7 @@ async def delete_department(
     request: Request,
     dept_id: int,
     current_user: User = Depends(require_any_permission("users.manage", "roles.manage")),
+    _feature: User = Depends(require_feature("multi_branch")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     cid = current_user.company_id
@@ -1700,6 +1756,7 @@ async def list_iam_audit_logs(
     category: Optional[str] = Query(None),
     limit: int = Query(100, ge=1, le=500),
     current_user: User = Depends(require_any_permission("audit_logs.view", "audit_logs.export")),
+    _feature: User = Depends(require_feature("team_management")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     from services.audit_service import query_audit_logs

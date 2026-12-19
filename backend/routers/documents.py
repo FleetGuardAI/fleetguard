@@ -51,6 +51,7 @@ from services.file_upload_service import read_bounded_file, MAX_OCR_FILE_SIZE_BY
 from services.realtime_sync import emit_realtime_notification
 from routers.auth import get_current_user
 from services.auth_service import require_any_permission, require_permission
+from services.subscription_service import require_feature
 from models.user import User, UserRole
 from sqlalchemy import select, desc, or_, and_, func
 from models.driver_domain import Driver, VerificationStatus
@@ -61,6 +62,7 @@ from models.trip_domain import Trip
 router = APIRouter(
     prefix="/api/v1/documents",
     tags=["documents"],
+    dependencies=[Depends(require_feature("document_management"))],
 )
 
 

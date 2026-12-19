@@ -4,6 +4,7 @@ from infrastructure.uow import AbstractUnitOfWork
 from database import get_read_uow
 from models.user import User
 from services.auth_service import require_permission
+from services.subscription_service import require_feature
 
 from infrastructure.intelligence.fuel_domain.financial.summary_service import FleetFinancialIntelligenceService
 from infrastructure.intelligence.fuel_domain.financial.summary_schemas import FleetFinancialIntelligenceSummary
@@ -18,7 +19,8 @@ async def get_fuel_summary(
     period_end: datetime,
     top_n: int = Query(5, ge=1, le=50),
     uow: AbstractUnitOfWork = Depends(get_read_uow),
-    current_user: User = Depends(require_permission("fuel.view"))
+    current_user: User = Depends(require_permission("fuel.view")),
+    _feature: User = Depends(require_feature("fuel_analytics")),
 ):
     """
     Retrieve fleet-level fuel financial intelligence summary.
@@ -47,7 +49,8 @@ async def get_truck_intelligence(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     uow: AbstractUnitOfWork = Depends(get_read_uow),
-    current_user: User = Depends(require_permission("fuel.view"))
+    current_user: User = Depends(require_permission("fuel.view")),
+    _feature: User = Depends(require_feature("fuel_analytics")),
 ):
     """
     Retrieve detailed fuel financial intelligence for a specific truck.

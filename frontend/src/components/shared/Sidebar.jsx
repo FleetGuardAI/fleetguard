@@ -11,6 +11,7 @@ import { getInitials } from '@/utils/formatters';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { logout } from '@/api/authApi';
 import { useAuth } from '@/context/AuthContext';
+import { useSubscription } from '@/context/SubscriptionContext';
 
 const SIDEBAR_WIDTH = 240;
 
@@ -40,35 +41,35 @@ const navSections = [
   {
     section: 'OVERVIEW',
     items: [
-      { label: 'Dashboard', path: '/dashboard', icon: 'LayoutDashboard', permissions: ['dashboard.view'] },
-      { label: 'Reports & Analytics', path: '/dashboard/reports', icon: 'BarChart3', permissions: ['reports.view', 'reports.generate'] },
+      { label: 'Dashboard', path: '/dashboard', icon: 'LayoutDashboard', permissions: ['dashboard.view'], feature: 'owner_dashboard' },
+      { label: 'Reports & Analytics', path: '/dashboard/reports', icon: 'BarChart3', permissions: ['reports.view', 'reports.generate'], feature: 'basic_reports' },
     ],
   },
   {
     section: 'FLEET',
     items: [
-      { label: 'Vehicles', path: '/dashboard/vehicles', icon: 'Truck', permissions: ['vehicles.view'] },
-      { label: 'Drivers', path: '/dashboard/drivers', icon: 'Users', permissions: ['drivers.view'] },
-      { label: 'Hardware Assets', path: '/dashboard/assets', icon: 'Cpu', permissions: ['hardware_assets.view'] },
-      { label: 'Documents', path: '/dashboard/documents', icon: 'FileText', permissions: ['documents.view'] },
+      { label: 'Vehicles', path: '/dashboard/vehicles', icon: 'Truck', permissions: ['vehicles.view'], feature: 'fleet_management' },
+      { label: 'Drivers', path: '/dashboard/drivers', icon: 'Users', permissions: ['drivers.view'], feature: 'driver_management' },
+      { label: 'Hardware Assets', path: '/dashboard/assets', icon: 'Cpu', permissions: ['hardware_assets.view'], feature: 'gps_tracking' },
+      { label: 'Documents', path: '/dashboard/documents', icon: 'FileText', permissions: ['documents.view'], feature: 'document_management' },
     ],
   },
   {
     section: 'OPERATIONS',
     items: [
-      { label: 'Trips', path: '/dashboard/trips', icon: 'Route', permissions: ['trips.view'] },
-      { label: 'Fuel Management', path: '/dashboard/fuel', icon: 'Fuel', permissions: ['fuel.view'] },
-      { label: 'Expense Management', path: '/dashboard/expenses', icon: 'Receipt', permissions: ['expenses.view'] },
-      { label: 'Payments', path: '/dashboard/payments', icon: 'CreditCard', permissions: ['payments.view', 'vendors.view'] },
-      { label: 'Maintenance', path: '/dashboard/maintenance', icon: 'Wrench', permissions: ['maintenance.view', 'spare_parts.view'] },
+      { label: 'Trips', path: '/dashboard/trips', icon: 'Route', permissions: ['trips.view'], feature: 'trip_management' },
+      { label: 'Fuel Management', path: '/dashboard/fuel', icon: 'Fuel', permissions: ['fuel.view'], feature: 'fuel_analytics' },
+      { label: 'Expense Management', path: '/dashboard/expenses', icon: 'Receipt', permissions: ['expenses.view'], feature: 'expense_management' },
+      { label: 'Payments', path: '/dashboard/payments', icon: 'CreditCard', permissions: ['payments.view', 'vendors.view'], feature: 'expense_management' },
+      { label: 'Maintenance', path: '/dashboard/maintenance', icon: 'Wrench', permissions: ['maintenance.view', 'spare_parts.view'], feature: 'maintenance_management' },
     ],
   },
   {
     section: 'SYSTEM',
     items: [
-      { label: 'System Users', path: '/dashboard/admin/users', icon: 'Users', permissions: ['users.view', 'users.manage'] },
-      { label: 'Roles & Permissions', path: '/dashboard/admin/roles', icon: 'Shield', permissions: ['roles.view', 'roles.manage'] },
-      { label: 'Audit Logs', path: '/dashboard/admin/audit', icon: 'FileText', permissions: ['audit_logs.view', 'audit_logs.export'] },
+      { label: 'System Users', path: '/dashboard/admin/users', icon: 'Users', permissions: ['users.view', 'users.manage'], feature: 'team_management' },
+      { label: 'Roles & Permissions', path: '/dashboard/admin/roles', icon: 'Shield', permissions: ['roles.view', 'roles.manage'], feature: 'team_management' },
+      { label: 'Audit Logs', path: '/dashboard/admin/audit', icon: 'FileText', permissions: ['audit_logs.view', 'audit_logs.export'], feature: 'team_management' },
       { label: 'Settings', path: '/dashboard/settings', icon: 'Settings', permissions: ['company_settings.view', 'company_settings.update'] },
     ],
   },
@@ -77,6 +78,7 @@ const navSections = [
 export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }) {
   const { t } = useLanguage();
   const { user: authUser, canAny, logout: authLogout } = useAuth();
+  const { subscription, hasFeature, vehicleUsage } = useSubscription();
   const [user, setUser] = useState({ name: 'Team Member', role: 'User' });
 
   useEffect(() => {
@@ -112,7 +114,11 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }) {
   const visibleSections = navSections
     .map((sec) => ({
       ...sec,
-      items: sec.items.filter((item) => !item.permissions || canAny(item.permissions)),
+      items: sec.items.filter(
+        (item) =>
+          (!item.permissions || canAny(item.permissions)) &&
+          (!item.feature || hasFeature(item.feature))
+      ),
     }))
     .filter((sec) => sec.items.length > 0);
 
@@ -170,8 +176,37 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }) {
         ))}
       </nav>
 
-      {/* Support & Logout Action */}
+      {/* Subscription, Support & Logout Action */}
       <div className="p-4 mt-auto border-t border-border space-y-2">
+        {subscription && (
+          <div
+            data-testid="sidebar-subscription-card"
+            className="px-3 py-2.5 rounded-xl bg-gradient-to-br from-emerald-50 to-white border border-emerald-200/80 mb-1"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+                {subscription.plan_name} Plan
+              </span>
+              <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                {subscription.effective_status}
+              </span>
+            </div>
+            <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-600">
+              <span>Fleet Limit</span>
+              <span className={cn('font-bold', vehicleUsage.isOverLimit ? 'text-amber-700' : 'text-slate-800')}>
+                {vehicleUsage.active}/{vehicleUsage.limit}
+              </span>
+            </div>
+            <div className="mt-1 h-1.5 w-full rounded-full bg-emerald-100 overflow-hidden">
+              <div
+                className={cn('h-full rounded-full', vehicleUsage.isOverLimit ? 'bg-amber-500' : 'bg-emerald-600')}
+                style={{
+                  width: `${Math.min(100, vehicleUsage.limit > 0 ? Math.round((vehicleUsage.active / vehicleUsage.limit) * 100) : 0)}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
         {user?.name && (
           <div className="px-2.5 py-2 rounded-xl bg-emerald-50/70 border border-emerald-100 flex items-center gap-2.5 mb-1">
             <div className="w-7 h-7 rounded-lg bg-[#0F9D58] text-white text-[11px] font-bold flex items-center justify-center flex-shrink-0">

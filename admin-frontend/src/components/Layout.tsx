@@ -1,7 +1,12 @@
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { 
-  LayoutDashboard, 
+  LayoutDashboard,
+  Building2,
+  Layers,
+  ClipboardList,
+  Users,
+  Settings,
   Ticket, 
   KeyRound, 
   FileCheck, 
@@ -13,8 +18,16 @@ export default function Layout() {
   const { logout } = useAuth();
   const location = useLocation();
 
-  const navItems = [
+  const saasNavItems = [
     { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
+    { name: 'Companies', path: '/companies', icon: Building2 },
+    { name: 'Subscription Plans', path: '/subscription-plans', icon: Layers },
+    { name: 'Plan Requests', path: '/plan-requests', icon: ClipboardList },
+    { name: 'Users', path: '/users', icon: Users },
+    { name: 'System Settings', path: '/system-settings', icon: Settings },
+  ];
+
+  const opsNavItems = [
     { name: 'Support Tickets', path: '/tickets', icon: Ticket },
     { name: 'Password Resets', path: '/password-resets', icon: KeyRound },
     { name: 'Document Verification', path: '/documents', icon: FileCheck },
@@ -31,29 +44,58 @@ export default function Layout() {
           </div>
         </div>
         
-        <div className="px-6 py-4">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-2">Operations Portal</p>
-        </div>
-        
-        <nav className="flex-1 px-4 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
-            const isActive = location.pathname.startsWith(item.path);
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.path}
-                to={item.path}
-                className={`flex items-center space-x-3 px-3 py-2.5 rounded-lg transition-colors text-sm font-medium ${
-                  isActive 
-                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-sm' 
-                    : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-transparent'
-                }`}
-              >
-                <Icon size={18} className={isActive ? 'text-emerald-400' : 'text-slate-500'} />
-                <span>{item.name}</span>
-              </Link>
-            );
-          })}
+        <nav className="flex-1 px-4 py-4 space-y-5 overflow-y-auto">
+          <div>
+            <p className="px-2 text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-2">
+              SaaS &amp; Provisioning
+            </p>
+            <div className="space-y-1">
+              {saasNavItems.map((item) => {
+                const isActive = location.pathname.startsWith(item.path);
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    className={`flex items-center space-x-3 px-3 py-2.5 rounded-lg transition-colors text-sm font-medium ${
+                      isActive 
+                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-sm' 
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    <Icon size={18} className={isActive ? 'text-emerald-400' : 'text-slate-500'} />
+                    <span>{item.name}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <p className="px-2 text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-2">
+              Operations &amp; Security
+            </p>
+            <div className="space-y-1">
+              {opsNavItems.map((item) => {
+                const isActive = location.pathname.startsWith(item.path);
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    className={`flex items-center space-x-3 px-3 py-2 rounded-lg transition-colors text-sm font-medium ${
+                      isActive 
+                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-sm' 
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    <Icon size={17} className={isActive ? 'text-emerald-400' : 'text-slate-500'} />
+                    <span>{item.name}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
         </nav>
 
         <div className="p-4 border-t border-slate-800 mt-auto">

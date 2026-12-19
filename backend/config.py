@@ -286,5 +286,16 @@ class Settings(BaseSettings):
     ULIP_USERNAME: Optional[str] = None
     ULIP_PASSWORD: Optional[str] = None
 
+    # --- SaaS Provisioning & Public Registration Gate ---
+    ALLOW_PUBLIC_COMPANY_REGISTRATION: bool = False
+    FRONTEND_APP_URL: str = "https://fleetguard-delta.vercel.app"
+
+    # --- Google Sheets API Integration (Subscription Requests Sync) ---
+    GOOGLE_SHEETS_ENABLED: bool = False
+    GOOGLE_SHEETS_SPREADSHEET_ID: Optional[str] = None
+    GOOGLE_SHEETS_WORKSHEET_NAME: str = "Subscription Requests"
+    GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON: Optional[str] = None
+    GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE: Optional[str] = None
+
 
 settings = Settings()

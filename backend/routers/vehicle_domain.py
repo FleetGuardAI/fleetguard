@@ -16,13 +16,27 @@ from models.vehicle_domain import Vehicle, VehicleStatus
 from models.operational_event import OperationalEvent, EventType, EntityType, CaptureMethod
 from models.location_tracking import VehicleCurrentLocation, VehicleLocation, LocationSource
 from models.user import User, UserRole
-from schemas.vehicle_domain import VehicleResponse, VehicleCreate, VehicleUpdated, ManualLocationCreate, ManualLocationResponse
+from schemas.vehicle_domain import (
+    BulkVehicleImportRequest,
+    BulkVehicleImportResponse,
+    ManualLocationCreate,
+    ManualLocationResponse,
+    VehicleCreate,
+    VehicleResponse,
+    VehicleStatusChanged,
+    VehicleUpdated,
+)
 from schemas.vehicle_economics import VehicleEconomicsResponse, FleetRollUpResponse
 from services.vehicle_economics_service import VehicleEconomicsService
 from services.telemetry_resolver import TelemetryResolver
 from services.auth_service import require_any_permission, require_permission
+from services.subscription_service import enforce_vehicle_limit, require_feature
 
-router = APIRouter(prefix="/v1", tags=["Vehicle Domain"])
+router = APIRouter(
+    prefix="/v1",
+    tags=["Vehicle Domain"],
+    dependencies=[Depends(require_feature("fleet_management"))],
+)
 
 
 @router.get("/vehicles", response_model=List[VehicleResponse])
@@ -70,7 +84,8 @@ async def update_manual_location(
     vehicle_id: int,
     payload: ManualLocationCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_any_permission("vehicles.update", "gps_tracking.view"))
+    current_user: User = Depends(require_any_permission("vehicles.update", "gps_tracking.view")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> ManualLocationResponse:
     """
     Manually record or update a vehicle's location with explicit MANUAL source attribution.
@@ -185,6 +200,8 @@ async def create_vehicle(
     if not reg_num:
         raise HTTPException(status_code=400, detail="License plate / registration number is required")
 
+    await enforce_vehicle_limit(db, company_id=current_user.company_id, additional_active=1)
+
     existing = await db.execute(select(Vehicle).where(Vehicle.registration_number == reg_num))
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=400, detail=f"Vehicle with plate {reg_num} is already registered")
@@ -202,8 +219,7 @@ async def create_vehicle(
         company_id=current_user.company_id
     )
     db.add(vehicle)
-    await db.commit()
-    await db.refresh(vehicle)
+    await db.flush()
 
     # Log operational event
     event = OperationalEvent(
@@ -229,8 +245,78 @@ async def create_vehicle(
         new_value={"registration_number": vehicle.registration_number, "make": vehicle.make, "model": vehicle.model},
     )
     await db.commit()
+    await db.refresh(vehicle)
 
     return VehicleResponse.model_validate(vehicle)
+
+
+@router.post("/vehicles/bulk-import", response_model=BulkVehicleImportResponse, status_code=status.HTTP_201_CREATED)
+async def bulk_import_vehicles(
+    payload: BulkVehicleImportRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_permission("vehicles.create")),
+) -> BulkVehicleImportResponse:
+    """Atomically import a batch of active vehicles while enforcing subscription vehicle capacity."""
+    reg_nums: list[str] = []
+    seen_plates: set[str] = set()
+    for item in payload.vehicles:
+        plate = (item.registration_number or item.license_plate or "").strip()
+        if not plate:
+            raise HTTPException(status_code=400, detail="Every vehicle in bulk import requires a registration number.")
+        norm_plate = plate.upper()
+        if norm_plate in seen_plates:
+            raise HTTPException(status_code=400, detail=f"Duplicate registration number '{plate}' in import batch.")
+        seen_plates.add(norm_plate)
+        reg_nums.append(plate)
+
+    await enforce_vehicle_limit(db, company_id=current_user.company_id, additional_active=len(payload.vehicles))
+
+    existing_rows = (
+        await db.execute(select(Vehicle.registration_number).where(Vehicle.registration_number.in_(reg_nums)))
+    ).scalars().all()
+    if existing_rows:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Vehicles already registered: {', '.join(sorted(existing_rows))}",
+        )
+
+    created_vehicles: list[Vehicle] = []
+    for item, plate in zip(payload.vehicles, reg_nums):
+        v = Vehicle(
+            registration_number=plate,
+            make=item.make,
+            model=item.model,
+            year=item.year,
+            vin=item.vin,
+            engine_number=item.engine_number,
+            tank_capacity=item.tank_capacity or 400.0,
+            status=VehicleStatus.ACTIVE,
+            origin_type="bulk_import",
+            company_id=current_user.company_id,
+        )
+        db.add(v)
+        created_vehicles.append(v)
+
+    await db.flush()
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="VEHICLES_BULK_IMPORTED",
+        category="FLEET_OPERATIONS",
+        resource_type="VEHICLE",
+        resource_id=f"batch:{len(created_vehicles)}",
+        new_value={"imported_count": len(created_vehicles), "plates": reg_nums},
+    )
+    await db.commit()
+    for v in created_vehicles:
+        await db.refresh(v)
+
+    return BulkVehicleImportResponse(
+        imported_count=len(created_vehicles),
+        vehicles=[VehicleResponse.model_validate(v) for v in created_vehicles],
+    )
 
 
 @router.patch("/vehicles/{vehicle_id}", response_model=VehicleResponse)
@@ -244,6 +330,11 @@ async def update_vehicle(
     vehicle = await db.get(Vehicle, vehicle_id)
     if not vehicle or vehicle.company_id != current_user.company_id:
         raise HTTPException(404, f"Vehicle {vehicle_id} not found")
+
+    if payload.status is not None:
+        if payload.status == VehicleStatus.ACTIVE and vehicle.status != VehicleStatus.ACTIVE:
+            await enforce_vehicle_limit(db, company_id=current_user.company_id, additional_active=1)
+        vehicle.status = payload.status
 
     if payload.license_plate:
         vehicle.registration_number = payload.license_plate
@@ -274,7 +365,47 @@ async def update_vehicle(
         resource_type="VEHICLE",
         resource_id=str(vehicle.id),
         resource_name=vehicle.registration_number,
-        new_value={"make": vehicle.make, "model": vehicle.model, "assigned_driver_id": vehicle.assigned_driver_id},
+        new_value={
+            "make": vehicle.make,
+            "model": vehicle.model,
+            "assigned_driver_id": vehicle.assigned_driver_id,
+            "status": vehicle.status.value if hasattr(vehicle.status, "value") else str(vehicle.status),
+        },
+    )
+    await db.commit()
+    await db.refresh(vehicle)
+    return VehicleResponse.model_validate(vehicle)
+
+
+@router.patch("/vehicles/{vehicle_id}/status", response_model=VehicleResponse)
+async def change_vehicle_status(
+    vehicle_id: int,
+    payload: VehicleStatusChanged,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_permission("vehicles.update")),
+) -> VehicleResponse:
+    """Activate, deactivate, or mark a vehicle under maintenance while enforcing active vehicle capacity."""
+    vehicle = await db.get(Vehicle, vehicle_id)
+    if not vehicle or vehicle.company_id != current_user.company_id:
+        raise HTTPException(404, f"Vehicle {vehicle_id} not found")
+
+    if payload.status == VehicleStatus.ACTIVE and vehicle.status != VehicleStatus.ACTIVE:
+        await enforce_vehicle_limit(db, company_id=current_user.company_id, additional_active=1)
+
+    prev_status = vehicle.status.value if hasattr(vehicle.status, "value") else str(vehicle.status)
+    vehicle.status = payload.status
+    from services.audit_service import record_audit_event
+    await record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        actor_user=current_user,
+        action="VEHICLE_STATUS_CHANGED",
+        category="FLEET_OPERATIONS",
+        resource_type="VEHICLE",
+        resource_id=str(vehicle.id),
+        resource_name=vehicle.registration_number,
+        previous_value={"status": prev_status},
+        new_value={"status": payload.status.value},
     )
     await db.commit()
     await db.refresh(vehicle)

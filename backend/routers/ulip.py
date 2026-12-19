@@ -22,6 +22,7 @@ from schemas.ulip import (
     VehicleVerifyRequest,
 )
 from services.auth_service import require_any_permission, requires_role
+from services.subscription_service import require_feature
 from services.ulip_service import ULIPService
 
 _ULIP_ROLES = (
@@ -46,7 +47,8 @@ router = APIRouter(
                 "expenses.view",
                 "maintenance.view",
             )
-        )
+        ),
+        Depends(require_feature("third_party_integrations")),
     ],
 )
 

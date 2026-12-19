@@ -41,8 +41,13 @@ from services.audit_service import (
     verify_chain_integrity,
 )
 from services.auth_service import require_any_permission, require_permission
+from services.subscription_service import require_feature
 
-router = APIRouter(prefix="/api/v1/audit", tags=["Audit & Security Center"])
+router = APIRouter(
+    prefix="/api/v1/audit",
+    tags=["Audit & Security Center"],
+    dependencies=[Depends(require_feature("team_management"))],
+)
 
 
 # ---------------------------------------------------------------------------

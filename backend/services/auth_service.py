@@ -366,6 +366,23 @@ async def register_company(
             )
             await db.flush()
 
+        # 5b. Assign grandfathered subscription record for company isolation & capacity safety
+        from models.subscription_domain import CompanySubscription, SubscriptionStatus
+        from services.subscription_catalog import ensure_default_plans_seeded
+        plans = await ensure_default_plans_seeded(db)
+        legacy_plan = plans["LEGACY"]
+        db.add(
+            CompanySubscription(
+                company_id=company.id,
+                plan_id=legacy_plan.id,
+                vehicle_limit=100,
+                subscription_status=SubscriptionStatus.ACTIVE.value,
+                start_date=_utcnow(),
+                monthly_amount=0,
+            )
+        )
+        await db.flush()
+
         # 6. Issue token while still in the transaction
         token = await create_token_for_user(
             admin_user, db=db, remember_me=True, platform="OWNER_WEB", login_action="COMPANY_REGISTERED"

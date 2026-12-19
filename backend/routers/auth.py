@@ -78,6 +78,11 @@ async def register(
     Atomically creates a new Company tenant and the first primary Admin user,
     hashes the password, generates a JWT access token, and returns the context.
     """
+    if not getattr(settings, "ALLOW_PUBLIC_COMPANY_REGISTRATION", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Public company self-registration is disabled. Please explore plans and submit a subscription request to get provisioned by The Vahan team.",
+        )
     result = await register_company(payload=payload, db=db)
     if is_web_client_request(request):
         set_auth_cookies(

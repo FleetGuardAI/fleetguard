@@ -5,15 +5,18 @@ import { ToastProvider } from '@/components/ui/Toast';
 import { LanguageProvider } from '@/i18n/LanguageContext';
 import { ThemeProvider } from '@/theme/ThemeContext';
 import { AuthProvider } from '@/context/AuthContext';
+import { SubscriptionProvider } from '@/context/SubscriptionContext';
 
 const AllTheProviders = ({ children }) => {
   return (
     <ThemeProvider>
       <LanguageProvider>
         <AuthProvider>
-          <ToastProvider>
-            {children}
-          </ToastProvider>
+          <SubscriptionProvider>
+            <ToastProvider>
+              {children}
+            </ToastProvider>
+          </SubscriptionProvider>
         </AuthProvider>
       </LanguageProvider>
     </ThemeProvider>

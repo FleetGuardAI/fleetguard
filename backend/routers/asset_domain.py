@@ -44,6 +44,7 @@ from schemas.asset_domain import (
     QuarantinedAssetReassignRequest,
 )
 from services.auth_service import get_current_user, requires_role, require_any_permission, require_permission
+from services.subscription_service import require_feature
 from services.admin_auth_service import require_admin_permission
 from services.hardware_service import HardwareService
 from domain.hardware_registry.verified_protocols import get_verified_registry
@@ -67,6 +68,7 @@ _ASSET_MANAGER_ROLES = (
 async def get_hardware_dashboard_summary(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.view")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> HardwareDashboardSummary:
     """
     Returns real backend figures for all dashboard summary cards:
@@ -83,6 +85,7 @@ async def get_hardware_dashboard_summary(
 @router.get("/assets/hardware/protocols")
 async def get_protocols_compatibility_registry(
     current_user: User = Depends(require_permission("hardware_assets.view")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ):
     """
     Returns verified protocol specifications, hardware manufacturers, models,
@@ -95,6 +98,7 @@ async def get_protocols_compatibility_registry(
 async def test_pre_registration_connection(
     payload: PreRegistrationTestRequest,
     current_user: User = Depends(require_any_permission("hardware_assets.view", "hardware_assets.register")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> DeviceTestConnectionResponse:
     """
     Pre-registration connectivity verification: validates provider credentials
@@ -120,6 +124,7 @@ async def list_hardware_devices(
     page_size: int = Query(10, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.view")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> HardwareDeviceListResponse:
     """
     Retrieves filtered, searchable, sorted, and paginated hardware assets.
@@ -145,6 +150,7 @@ async def get_hardware_device_details(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.view")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> HardwareDeviceResponse:
     """
     Fetches full device details including live telemetry cache, assigned vehicle,
@@ -162,6 +168,7 @@ async def register_hardware_device(
     payload: HardwareDeviceRegisterRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.register")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> HardwareDeviceResponse:
     """
     Registers a new hardware device through the multi-step registration workflow.
@@ -190,6 +197,7 @@ async def update_hardware_device(
     payload: HardwareDeviceUpdateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.update")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> HardwareDeviceResponse:
     """Updates device metadata, protocol, or connection settings."""
     res = await HardwareService.update_device(current_user.company_id, asset_id, payload, db)
@@ -213,6 +221,7 @@ async def reassign_vehicle(
     payload: VehicleReassignRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.update")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> HardwareDeviceResponse:
     """
     Reassigns device to a vehicle or moves it to storage.
@@ -239,6 +248,7 @@ async def disconnect_hardware_device(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.disconnect")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> HardwareDeviceResponse:
     """Disconnects device and moves it to unassigned storage."""
     res = await HardwareService.disconnect_device(current_user.company_id, asset_id, db)
@@ -261,6 +271,7 @@ async def remove_hardware_device(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.disconnect")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ):
     """Retires a hardware device from the fleet."""
     return await HardwareService.remove_device(current_user.company_id, asset_id, db)
@@ -271,6 +282,7 @@ async def test_device_live_connection(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_any_permission("hardware_assets.view", "hardware_assets.update")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> DeviceTestConnectionResponse:
     """
     Tests live communication with device or provider gateway.
@@ -287,6 +299,7 @@ async def get_device_location_history(
     limit: int = Query(500, ge=1, le=2000),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.view")),
+    _feature: User = Depends(require_feature("route_history")),
 ) -> DeviceLocationHistoryResponse:
     """
     Retrieves chronological breadcrumb route history, distance travelled,
@@ -310,6 +323,7 @@ async def get_device_location_history(
 async def list_gps_providers(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.view")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> List[GPSProviderAccountResponse]:
     """Lists third-party GPS provider accounts connected by the company."""
     return await HardwareService.list_provider_accounts(current_user.company_id, db)
@@ -320,6 +334,7 @@ async def create_gps_provider(
     payload: GPSProviderAccountCreateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.register")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> GPSProviderAccountResponse:
     """Connects a third-party GPS provider account (e.g. Traccar server)."""
     return await HardwareService.create_provider_account(current_user.company_id, payload, db)
@@ -330,6 +345,7 @@ async def test_gps_provider_connectivity(
     account_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_any_permission("hardware_assets.view", "hardware_assets.update")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> DeviceTestConnectionResponse:
     """Tests connectivity to a connected GPS provider."""
     return await HardwareService.test_provider_account(current_user.company_id, account_id, db)
@@ -340,6 +356,7 @@ async def sync_gps_provider_devices(
     account_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.update")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ):
     """Synchronizes device registry and positions from the GPS provider."""
     return await HardwareService.sync_provider_account(current_user.company_id, account_id, db)
@@ -350,6 +367,7 @@ async def delete_gps_provider(
     account_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.disconnect")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ):
     """Revokes a connected GPS provider account."""
     return await HardwareService.delete_provider_account(current_user.company_id, account_id, db)
@@ -364,6 +382,7 @@ async def add_hardware_device_legacy(
     payload: HardwareAssetCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.register")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> AssetResponse:
     """Legacy endpoint: add a new hardware device and connect it to a vehicle."""
     company_id = current_user.company_id
@@ -399,6 +418,7 @@ async def list_assets_legacy(
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.view")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> List[AssetResponse]:
     """List assets scoped directly to current_user.company_id."""
     company_id = current_user.company_id
@@ -423,6 +443,7 @@ async def get_asset_legacy(
     asset_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.view")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> AssetResponse:
     """Get a single asset by ID with company ownership check."""
     company_id = current_user.company_id
@@ -442,6 +463,7 @@ async def get_assets_by_vehicle(
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("hardware_assets.view")),
+    _feature: User = Depends(require_feature("gps_tracking")),
 ) -> List[AssetResponse]:
     """Get assets installed on a specific vehicle."""
     company_id = current_user.company_id

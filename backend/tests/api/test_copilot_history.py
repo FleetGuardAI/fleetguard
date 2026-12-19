@@ -16,6 +16,7 @@ Regression tests covering:
 import json
 import uuid
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 
 from infrastructure.llm.provider import LLMMessage, LLMResponse
@@ -69,11 +70,25 @@ def mock_openai(monkeypatch):
     monkeypatch.setattr("services.copilot_service.OpenAIProvider", MockOpenAIProvider)
 
 
-@pytest.fixture
-def auth_company_a(db_session):
+@pytest_asyncio.fixture
+async def auth_company_a(db_session):
     from services.auth_service import get_current_user
-    from database import get_read_uow, get_uow
+    from database import get_db, get_read_uow, get_uow
     from infrastructure.uow import AbstractUnitOfWork, RepositoryRegistry
+    from models.company import Company, CompanyStatus
+
+    if await db_session.get(Company, MOCK_COMPANY_A) is None:
+        db_session.add(
+            Company(
+                id=MOCK_COMPANY_A,
+                company_name="Company A Fleet",
+                owner_name="Company A Admin",
+                mobile_number="1111111111",
+                email="admin_a@fleetguard.com",
+                status=CompanyStatus.ACTIVE,
+            )
+        )
+        await db_session.flush()
 
     def override_get_current_user():
         u = User(
@@ -103,20 +118,39 @@ def auth_company_a(db_session):
     async def override_get_uow():
         yield _TestSessionUoW()
 
+    async def override_get_db():
+        yield db_session
+
     app.dependency_overrides[get_current_user] = override_get_current_user
+    app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_read_uow] = override_get_uow
     app.dependency_overrides[get_uow] = override_get_uow
     yield
     app.dependency_overrides.pop(get_current_user, None)
+    app.dependency_overrides.pop(get_db, None)
     app.dependency_overrides.pop(get_read_uow, None)
     app.dependency_overrides.pop(get_uow, None)
 
 
-@pytest.fixture
-def auth_company_b(db_session):
+@pytest_asyncio.fixture
+async def auth_company_b(db_session):
     from services.auth_service import get_current_user
-    from database import get_read_uow, get_uow
+    from database import get_db, get_read_uow, get_uow
     from infrastructure.uow import AbstractUnitOfWork, RepositoryRegistry
+    from models.company import Company, CompanyStatus
+
+    if await db_session.get(Company, MOCK_COMPANY_B) is None:
+        db_session.add(
+            Company(
+                id=MOCK_COMPANY_B,
+                company_name="Company B Fleet",
+                owner_name="Company B Admin",
+                mobile_number="2222222222",
+                email="admin_b@otherfleet.com",
+                status=CompanyStatus.ACTIVE,
+            )
+        )
+        await db_session.flush()
 
     def override_get_current_user():
         u = User(
@@ -146,11 +180,16 @@ def auth_company_b(db_session):
     async def override_get_uow():
         yield _TestSessionUoW()
 
+    async def override_get_db():
+        yield db_session
+
     app.dependency_overrides[get_current_user] = override_get_current_user
+    app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_read_uow] = override_get_uow
     app.dependency_overrides[get_uow] = override_get_uow
     yield
     app.dependency_overrides.pop(get_current_user, None)
+    app.dependency_overrides.pop(get_db, None)
     app.dependency_overrides.pop(get_read_uow, None)
     app.dependency_overrides.pop(get_uow, None)
 
@@ -254,6 +293,20 @@ async def test_cross_company_isolation(mock_openai, auth_company_a, db_session):
     from services.auth_service import get_current_user
     from database import get_read_uow
     from infrastructure.uow import AbstractUnitOfWork, RepositoryRegistry
+    from models.company import Company, CompanyStatus
+
+    if await db_session.get(Company, MOCK_COMPANY_B) is None:
+        db_session.add(
+            Company(
+                id=MOCK_COMPANY_B,
+                company_name="Company B Fleet",
+                owner_name="Company B User",
+                mobile_number="9999999999",
+                email="intruder@companyb.com",
+                status=CompanyStatus.ACTIVE,
+            )
+        )
+        await db_session.flush()
 
     def override_user_b():
         u = User(

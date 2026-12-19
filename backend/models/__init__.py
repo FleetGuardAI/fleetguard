@@ -9,6 +9,15 @@ Import ORDER matters:
 
 # --- Auth / Tenant Models (import first — other models will FK to these) ---
 from models.company import Company
+from models.subscription_domain import (
+    SubscriptionPlan,
+    CompanySubscription,
+    SubscriptionHistory,
+    SubscriptionRequest,
+    SubscriptionStatus,
+    SubscriptionRequestStatus,
+    GoogleSheetSyncStatus,
+)
 from models.company_intelligence_config import CompanyIntelligenceConfig
 from models.user import User
 from models.iam_domain import (

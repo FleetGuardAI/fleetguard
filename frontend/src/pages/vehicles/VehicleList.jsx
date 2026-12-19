@@ -14,10 +14,12 @@ import { EmptyState } from '@/components/shared/EmptyState';
 import { useToast } from '@/components/ui/Toast';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from '@/components/ui/Modal';
+import { useSubscription } from '@/context/SubscriptionContext';
 
 export default function VehicleList() {
   const navigate = useNavigate();
   const { success, error } = useToast();
+  const { subscription, vehicleUsage, refreshSubscription } = useSubscription();
 
   const [vehicles, setVehicles] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -76,6 +78,7 @@ export default function VehicleList() {
     try {
       await deleteVehicle(vehicleToDelete.id);
       setVehicles(prev => prev.filter(v => v.id !== vehicleToDelete.id));
+      refreshSubscription?.();
       success('Vehicle Deleted', `Successfully removed vehicle ${vehicleToDelete.license_plate}.`);
       setDeleteModalOpen(false);
     } catch (e) {
@@ -197,15 +200,41 @@ export default function VehicleList() {
         <div>
           <h1 className="text-2xl font-bold text-content">Vehicles Management</h1>
           <p className="text-sm text-content-secondary mt-0.5">Maintain, monitor, and configure fleet trucks.</p>
+          {subscription && (
+            <div className="mt-2 inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50/70 px-3 py-1 text-xs font-medium text-emerald-900">
+              <span>
+                Plan Usage: <strong>{vehicleUsage.active}/{vehicleUsage.limit}</strong> active vehicles ({subscription.plan_name})
+              </span>
+            </div>
+          )}
         </div>
         <Button
           variant="primary"
           icon={<Plus className="h-4 w-4" />}
+          disabled={Boolean(subscription && vehicleUsage.active >= vehicleUsage.limit)}
           onClick={() => navigate('/dashboard/vehicles/new')}
         >
           Add Vehicle
         </Button>
       </div>
+
+      {subscription && vehicleUsage.active >= vehicleUsage.limit && (
+        <div
+          data-testid="vehicle-limit-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+        >
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>Vehicle Limit Reached ({vehicleUsage.active}/{vehicleUsage.limit}):</strong> Your{' '}
+              {subscription.plan_name} plan allows up to {vehicleUsage.limit} active vehicles. Contact Super Admin to upgrade your plan limit before adding more trucks.
+            </span>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => navigate('/dashboard/support')}>
+            Contact Super Admin
+          </Button>
+        </div>
+      )}
 
       {/* Filters Toolbar */}
       <Card className="p-4 flex flex-col md:flex-row gap-4 items-center justify-between">

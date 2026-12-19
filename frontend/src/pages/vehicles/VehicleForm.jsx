@@ -8,11 +8,13 @@ import { Input } from '@/components/ui/Input';
 import { useToast } from '@/components/ui/Toast';
 import { Loader } from '@/components/ui/Loader';
 import { ErrorState } from '@/components/shared/ErrorState';
+import { useSubscription } from '@/context/SubscriptionContext';
 
 export default function VehicleForm() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { success, error } = useToast();
+  const { subscription, vehicleUsage, refreshSubscription } = useSubscription();
 
   const isEdit = Boolean(id);
 
@@ -38,6 +40,7 @@ export default function VehicleForm() {
   const [errors, setErrors] = useState({});
   const [isExtracting, setIsExtracting] = useState(false);
   const [extractionStatus, setExtractionStatus] = useState(null);
+  const [limitError, setLimitError] = useState(null);
 
   useEffect(() => {
     if (isEdit) {
@@ -119,6 +122,7 @@ export default function VehicleForm() {
       } else {
         const newVehicle = await createVehicle(payload);
         vehicleId = newVehicle.id;
+        refreshSubscription?.();
         success('Vehicle Created', `Successfully added new vehicle ${payload.license_plate}`);
       }
 
@@ -140,7 +144,12 @@ export default function VehicleForm() {
         navigate('/dashboard/vehicles');
       }
     } catch (e) {
-      error('Save Failed', e.message || 'An error occurred while saving.');
+      if (e?.detail?.code === 'VEHICLE_LIMIT_REACHED') {
+        setLimitError(e.detail);
+        error('Vehicle Limit Reached', e.message);
+      } else {
+        error('Save Failed', e.message || 'An error occurred while saving.');
+      }
     } finally {
       setLoading(false);
     }
@@ -226,6 +235,30 @@ export default function VehicleForm() {
       </div>
 
       <Card>
+        {(limitError || (!isEdit && subscription && vehicleUsage.active >= vehicleUsage.limit)) && (
+          <div
+            data-testid="vehicle-form-limit-alert"
+            className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900"
+          >
+            <div className="font-bold text-sm">
+              Vehicle Capacity Reached ({limitError?.active_vehicles ?? vehicleUsage.active}/
+              {limitError?.vehicle_limit ?? vehicleUsage.limit})
+            </div>
+            <p className="mt-1">
+              {limitError?.message ||
+                `Your ${subscription?.plan_name} plan has reached its active vehicle limit. Contact Super Admin to increase your capacity.`}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-2.5"
+              onClick={() => navigate('/dashboard/support')}
+            >
+              Request Plan Upgrade
+            </Button>
+          </div>
+        )}
         {!isEdit && (
           <div className="mb-6 p-4 border border-brand-200 bg-brand-50 rounded-xl">
             <h3 className="font-semibold text-brand-900 mb-1">Fast Track Setup</h3>

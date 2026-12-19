@@ -37,8 +37,10 @@ function getApiErrorMessage(error, status = 0) {
           return item.msg || item.message || JSON.stringify(item);
         })
         .join('; ');
+    } else if (typeof error.detail === 'object') {
+      detailMsg = error.detail.message || error.detail.error || JSON.stringify(error.detail);
     } else {
-      detailMsg = JSON.stringify(error.detail);
+      detailMsg = String(error.detail);
     }
   } else if (error?.message) {
     detailMsg = error.message;
@@ -244,7 +246,10 @@ async function request(endpoint, options = {}) {
         !_retriedAfterRefresh &&
         !cleanEndpoint.startsWith('/v1/auth/refresh') &&
         !cleanEndpoint.startsWith('/v1/auth/login') &&
-        !cleanEndpoint.startsWith('/v1/auth/register');
+        !cleanEndpoint.startsWith('/v1/auth/register') &&
+        !cleanEndpoint.startsWith('/v1/subscriptions/plans') &&
+        !cleanEndpoint.startsWith('/v1/subscriptions/estimate') &&
+        !cleanEndpoint.startsWith('/v1/subscriptions/requests');
       if (canAttemptRefresh) {
         const refreshed = await refreshSessionCookie();
         if (refreshed) {

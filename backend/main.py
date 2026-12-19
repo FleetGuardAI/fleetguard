@@ -301,6 +301,8 @@ from routers.admin_dashboard import router as admin_dashboard_router
 from routers.admin_documents import router as admin_documents_router
 from routers.admin_audit import router as admin_audit_router
 from routers.admin_passwords import router as admin_passwords_router
+from routers.subscriptions import router as subscriptions_router
+from routers.admin_subscriptions import router as admin_subscriptions_router
 
 
 
@@ -627,6 +629,8 @@ app.include_router(admin_dashboard_router)
 app.include_router(admin_documents_router)
 app.include_router(admin_audit_router)
 app.include_router(admin_passwords_router)
+app.include_router(subscriptions_router)
+app.include_router(admin_subscriptions_router)
 
 def _iter_registered_routes(fastapi_app: FastAPI):
     """Yield (path, endpoint) pairs across direct routes and FastAPI _IncludedRouter wrappers."""

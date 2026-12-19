@@ -19,6 +19,7 @@ from sqlalchemy import delete, select
 
 import database
 from services.auth_service import get_current_user, requires_role, require_any_permission
+from services.subscription_service import require_feature
 from services.cache_service import cache_service
 from models.driver_domain import Driver
 from models.operational_memory import FindingResolution
@@ -67,7 +68,10 @@ from utils.rate_limiter import limiter
 router = APIRouter(
     prefix="/copilot",
     tags=["Copilot"],
-    dependencies=[Depends(require_any_permission("dashboard.view", "vehicles.view", "drivers.view", "trips.view", "expenses.view", "maintenance.view"))],
+    dependencies=[
+        Depends(require_any_permission("dashboard.view", "vehicles.view", "drivers.view", "trips.view", "expenses.view", "maintenance.view")),
+        Depends(require_feature("operational_intelligence")),
+    ],
 )
 logger = logging.getLogger("fleetguard.routers.copilot")
 _COPILOT_ROLES = (

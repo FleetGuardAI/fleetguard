@@ -194,7 +194,7 @@ class TestAlembicLinearGraph(unittest.TestCase):
 
         heads = script.get_heads()
         self.assertEqual(len(heads), 1, f"Expected 1 head, got {heads}")
-        self.assertEqual(heads[0], "d4e5f6a7b8c9")
+        self.assertEqual(heads[0], "e5f6a7b8c9d0")
 
 
 if __name__ == "__main__":

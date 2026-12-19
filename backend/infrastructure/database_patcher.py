@@ -40,6 +40,12 @@ async def apply_schema_patches(session: AsyncSession):
             ("waypoints", "JSONB"),
             ("lr_number", "VARCHAR(80)"),
         ],
+        "companies": [
+            ("business_address", "TEXT"),
+            ("city", "VARCHAR(120)"),
+            ("state", "VARCHAR(120)"),
+            ("country", "VARCHAR(120)"),
+        ],
         "drivers": [
             ("company_id", "INTEGER"),
             ("user_id", "INTEGER"),
@@ -916,6 +922,7 @@ async def apply_schema_patches(session: AsyncSession):
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_geocode_cache_lat_lng_grid ON geocode_cache(lat_grid, lng_grid)",
             "CREATE INDEX IF NOT EXISTS ix_documents_trip_id ON documents(trip_id)",
             "CREATE INDEX IF NOT EXISTS ix_documents_company_trip_current ON documents(company_id, trip_id, is_current)",
+            "CREATE INDEX IF NOT EXISTS ix_vehicles_company_status ON vehicles(company_id, status)",
         ]
 
         for idx_sql in financial_indexes:

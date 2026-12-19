@@ -30,6 +30,7 @@ from models.trip_domain import Trip, TripStatus
 from models.vehicle_domain import Vehicle
 from models.user import User, UserRole
 from services.auth_service import require_any_permission
+from services.subscription_service import require_feature
 from utils.geo_analytics import (
     haversine_distance_meters,
     detect_gaps_and_stops,
@@ -48,6 +49,8 @@ _require_tracking_view = require_any_permission(
 _require_tracking_history = require_any_permission(
     "gps_tracking.history", "gps_tracking.view", "gps_tracking.export"
 )
+_require_gps_feature = require_feature("gps_tracking")
+_require_route_history_feature = require_feature("route_history")
 
 
 # ==========================================================================
@@ -543,6 +546,7 @@ async def list_tracking_drivers(
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_require_tracking_view),
+    _feature: User = Depends(_require_gps_feature),
 ):
     """
     List all drivers for the authenticated fleet owner's company, enriched with:
@@ -732,6 +736,7 @@ async def list_driver_trips(
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_require_tracking_history),
+    _feature: User = Depends(_require_route_history_feature),
 ):
     """
     Fetch all trips for a specific driver with GPS point counts and vehicle assignments.
@@ -858,6 +863,7 @@ async def get_driver_locations_paginated(
     downsample_max: Optional[int] = Query(None, ge=50, le=2000, description="Max points to return for map rendering"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_require_tracking_history),
+    _feature: User = Depends(_require_route_history_feature),
 ):
     """
     Retrieve chronological historical GPS points for a selected driver and time window.
@@ -1060,6 +1066,7 @@ async def get_driver_tracking_analytics(
     trip_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_require_tracking_history),
+    _feature: User = Depends(_require_route_history_feature),
 ):
     """
     Compute rigorous operational and geospatial analytics for a driver's GPS track:
@@ -1194,6 +1201,7 @@ async def get_driver_live_location(
     driver_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_require_tracking_view),
+    _feature: User = Depends(_require_gps_feature),
 ):
     """Get a driver's latest known location (for dashboard map). Company-scoped."""
     driver = await db.get(Driver, driver_id)
@@ -1281,6 +1289,7 @@ async def get_driver_location_history(
     limit: int = Query(1000, ge=1, le=5000),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_require_tracking_history),
+    _feature: User = Depends(_require_route_history_feature),
 ):
     """
     Get driver's location history in chronological order.
@@ -1324,6 +1333,7 @@ async def get_trip_route_history(
     trip_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_require_tracking_history),
+    _feature: User = Depends(_require_route_history_feature),
 ):
     """
     Get the actual GPS route for a specific trip based on trip_id or numeric ID.
@@ -1398,6 +1408,7 @@ async def get_trip_route_history(
 async def get_fleet_live_locations(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_require_tracking_view),
+    _feature: User = Depends(_require_gps_feature),
 ):
     """
     Get live locations of all active drivers in the fleet.
@@ -1494,6 +1505,7 @@ async def compare_gps_sources(
     truck_lng: float,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(_require_tracking_view),
+    _feature: User = Depends(_require_gps_feature),
 ):
     """
     Compare truck hardware GPS with driver phone GPS.

@@ -41,8 +41,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { Lock } from 'lucide-react';
 import analyticsApi from '@/api/analyticsApi';
 import { useAuth } from '@/context/AuthContext';
+import { useSubscription } from '@/context/SubscriptionContext';
+import { LockedFeatureScreen } from '@/components/shared/LockedFeatureScreen';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -72,14 +75,14 @@ import {
 } from './ReportBuilderArchive';
 
 const TABS = [
-  { id: 'overview', label: 'Executive Overview', icon: BarChart3 },
-  { id: 'financial', label: 'Financial Intelligence', icon: IndianRupee },
-  { id: 'fleet', label: 'Fleet & Drivers', icon: Truck },
-  { id: 'fuel', label: 'Fuel, Routes & GPS', icon: Route },
-  { id: 'maintenance', label: 'Maintenance & Compliance', icon: Wrench },
-  { id: 'builder', label: 'Report Builder', icon: SlidersHorizontal },
-  { id: 'archive', label: 'Historical Archive', icon: Archive },
-  { id: 'schedules', label: 'Scheduled Reports', icon: CalendarClock },
+  { id: 'overview', label: 'Executive Overview', icon: BarChart3, feature: 'basic_reports' },
+  { id: 'financial', label: 'Financial Intelligence', icon: IndianRupee, feature: 'advanced_reports' },
+  { id: 'fleet', label: 'Fleet & Drivers', icon: Truck, feature: 'basic_reports' },
+  { id: 'fuel', label: 'Fuel, Routes & GPS', icon: Route, feature: 'fuel_analytics' },
+  { id: 'maintenance', label: 'Maintenance & Compliance', icon: Wrench, feature: 'maintenance_management' },
+  { id: 'builder', label: 'Report Builder', icon: SlidersHorizontal, feature: 'custom_reports' },
+  { id: 'archive', label: 'Historical Archive', icon: Archive, feature: 'advanced_reports' },
+  { id: 'schedules', label: 'Scheduled Reports', icon: CalendarClock, feature: 'custom_reports' },
 ];
 
 const PERIOD_OPTIONS = [
@@ -158,6 +161,7 @@ export default function Reports() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { can, canAny } = useAuth();
+  const { hasFeature } = useSubscription();
   const { success, error: showError } = useToast();
 
   const toastRef = useRef({ success, error: showError });
@@ -213,11 +217,11 @@ export default function Reports() {
   const [drillLoading, setDrillLoading] = useState(false);
   const [drillDetail, setDrillDetail] = useState(null);
 
-  const canGenerate = can('reports.generate');
-  const canExport = can('reports.export');
-  const canSchedule = can('reports.schedule');
+  const canGenerate = can('reports.generate') && hasFeature('advanced_reports');
+  const canExport = can('reports.export') && hasFeature('advanced_reports');
+  const canSchedule = can('reports.schedule') && hasFeature('custom_reports');
   const canManage = can('reports.manage');
-  const canFinancial = canAny(['payments.view', 'expenses.view']);
+  const canFinancial = canAny(['payments.view', 'expenses.view']) && hasFeature('advanced_reports');
 
   // Keep URL query params cleanly synchronized without loops
   useEffect(() => {
@@ -314,6 +318,7 @@ export default function Reports() {
   }, [activeParams, weights]);
 
   const fetchFuelAndRoutes = useCallback(async (signal) => {
+    if (!hasFeature('fuel_analytics')) return;
     setFuelRoutesLoading(true);
     setFuelRoutesErr(null);
     try {
@@ -334,6 +339,7 @@ export default function Reports() {
   }, [activeParams]);
 
   const fetchMaintenanceAndCompliance = useCallback(async (signal) => {
+    if (!hasFeature('maintenance_management')) return;
     setMaintCompLoading(true);
     setMaintCompErr(null);
     try {
@@ -673,6 +679,7 @@ export default function Reports() {
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
+          const locked = tab.feature && !hasFeature(tab.feature);
           return (
             <button
               key={tab.id}
@@ -682,15 +689,25 @@ export default function Reports() {
                 'flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-t-xl border-b-2 transition-all whitespace-nowrap',
                 active
                   ? 'border-[#0F9D58] text-[#087540] bg-emerald-50/70'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50',
+                locked && 'opacity-70'
               )}
             >
               <Icon className="w-4 h-4" />
               {tab.label}
+              {locked && <Lock className="w-3 h-3 text-slate-400" />}
             </button>
           );
         })}
       </div>
+
+      {(() => {
+        const activeTabMeta = TABS.find((t) => t.id === activeTab);
+        if (activeTabMeta?.feature && !hasFeature(activeTabMeta.feature)) {
+          return <LockedFeatureScreen featureCode={activeTabMeta.feature} />;
+        }
+        return null;
+      })()}
 
       {/* TAB 1: EXECUTIVE OVERVIEW */}
       {activeTab === 'overview' && (
@@ -870,7 +887,7 @@ export default function Reports() {
       )}
 
       {/* TAB 2: FINANCIAL INTELLIGENCE */}
-      {activeTab === 'financial' && (
+      {activeTab === 'financial' && hasFeature('advanced_reports') && (
         <div className="space-y-6">
           {!canFinancial ? (
             <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">
@@ -1208,7 +1225,7 @@ export default function Reports() {
       )}
 
       {/* TAB 4: FUEL, ROUTES & GPS */}
-      {activeTab === 'fuel' && (
+      {activeTab === 'fuel' && hasFeature('fuel_analytics') && (
         <div className="space-y-6">
           {fuelRoutesErr ? (
             <DomainSectionError
@@ -1350,7 +1367,7 @@ export default function Reports() {
       )}
 
       {/* TAB 5: MAINTENANCE & COMPLIANCE */}
-      {activeTab === 'maintenance' && (
+      {activeTab === 'maintenance' && hasFeature('maintenance_management') && (
         <div className="space-y-6">
           {maintCompErr ? (
             <DomainSectionError
@@ -1479,7 +1496,7 @@ export default function Reports() {
       )}
 
       {/* TAB 6: REPORT BUILDER */}
-      {activeTab === 'builder' && (
+      {activeTab === 'builder' && hasFeature('custom_reports') && (
         <ReportBuilderPanel
           globalFilters={activeParams}
           filterOptions={filterOptions}
@@ -1492,7 +1509,7 @@ export default function Reports() {
       )}
 
       {/* TAB 7: HISTORICAL ARCHIVE */}
-      {activeTab === 'archive' && (
+      {activeTab === 'archive' && hasFeature('advanced_reports') && (
         <ReportArchivePanel
           canExport={canExport}
           canGenerate={canGenerate}
@@ -1502,7 +1519,7 @@ export default function Reports() {
       )}
 
       {/* TAB 8: SCHEDULED REPORTS */}
-      {activeTab === 'schedules' && (
+      {activeTab === 'schedules' && hasFeature('custom_reports') && (
         <ScheduledReportsPanel canSchedule={canSchedule} />
       )}
 

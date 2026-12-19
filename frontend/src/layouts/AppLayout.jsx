@@ -2,7 +2,9 @@ import { useState, useEffect, useRef } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { Menu } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { useSubscription } from '@/context/SubscriptionContext';
 import { Sidebar } from '@/components/shared/Sidebar';
+import { SubscriptionStatusBlockingScreen, SubscriptionWorkspaceBanner } from '@/components/shared/SubscriptionStatusBanner';
 import { Loader } from '@/components/ui/Loader';
 import { useIsMobile } from '@/hooks/useMediaQuery';
 import { cn } from '@/utils/cn';
@@ -67,6 +69,7 @@ function PersistentFleetMapLayer() {
 function AppLayoutShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { user, loading: authChecking } = useAuth();
+  const { loading: subLoading, isSuspended, isExpired, hasFeature } = useSubscription();
   const contentWrapperRef = useRef(null);
 
   const isMobile = useIsMobile();
@@ -80,12 +83,16 @@ function AppLayoutShell() {
     }
   }, [authChecking, user, navigate]);
 
-  if (authChecking) {
+  if (authChecking || subLoading) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-white text-content">
         <Loader size="lg" />
       </div>
     );
+  }
+
+  if (isSuspended || isExpired) {
+    return <SubscriptionStatusBlockingScreen />;
   }
 
   return (
@@ -153,9 +160,10 @@ function AppLayoutShell() {
           </header>
         )}
         <main className="p-4 md:p-6 lg:p-8 lg:pt-24 flex-1 fg-scrollbar">
+          <SubscriptionWorkspaceBanner />
           <Outlet />
         </main>
-        <PersistentFleetMapLayer />
+        {hasFeature('gps_tracking') && <PersistentFleetMapLayer />}
       </div>
     </div>
   );

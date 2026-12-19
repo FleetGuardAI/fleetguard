@@ -13,10 +13,13 @@ vi.mock('../api/authApi', () => ({
 }));
 
 describe('Login Component', () => {
-  it('renders login form correctly', () => {
+  it('renders login form with Explore Plans and removes self-registration link', () => {
     renderWithMemoryRouter(<Login />, { initialEntries: ['/login'] });
     expect(screen.getByLabelText(/Email or Mobile Number/i)).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/••••••••/)).toBeInTheDocument();
+    const exploreLink = screen.getByRole('link', { name: /Explore Plans/i });
+    expect(exploreLink).toHaveAttribute('href', '/plans');
+    expect(screen.queryByText(/Create your account/i)).not.toBeInTheDocument();
   });
 
   it('calls login api when submitting form', async () => {

@@ -22,6 +22,7 @@ from models.tyre_domain import Tyre, TyreStatus
 from models.vehicle_domain import Vehicle
 from models.user import User
 from services.auth_service import get_current_user, require_any_permission
+from services.subscription_service import require_feature
 from services.tyre_service import (
     TyreService,
     TyreNotFoundError,
@@ -46,7 +47,10 @@ from schemas.tyre_domain import (
 router = APIRouter(
     prefix="/v1",
     tags=["Tyre Domain"],
-    dependencies=[Depends(require_any_permission("vehicles.view", "maintenance.view", "spare_parts.view"))],
+    dependencies=[
+        Depends(require_any_permission("vehicles.view", "maintenance.view", "spare_parts.view")),
+        Depends(require_feature("maintenance_management")),
+    ],
 )
 
 

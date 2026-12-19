@@ -3,7 +3,7 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import LandingPage from './pages/LandingPage';
 import Login from './pages/Login';
-import Register from './pages/Register';
+import Plans from './pages/Plans';
 import ForgotPassword from './pages/ForgotPassword';
 import Dashboard from './pages/Dashboard';
 import AcceptInvite from './pages/AcceptInvite';
@@ -17,7 +17,7 @@ import PublicTripTrack from './pages/trips/PublicTripTrack';
  * Routes:
  *   /                → Marketing landing page
  *   /login           → Authentication page
- *   /register        → Company and admin registration page
+ *   /plans           → Public SaaS plan selector & onboarding request flow
  *   /forgot-password → Password reset request/reset page
  *   /accept-invite   → Cryptographic invitation & QR staff onboarding
  *   /downloads       → Downloads page for mobile apps
@@ -30,7 +30,9 @@ export default function App() {
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
+        <Route path="/plans" element={<Plans />} />
+        <Route path="/request-plan" element={<Plans />} />
+        <Route path="/register" element={<Navigate to="/plans" replace />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/accept-invite" element={<AcceptInvite />} />
         <Route path="/downloads" element={<Downloads />} />

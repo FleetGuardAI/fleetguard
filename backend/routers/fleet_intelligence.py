@@ -17,6 +17,7 @@ from schemas.fleet_intelligence import (
 )
 from models.user import User
 from services.auth_service import get_current_user, require_any_permission
+from services.subscription_service import require_feature
 from pydantic import BaseModel
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
@@ -34,7 +35,10 @@ class OwnerScores(BaseModel):
 router = APIRouter(
     prefix="/intelligence",
     tags=["Fleet Intelligence"],
-    dependencies=[Depends(require_any_permission("dashboard.view", "vehicles.view", "drivers.view", "fuel.view", "maintenance.view"))],
+    dependencies=[
+        Depends(require_any_permission("dashboard.view", "vehicles.view", "drivers.view", "fuel.view", "maintenance.view")),
+        Depends(require_feature("operational_intelligence")),
+    ],
 )
 
 
