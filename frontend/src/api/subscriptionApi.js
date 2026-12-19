@@ -3,6 +3,7 @@
  */
 
 import api, { API_BASE, ApiError } from './client';
+import { normalizeSubscriptionCatalog } from './subscriptionCatalogNormalizer';
 
 async function publicFetch(path, options = {}) {
   const timeoutMs = options.timeoutMs ?? 20000;
@@ -69,25 +70,34 @@ async function publicFetch(path, options = {}) {
   return response.json();
 }
 
-export function getSubscriptionPlans(options = {}) {
-  return publicFetch('/v1/subscriptions/plans', { method: 'GET', ...options });
+export async function getSubscriptionPlans(options = {}) {
+  const data = await publicFetch('/v1/subscriptions/plans', { method: 'GET', ...options });
+  return normalizeSubscriptionCatalog(data);
 }
 
-export function estimateSubscriptionPricing(planCode, vehicleCount) {
-  return publicFetch('/v1/subscriptions/estimate', {
+export async function estimateSubscriptionPricing(planCode, vehicleCount) {
+  const data = await publicFetch('/v1/subscriptions/estimate', {
     method: 'POST',
     body: JSON.stringify({
       plan_code: planCode,
       vehicle_count: Number(vehicleCount),
     }),
   });
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new ApiError('Invalid pricing estimate received from server.', { status: 502, data });
+  }
+  return data;
 }
 
-export function submitSubscriptionRequest(payload) {
-  return publicFetch('/v1/subscriptions/requests', {
+export async function submitSubscriptionRequest(payload) {
+  const data = await publicFetch('/v1/subscriptions/requests', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new ApiError('Invalid submission response received from server.', { status: 502, data });
+  }
+  return data;
 }
 
 export function getMySubscription() {

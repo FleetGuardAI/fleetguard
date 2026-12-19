@@ -1,3 +1,4 @@
+import React from 'react';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { renderWithMemoryRouter } from '../utils/test-utils';
@@ -67,26 +68,38 @@ const MOCK_CATALOG = {
   ],
   comparison_sections: [
     {
-      category: 'Core Operations',
-      features: [
+      section: 'Core Fleet & Dispatch',
+      rows: [
         {
-          code: 'owner_dashboard',
+          feature_code: 'owner_dashboard',
           label: 'Owner Dashboard & Alerts',
-          description: 'Operational overview KPIs',
-          availability: { STARTER: true, GROWTH: true, PRO: true },
+          starter: true,
+          growth: true,
+          pro: true,
         },
         {
-          code: 'gps_tracking',
+          feature_code: 'gps_tracking',
           label: 'Live GPS Tracking & Monitoring',
-          description: 'Real-time vehicle tracking',
-          availability: { STARTER: false, GROWTH: true, PRO: true },
+          starter: false,
+          growth: true,
+          pro: true,
         },
       ],
     },
   ],
   feature_catalog: {
-    owner_dashboard: { code: 'owner_dashboard', label: 'Owner Dashboard & Alerts', min_plan: 'STARTER' },
-    gps_tracking: { code: 'gps_tracking', label: 'Live GPS Tracking & Monitoring', min_plan: 'GROWTH' },
+    owner_dashboard: {
+      code: 'owner_dashboard',
+      label: 'Owner Dashboard & Alerts',
+      min_plan: 'STARTER',
+      description: 'Operational overview KPIs',
+    },
+    gps_tracking: {
+      code: 'gps_tracking',
+      label: 'Live GPS Tracking & Monitoring',
+      min_plan: 'GROWTH',
+      description: 'Real-time vehicle tracking',
+    },
   },
 };
 
@@ -135,6 +148,9 @@ describe('Plans & Multi-Step Subscription Request Flow', () => {
     expect(screen.getByText('₹599')).toBeInTheDocument();
     expect(screen.getByText('₹899')).toBeInTheDocument();
     expect(screen.getByText('Most Popular')).toBeInTheDocument();
+    expect(screen.getByText('Core Fleet & Dispatch')).toBeInTheDocument();
+    expect(screen.getByText('Owner Dashboard & Alerts')).toBeInTheDocument();
+    expect(screen.getByText('Live GPS Tracking & Monitoring')).toBeInTheDocument();
     expect(document.body.textContent.toLowerCase()).not.toContain('whatsapp');
   });
 
@@ -236,5 +252,86 @@ describe('Plans & Multi-Step Subscription Request Flow', () => {
     expect(authCalls).toHaveLength(0);
     fetchSpy.mockRestore();
     window.history.pushState({}, '', '/');
+  });
+
+  it('handles partial catalog data under StrictMode without crashing when optional arrays are missing or null', async () => {
+    subscriptionApi.getSubscriptionPlans.mockResolvedValue({
+      plans: [
+        {
+          id: 1,
+          plan_code: 'STARTER',
+          name: 'Starter',
+          price_per_vehicle: 299,
+          feature_highlights: null,
+          feature_entitlements: undefined,
+        },
+        {
+          id: 2,
+          plan_code: 'GROWTH',
+          name: 'Growth',
+          badge: 'Most Popular',
+          price_per_vehicle: 599,
+        },
+      ],
+      comparison_sections: null,
+      feature_catalog: null,
+    });
+
+    renderWithMemoryRouter(
+      <React.StrictMode>
+        <Plans />
+      </React.StrictMode>,
+      { initialEntries: ['/plans'] }
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Starter' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Growth' })).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Complete Plan Comparison')).not.toBeInTheDocument();
+  });
+
+  it('handles malformed catalog responses cleanly and recovers on Retry without white screen', async () => {
+    subscriptionApi.getSubscriptionPlans.mockResolvedValueOnce({ plans: null });
+
+    renderWithMemoryRouter(<Plans />, { initialEntries: ['/plans'] });
+
+    await waitFor(() => {
+      expect(screen.getByText('Plans Temporarily Unavailable')).toBeInTheDocument();
+    });
+
+    subscriptionApi.getSubscriptionPlans.mockResolvedValueOnce(MOCK_CATALOG);
+    fireEvent.click(screen.getByRole('button', { name: /Retry Loading Plans/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('₹599')).toBeInTheDocument();
+      expect(screen.getByText('Core Fleet & Dispatch')).toBeInTheDocument();
+    });
+  });
+
+  it('navigates from Login Explore Plans link and renders plans without crashing', async () => {
+    const LoginModule = await import('./Login');
+    const Login = LoginModule.default;
+    const { Routes, Route } = await import('react-router-dom');
+
+    renderWithMemoryRouter(
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/plans" element={<Plans />} />
+      </Routes>,
+      { initialEntries: ['/login'] }
+    );
+
+    const exploreLink = screen.getByRole('link', { name: /Explore Plans/i });
+    expect(exploreLink).toHaveAttribute('href', '/plans');
+    fireEvent.click(exploreLink);
+
+    await waitFor(() => {
+      expect(screen.getByText('Choose the right plan for your fleet')).toBeInTheDocument();
+      expect(screen.getByText('₹299')).toBeInTheDocument();
+      expect(screen.getByText('₹599')).toBeInTheDocument();
+      expect(screen.getByText('₹899')).toBeInTheDocument();
+      expect(screen.getByText('Core Fleet & Dispatch')).toBeInTheDocument();
+    });
   });
 });

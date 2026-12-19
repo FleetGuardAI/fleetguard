@@ -21,6 +21,8 @@ import {
   getSubscriptionPlans,
   submitSubscriptionRequest,
 } from '@/api/subscriptionApi';
+import { normalizeSubscriptionCatalog } from '@/api/subscriptionCatalogNormalizer';
+import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 
@@ -102,6 +104,56 @@ const INITIAL_FORM = {
 };
 
 export default function Plans() {
+  return (
+    <PlansBoundaryWrapper>
+      <PlansContent />
+    </PlansBoundaryWrapper>
+  );
+}
+
+function PlansBoundaryWrapper({ children }) {
+  const [resetKey, setResetKey] = useState(0);
+  return (
+    <ErrorBoundary
+      key={resetKey}
+      onReset={() => setResetKey((k) => k + 1)}
+      fallback={
+        <div className="min-h-screen bg-gradient-to-b from-white via-emerald-50/35 to-emerald-50/60 px-4 py-16 text-emerald-950">
+          <div className="mx-auto max-w-lg rounded-2xl border border-emerald-200 bg-white/95 p-8 text-center shadow-sm">
+            <img
+              src="/assets/the_vahan_logo.png"
+              alt="The Vahan"
+              className="mx-auto mb-5 h-auto w-[160px] object-contain select-none"
+            />
+            <h1 className="text-xl font-bold text-emerald-950">Plans Temporarily Unavailable</h1>
+            <p className="mt-2 text-sm text-emerald-900/75">
+              Something went wrong while displaying the subscription plans. Please try again.
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <Button
+                type="button"
+                onClick={() => setResetKey((k) => k + 1)}
+                className="bg-emerald-600 text-white hover:bg-emerald-700"
+              >
+                Retry Loading Plans
+              </Button>
+              <Link
+                to="/login"
+                className="inline-flex items-center rounded-lg border border-emerald-200 bg-white px-4 py-2 text-sm font-semibold text-emerald-900 hover:bg-emerald-50"
+              >
+                Back to Sign In
+              </Link>
+            </div>
+          </div>
+        </div>
+      }
+    >
+      {children}
+    </ErrorBoundary>
+  );
+}
+
+function PlansContent() {
   const [searchParams] = useSearchParams();
   const [catalog, setCatalog] = useState(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
@@ -132,11 +184,12 @@ export default function Plans() {
     setLoadingCatalog(true);
     setCatalogError('');
     try {
-      const data = await getSubscriptionPlans({ signal: controller.signal });
+      const rawData = await getSubscriptionPlans({ signal: controller.signal });
       if (controller.signal.aborted) return;
+      const data = normalizeSubscriptionCatalog(rawData);
       setCatalog(data);
       const requestedCode = (searchParams.get('plan') || '').trim().toUpperCase();
-      const matched = (data?.plans || []).find((p) => p.plan_code === requestedCode);
+      const matched = data.plans.find((p) => p.plan_code === requestedCode);
       if (matched) {
         setSelectedPlanCode(matched.plan_code);
         setForm((prev) => ({
@@ -148,6 +201,10 @@ export default function Plans() {
       }
     } catch (err) {
       if (err?.name === 'AbortError' || controller.signal.aborted) return;
+      if (import.meta.env.DEV) {
+        console.error('[the vahan Plans] Failed to load subscription plans:', err);
+      }
+      setCatalog(null);
       setCatalogError(formatCatalogError(err));
     } finally {
       if (catalogAbortRef.current === controller) {
@@ -549,40 +606,42 @@ export default function Plans() {
             </section>
 
             {/* Full Comparison Matrix */}
-            <section className="mt-16 rounded-2xl border border-emerald-100 bg-white/90 p-6 shadow-sm backdrop-blur-md sm:p-8">
-              <div className="mb-6 flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
-                <div>
-                  <h2 className="text-2xl font-bold text-slate-900">Complete Plan Comparison</h2>
-                  <p className="mt-1 text-sm text-slate-600">
-                    Every listed capability maps directly to implemented, live modules inside the vahan.
-                  </p>
+            {comparisonSections.length > 0 && (
+              <section className="mt-16 rounded-2xl border border-emerald-100 bg-white/90 p-6 shadow-sm backdrop-blur-md sm:p-8">
+                <div className="mb-6 flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
+                  <div>
+                    <h2 className="text-2xl font-bold text-slate-900">Complete Plan Comparison</h2>
+                    <p className="mt-1 text-sm text-slate-600">
+                      Every listed capability maps directly to implemented, live modules inside the vahan.
+                    </p>
+                  </div>
+                  <span className="text-xs font-medium text-emerald-700">
+                    Admin-controlled provisioning &bull; No self-service credit card required
+                  </span>
                 </div>
-                <span className="text-xs font-medium text-emerald-700">
-                  Admin-controlled provisioning &bull; No self-service credit card required
-                </span>
-              </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[640px] border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200">
-                      <th className="py-3 pr-4 font-semibold text-slate-700">Capability</th>
-                      {plans.map((p) => (
-                        <th key={p.plan_code} className="px-4 py-3 text-center font-bold text-slate-900">
-                          <div>{p.name}</div>
-                          <div className="text-xs font-medium text-emerald-700">₹{formatInr(p.price_per_vehicle)}/truck</div>
-                        </th>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[640px] border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200">
+                        <th className="py-3 pr-4 font-semibold text-slate-700">Capability</th>
+                        {plans.map((p) => (
+                          <th key={p.plan_code} className="px-4 py-3 text-center font-bold text-slate-900">
+                            <div>{p.name}</div>
+                            <div className="text-xs font-medium text-emerald-700">₹{formatInr(p.price_per_vehicle)}/truck</div>
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {comparisonSections.map((section) => (
+                        <FragmentSection key={section.category} section={section} plans={plans} />
                       ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {comparisonSections.map((section) => (
-                      <FragmentSection key={section.category} section={section} plans={plans} />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
           </>
         ) : (
           /* Multi-Step Customer Plan Selection & Request Flow */
@@ -1053,38 +1112,53 @@ export default function Plans() {
 }
 
 function FragmentSection({ section, plans }) {
+  const safePlans = Array.isArray(plans) ? plans : [];
+  const safeRows = Array.isArray(section?.features)
+    ? section.features
+    : Array.isArray(section?.rows)
+      ? section.rows
+      : [];
+
   return (
     <>
       <tr className="bg-emerald-50/50">
         <td
-          colSpan={1 + plans.length}
+          colSpan={1 + safePlans.length}
           className="px-2 py-2.5 text-xs font-bold uppercase tracking-wider text-emerald-800"
         >
-          {section.category}
+          {section?.category || section?.section || 'Capabilities'}
         </td>
       </tr>
-      {section.features.map((feat) => (
-        <tr key={feat.code} className="border-b border-slate-100 hover:bg-slate-50/70">
-          <td className="py-3 pr-4">
-            <div className="font-medium text-slate-800">{feat.label}</div>
-            {feat.description && <div className="text-xs text-slate-500">{feat.description}</div>}
-          </td>
-          {plans.map((p) => {
-            const included = Boolean(feat.availability?.[p.plan_code]);
-            return (
-              <td key={`${feat.code}-${p.plan_code}`} className="px-4 py-3 text-center">
-                {included ? (
-                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
-                    <Check className="h-3.5 w-3.5" />
-                  </span>
-                ) : (
-                  <span className="text-xs font-medium text-slate-300">&mdash;</span>
-                )}
-              </td>
-            );
-          })}
-        </tr>
-      ))}
+      {safeRows.map((feat) => {
+        const featCode = feat?.code || feat?.feature_code || feat?.label || 'feature';
+        return (
+          <tr key={featCode} className="border-b border-slate-100 hover:bg-slate-50/70">
+            <td className="py-3 pr-4">
+              <div className="font-medium text-slate-800">{feat?.label || featCode}</div>
+              {feat?.description && <div className="text-xs text-slate-500">{feat.description}</div>}
+            </td>
+            {safePlans.map((p) => {
+              const planCode = String(p?.plan_code || '').toUpperCase();
+              const included = Boolean(
+                feat?.availability?.[planCode] ??
+                feat?.[planCode.toLowerCase()] ??
+                feat?.[planCode]
+              );
+              return (
+                <td key={`${featCode}-${planCode}`} className="px-4 py-3 text-center">
+                  {included ? (
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                      <Check className="h-3.5 w-3.5" />
+                    </span>
+                  ) : (
+                    <span className="text-xs font-medium text-slate-300">&mdash;</span>
+                  )}
+                </td>
+              );
+            })}
+          </tr>
+        );
+      })}
     </>
   );
 }
