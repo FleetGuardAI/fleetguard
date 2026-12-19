@@ -324,9 +324,10 @@ def validate_pdf_structure(content: bytes) -> str:
     if b"%%EOF" not in tail:
         raise HTTPException(status_code=400, detail="Invalid or truncated PDF document: missing %%EOF marker.")
 
-    # 1. Raw signature check for active markers
+    # 1. Raw signature check for active dictionary markers (exclude compressed/ASCII85 stream payloads to avoid false positives)
+    content_without_streams = re.sub(rb"stream\r?\n.*?endstream", b"stream\nendstream", content, flags=re.DOTALL)
     for tag in DANGEROUS_PDF_ACTIVE_TAGS:
-        if tag in content:
+        if tag in content_without_streams:
             logger.warning(f"PDF upload rejected: contains active feature {tag.decode('latin1', errors='ignore')}")
             raise HTTPException(
                 status_code=400,

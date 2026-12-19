@@ -255,6 +255,15 @@ class OwnerTripRepository {
     }
   }
 
+  Future<Map<String, dynamic>> getDocumentDetail(String documentId) async {
+    try {
+      final response = await _dio.get('/api/v1/documents/$documentId');
+      return Map<String, dynamic>.from(response.data as Map);
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
   Future<Map<String, dynamic>> generateTripDocument(
     int tripId, {
     required String templateType,

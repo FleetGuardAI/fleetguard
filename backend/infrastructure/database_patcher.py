@@ -38,6 +38,7 @@ async def apply_schema_patches(session: AsyncSession):
             ("tracking_share_token", "VARCHAR(64)"),
             ("tracking_share_expires_at", "TIMESTAMP WITH TIME ZONE"),
             ("waypoints", "JSONB"),
+            ("lr_number", "VARCHAR(80)"),
         ],
         "drivers": [
             ("company_id", "INTEGER"),
@@ -98,6 +99,18 @@ async def apply_schema_patches(session: AsyncSession):
             ("document_metadata", "JSONB"),
             ("version", "INTEGER DEFAULT 1"),
             ("previous_version_id", "UUID"),
+            ("trip_id", "INTEGER"),
+            ("driver_id", "INTEGER"),
+            ("vehicle_id", "INTEGER"),
+            ("document_group", "VARCHAR(50)"),
+            ("file_size", "INTEGER"),
+            ("checksum_sha256", "VARCHAR(64)"),
+            ("is_current", "BOOLEAN DEFAULT TRUE"),
+            ("superseded_at", "TIMESTAMP WITH TIME ZONE"),
+            ("is_generated", "BOOLEAN DEFAULT FALSE"),
+            ("needs_manual_review", "BOOLEAN DEFAULT FALSE"),
+            ("verification_code", "VARCHAR(64)"),
+            ("document_status", "VARCHAR(50)"),
         ],
         "notifications": [
             ("reference_type", "VARCHAR(64)"),
@@ -901,6 +914,8 @@ async def apply_schema_patches(session: AsyncSession):
             "CREATE INDEX IF NOT EXISTS ix_payment_tx_company_status_date ON payment_transactions(company_id, status, transaction_date)",
             "CREATE INDEX IF NOT EXISTS ix_fuel_tx_company_ts ON fuel_transactions(company_id, timestamp)",
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_geocode_cache_lat_lng_grid ON geocode_cache(lat_grid, lng_grid)",
+            "CREATE INDEX IF NOT EXISTS ix_documents_trip_id ON documents(trip_id)",
+            "CREATE INDEX IF NOT EXISTS ix_documents_company_trip_current ON documents(company_id, trip_id, is_current)",
         ]
 
         for idx_sql in financial_indexes:

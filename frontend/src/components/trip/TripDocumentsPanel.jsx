@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   FileText,
   Upload,
@@ -14,6 +14,7 @@ import {
   Clock,
   Shield,
   FilePlus2,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   getTripDocuments,
@@ -117,9 +118,14 @@ export function TripDocumentsPanel({
   const canManageDocs = ['COMPANY_ADMIN', 'ADMIN', 'SUPER_ADMIN', 'FLEET_MANAGER', 'DISPATCHER', 'ACCOUNTANT'].includes(role);
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [bundle, setBundle] = useState(null);
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState('ALL');
+
+  const abortRef = useRef(null);
+  const activeTripRequestRef = useRef(null);
+  const errorToastShownRef = useRef(false);
 
   // Preview Modal
   const [previewDoc, setPreviewDoc] = useState(null);
@@ -159,22 +165,72 @@ export function TripDocumentsPanel({
   const [genForceNew, setGenForceNew] = useState(false);
   const [generating, setGenerating] = useState(false);
 
-  const loadDocuments = useCallback(async () => {
-    if (!trip?.id) return;
+  const loadDocuments = useCallback(async ({ force = false, showErrorToast = false } = {}) => {
+    const tripId = trip?.id;
+    if (!tripId) return;
+
+    // Prevent duplicate simultaneous loads for the same trip unless explicitly forced
+    if (!force && activeTripRequestRef.current === tripId && abortRef.current) {
+      return;
+    }
+
+    if (abortRef.current) {
+      try {
+        abortRef.current.abort();
+      } catch {
+        // ignore abort errors
+      }
+    }
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    abortRef.current = controller;
+    activeTripRequestRef.current = tripId;
+
     setLoading(true);
+    setLoadError(null);
     try {
-      const data = await getTripDocuments(trip.id);
+      const data = await getTripDocuments(
+        tripId,
+        {},
+        controller ? { signal: controller.signal } : {}
+      );
+      if (abortRef.current !== controller) return;
       setBundle(data);
+      setLoadError(null);
+      errorToastShownRef.current = false;
     } catch (e) {
-      error('Documents Load Failed', e.message || 'Could not load trip documents.');
+      if (e?.name === 'AbortError' || e?.data?.aborted) return;
+      if (abortRef.current !== controller) return;
+      const message = e?.message || 'Could not load trip documents.';
+      setLoadError(message);
+      if (showErrorToast && !errorToastShownRef.current) {
+        errorToastShownRef.current = true;
+        error('Documents Load Failed', message);
+      }
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        activeTripRequestRef.current = null;
+        setLoading(false);
+      }
     }
   }, [trip?.id, error]);
 
   useEffect(() => {
-    loadDocuments();
-  }, [loadDocuments]);
+    errorToastShownRef.current = false;
+    loadDocuments({ force: true, showErrorToast: false });
+    return () => {
+      if (abortRef.current) {
+        try {
+          abortRef.current.abort();
+        } catch {
+          // ignore
+        }
+        abortRef.current = null;
+        activeTripRequestRef.current = null;
+      }
+    };
+  }, [trip?.id, loadDocuments]);
 
   // Cleanup preview ObjectURL
   useEffect(() => {
@@ -214,7 +270,7 @@ export function TripDocumentsPanel({
         forceRegen ? 'New Document Version Generated' : 'PDF Ready',
         `${doc.name || templateType} (v${doc.version}) is ready.`
       );
-      await loadDocuments();
+      await loadDocuments({ force: true });
       if (onTripUpdated) onTripUpdated();
       if (openAfter) await openPreview(doc);
     } catch (e) {
@@ -261,7 +317,7 @@ export function TripDocumentsPanel({
       const doc = await generateTripDocument(trip.id, payload);
       success('PDF Generated', `${doc.name || genTemplate} (v${doc.version}) generated and stored.`);
       setGenerateOpen(false);
-      await loadDocuments();
+      await loadDocuments({ force: true });
       if (onTripUpdated) onTripUpdated();
       await openPreview(doc);
     } catch (err) {
@@ -288,7 +344,7 @@ export function TripDocumentsPanel({
       setUploadName('');
       setUploadDocNumber('');
       setUploadNotes('');
-      await loadDocuments();
+      await loadDocuments({ force: true });
     } catch (err) {
       error('Upload Failed', err.message || 'Could not upload trip document.');
     } finally {
@@ -319,7 +375,7 @@ export function TripDocumentsPanel({
       setReplaceTarget(null);
       setReplaceFile(null);
       setReplaceNotes('');
-      await loadDocuments();
+      await loadDocuments({ force: true });
     } catch (err) {
       error('Replace Failed', err.message || 'Could not replace document.');
     } finally {
@@ -332,7 +388,7 @@ export function TripDocumentsPanel({
     try {
       await deleteDocument(doc.id);
       success('Document Deleted', 'Removed document from trip records.');
-      await loadDocuments();
+      await loadDocuments({ force: true });
     } catch (err) {
       error('Delete Denied', err.message || 'You do not have permission to delete this document.');
     }
@@ -401,7 +457,26 @@ export function TripDocumentsPanel({
         </CardHeader>
         <div className="p-4 pt-0">
           {loading ? (
-            <p className="text-xs text-content-muted">Checking document status...</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {[1, 2, 3].map((k) => (
+                <div key={k} className="h-14 rounded-lg border border-border bg-surface-secondary/60 animate-pulse" />
+              ))}
+            </div>
+          ) : loadError ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg border border-red-200 bg-red-50/70 text-xs">
+              <div className="flex items-start gap-2 text-red-700">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>Unable to load trip documents: {loadError}</span>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                icon={<RefreshCw className="h-3.5 w-3.5" />}
+                onClick={() => loadDocuments({ force: true, showErrorToast: true })}
+              >
+                Retry
+              </Button>
+            </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {availability
@@ -910,7 +985,29 @@ export function TripDocumentsPanel({
       {/* Categorized Sections (Empty categories intentionally hidden) */}
       {loading ? (
         <Card>
-          <div className="p-10 text-center text-sm text-content-muted">Loading trip documents...</div>
+          <div className="p-6 space-y-3">
+            {[1, 2, 3].map((k) => (
+              <div key={k} className="h-16 rounded-lg border border-border bg-surface-secondary/60 animate-pulse" />
+            ))}
+          </div>
+        </Card>
+      ) : loadError ? (
+        <Card>
+          <div className="p-8 text-center space-y-3">
+            <AlertTriangle className="h-9 w-9 text-red-500 mx-auto" />
+            <p className="text-sm font-semibold text-content">Failed to Load Trip Documents</p>
+            <p className="text-xs text-content-muted max-w-md mx-auto">{loadError}</p>
+            <div>
+              <Button
+                size="sm"
+                variant="outline"
+                icon={<RefreshCw className="h-3.5 w-3.5" />}
+                onClick={() => loadDocuments({ force: true, showErrorToast: true })}
+              >
+                Retry
+              </Button>
+            </div>
+          </div>
         </Card>
       ) : visibleGroups.length === 0 ? (
         <Card>

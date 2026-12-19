@@ -235,14 +235,14 @@ export const getCorridorBenchmark = async ({ origin_lat, origin_lng, destination
   return await api.get(`/v1/trips/intelligence/corridor-benchmark?${q.toString()}`);
 };
 
-export const getTripDocuments = async (tripId, params = {}) => {
+export const getTripDocuments = async (tripId, params = {}, options = {}) => {
   const q = new URLSearchParams();
   if (params.include_superseded) q.set('include_superseded', 'true');
   if (params.group && params.group !== 'ALL') q.set('group', params.group);
   if (params.category && params.category !== 'ALL') q.set('category', params.category);
   if (params.search && params.search.trim()) q.set('search', params.search.trim());
   const qs = q.toString();
-  return await api.get(`/v1/trips/${tripId}/documents${qs ? `?${qs}` : ''}`);
+  return await api.get(`/v1/trips/${tripId}/documents${qs ? `?${qs}` : ''}`, options);
 };
 
 export const generateTripDocument = async (tripId, payload) => {

@@ -272,7 +272,7 @@ async function request(endpoint, options = {}) {
     const data = await response.json();
     return data;
   } catch (err) {
-    if (err.name === 'AbortError') {
+    if (err?.name === 'AbortError') {
       throw err;
     }
     if (err instanceof ApiError) {

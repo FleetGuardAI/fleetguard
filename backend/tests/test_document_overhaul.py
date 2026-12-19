@@ -596,7 +596,7 @@ def test_alembic_upgrade_reclassifies_legacy_docs_and_downgrade(tmp_path):
         )
         cur.execute(
             "INSERT INTO proof_of_delivery (id, trip_id, driver_id, company_id, signature_url, photos, receiver_name) "
-            "VALUES (40, 30, 20, 1, 'company_1/pod/matched_sig.png', '[]', 'Amitabh')"
+            "VALUES (40, 30, 20, 1, 'https://proj.supabase.co/storage/v1/object/sign/fleetguard-uploads/company_1/pod/matched_sig.png?token=abc', '[]', 'Amitabh')"
         )
         cur.execute(
             "INSERT INTO trip_start_selfies (id, trip_id, driver_id, vehicle_id, company_id, registration_number, selfie_url, verification_status) "

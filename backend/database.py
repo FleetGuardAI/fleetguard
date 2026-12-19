@@ -102,8 +102,11 @@ if connect_args:
     engine_kwargs["connect_args"] = connect_args
 
 if "sqlite" in db_url:
-    from sqlalchemy.pool import StaticPool
-    engine_kwargs["poolclass"] = StaticPool
+    if ":memory:" in db_url:
+        from sqlalchemy.pool import StaticPool
+        engine_kwargs["poolclass"] = StaticPool
+    else:
+        engine_kwargs["poolclass"] = NullPool
 elif os.environ.get("OTP_MOCK_MODE") == "True":
     engine_kwargs["poolclass"] = NullPool
 else:

@@ -438,6 +438,7 @@ class DocumentService:
         include_superseded: bool = False,
         needs_manual_review: Optional[bool] = None,
         exclude_trip_from_driver: bool = True,
+        include_signed_urls: bool = True,
         limit: int = 1000,
         offset: int = 0
     ) -> list[DocumentResponse]:
@@ -457,12 +458,28 @@ class DocumentService:
             limit=limit,
             offset=offset,
         )
+        if not include_signed_urls or not docs:
+            return [enrich_document_response(doc, None) for doc in docs]
+
+        import asyncio
         from services.file_upload_service import storage_service
-        results = []
-        for doc in docs:
-            signed_url = storage_service.create_signed_url(doc.storage_path, expected_company_id=doc.company_id)
-            results.append(enrich_document_response(doc, signed_url))
-        return results
+
+        async def _safe_sign(doc: Document) -> Optional[str]:
+            try:
+                return await asyncio.wait_for(
+                    storage_service.create_signed_url_async(
+                        doc.storage_path, expected_company_id=doc.company_id
+                    ),
+                    timeout=3.0,
+                )
+            except Exception:
+                return None
+
+        signed_urls = await asyncio.gather(*(_safe_sign(doc) for doc in docs))
+        return [
+            enrich_document_response(doc, signed_url)
+            for doc, signed_url in zip(docs, signed_urls)
+        ]
 
     async def update_document_status(
         self,

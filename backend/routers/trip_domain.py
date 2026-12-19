@@ -1725,13 +1725,17 @@ async def list_trip_documents(
     group: Optional[str] = Query(None),
     category: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    include_signed_urls: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_any_permission("trips.view", "documents.view")),
 ):
     """
     List all documents belonging exclusively to this trip, grouped by category,
     along with an availability matrix (Generated / Uploaded / Captured / Pending).
+    Reads strictly from database metadata (no storage binary downloads or blocking signed-URL calls by default).
     """
+    import time
+    import logging
     from sqlalchemy import select
     from models.trip_domain import Trip
     from models.driver_domain import Driver
@@ -1744,23 +1748,29 @@ async def list_trip_documents(
         resolve_trip_group,
     )
 
-    trip = await db.get(Trip, trip_id)
-    if not trip or (current_user.role != UserRole.SUPER_ADMIN and trip.company_id != current_user.company_id):
+    started = time.perf_counter()
+    trip_row = (
+        await db.execute(
+            select(Trip.id, Trip.trip_id, Trip.lr_number, Trip.company_id, Trip.driver_id).where(Trip.id == trip_id)
+        )
+    ).first()
+    if not trip_row or (current_user.role != UserRole.SUPER_ADMIN and trip_row.company_id != current_user.company_id):
         raise HTTPException(status_code=404, detail=f"Trip {trip_id} not found")
 
     if current_user.role == UserRole.DRIVER:
-        drv = (
-            await db.execute(select(Driver).where(Driver.user_id == current_user.id))
-        ).scalars().first()
-        if not drv or trip.driver_id != drv.id:
+        drv_id = (
+            await db.execute(select(Driver.id).where(Driver.user_id == current_user.id))
+        ).scalar_one_or_none()
+        if not drv_id or trip_row.driver_id != drv_id:
             raise HTTPException(status_code=403, detail="Drivers can only view documents for their assigned trips.")
 
     doc_service = DocumentService(db)
     all_trip_docs = await doc_service.list_documents(
-        company_id=trip.company_id,
-        trip_id=trip.id,
+        company_id=trip_row.company_id,
+        trip_id=trip_row.id,
         include_superseded=include_superseded,
         exclude_trip_from_driver=False,
+        include_signed_urls=include_signed_urls,
         limit=500,
     )
 
@@ -1796,7 +1806,7 @@ async def list_trip_documents(
     # Build availability summary from active (is_current) docs
     current_docs = [d for d in all_trip_docs if d.is_current]
     has_pod_record = (
-        await db.execute(select(ProofOfDelivery.id).where(ProofOfDelivery.trip_id == trip.id))
+        await db.execute(select(ProofOfDelivery.id).where(ProofOfDelivery.trip_id == trip_row.id).limit(1))
     ).scalar_one_or_none() is not None
 
     availability = []
@@ -1864,10 +1874,18 @@ async def list_trip_documents(
                 )
             )
 
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    logging.getLogger("fleetguard.trip_docs").info(
+        "Listed trip documents trip_id=%s count=%d elapsed_ms=%.1f",
+        trip_row.id,
+        len(filtered_docs),
+        elapsed_ms,
+    )
+
     return TripDocumentsListResponse(
-        trip_id=trip.id,
-        trip_business_id=trip.trip_id,
-        lr_number=trip.lr_number,
+        trip_id=trip_row.id,
+        trip_business_id=trip_row.trip_id,
+        lr_number=trip_row.lr_number,
         documents=filtered_docs,
         groups=grouped,
         availability=availability,

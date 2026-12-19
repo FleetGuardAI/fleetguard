@@ -831,9 +831,32 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
     }
   }
 
-  Future<void> _openDocUrl(String? url) async {
-    if (url == null || url.isEmpty || !url.startsWith('http')) return;
-    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+  Future<void> _openDoc(Map<String, dynamic> doc) async {
+    try {
+      String? url = doc['storage_path']?.toString();
+      if (url == null || !url.startsWith('http')) {
+        final docId = doc['id']?.toString();
+        if (docId == null || docId.isEmpty) return;
+        setState(() => _busy = true);
+        final detail = await ref.read(ownerTripRepositoryProvider).getDocumentDetail(docId);
+        url = detail['storage_path']?.toString();
+      }
+      if (url != null && url.startsWith('http')) {
+        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Signed document URL is currently unavailable.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ApiException.fromDio(e).message), backgroundColor: AppColors.error),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Widget _buildPodTab() {
@@ -905,16 +928,16 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen>
                   final cat = (d['category'] ?? '').toString();
                   final ver = d['version'] ?? 1;
                   final status = (d['document_status'] ?? d['verification_status'] ?? 'AVAILABLE').toString();
-                  final url = d['storage_path']?.toString();
+                  final docId = d['id']?.toString();
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.description_outlined, color: AppColors.primary),
                     title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                     subtitle: Text('$cat · v$ver · $status', style: const TextStyle(fontSize: 11)),
-                    trailing: url != null && url.startsWith('http')
+                    trailing: docId != null && docId.isNotEmpty
                         ? IconButton(
                             icon: const Icon(Icons.open_in_new, size: 18),
-                            onPressed: () => _openDocUrl(url),
+                            onPressed: _busy ? null : () => _openDoc(d),
                           )
                         : null,
                   );

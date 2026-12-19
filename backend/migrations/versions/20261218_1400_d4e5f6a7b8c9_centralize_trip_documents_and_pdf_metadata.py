@@ -14,6 +14,7 @@ from typing import Any, Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 logger = logging.getLogger("alembic.runtime.migration")
 
@@ -173,20 +174,41 @@ def upgrade() -> None:
     )
 
     # 3. Safe metadata backfill & legacy reclassification
+    def _extract_obj_path(val: Union[str, None]) -> str:
+        if not val:
+            return ""
+        raw = str(val).strip()
+        if "://" not in raw:
+            return raw
+        base = raw.split("?", 1)[0]
+        if "/object/sign/" in base:
+            after = base.split("/object/sign/", 1)[1].lstrip("/")
+            parts = after.split("/", 1)
+            # Handle both /object/sign/<bucket>/<path> and mock /object/sign/<path>
+            if len(parts) == 2 and parts[0] not in ("pod", "documents", "general") and not parts[0].startswith("company_"):
+                return parts[1]
+            return after
+        return raw
+
     docs_table = sa.table(
         "documents",
         sa.column("id", sa.String if is_sqlite else sa.Uuid(as_uuid=True)),
         sa.column("company_id", sa.Integer),
+        sa.column("name", sa.String),
         sa.column("category", sa.String),
         sa.column("target_type", sa.String),
         sa.column("target_id", sa.String),
         sa.column("storage_path", sa.String),
         sa.column("uploaded_by", sa.String),
+        sa.column("is_non_expiring", sa.Boolean),
+        sa.column("non_expiring_justification", sa.Text),
+        sa.column("version", sa.Integer),
         sa.column("document_metadata", sa.JSON),
         sa.column("trip_id", sa.Integer),
         sa.column("driver_id", sa.Integer),
         sa.column("vehicle_id", sa.Integer),
         sa.column("document_group", sa.String),
+        sa.column("is_generated", sa.Boolean),
         sa.column("needs_manual_review", sa.Boolean),
         sa.column("document_status", sa.String),
         sa.column("is_current", sa.Boolean),
@@ -212,9 +234,9 @@ def upgrade() -> None:
             _pod_id, pod_trip_id, pod_driver_id, pod_company_id, sig_url, inv_url, photos_raw = pod_row
             candidate_paths = []
             if sig_url:
-                candidate_paths.append(str(sig_url).strip())
+                candidate_paths.append(_extract_obj_path(sig_url))
             if inv_url:
-                candidate_paths.append(str(inv_url).strip())
+                candidate_paths.append(_extract_obj_path(inv_url))
             if photos_raw:
                 parsed_photos = photos_raw
                 if isinstance(photos_raw, str):
@@ -225,7 +247,7 @@ def upgrade() -> None:
                 if isinstance(parsed_photos, list):
                     for p in parsed_photos:
                         if p:
-                            candidate_paths.append(str(p).strip())
+                            candidate_paths.append(_extract_obj_path(p))
             for cp in candidate_paths:
                 pods_by_path.setdefault(cp, []).append((pod_trip_id, pod_driver_id, pod_company_id))
 
@@ -280,7 +302,7 @@ def upgrade() -> None:
                 updates["driver_id"] = drv_id
 
             # Attempt exact recovery via ProofOfDelivery storage_path match inside the same company
-            path_key = str(spath).strip() if spath else ""
+            path_key = _extract_obj_path(spath)
             matches = [
                 m for m in pods_by_path.get(path_key, [])
                 if (comp_id is None or m[2] == comp_id) and (drv_id is None or m[1] == drv_id)
@@ -344,7 +366,8 @@ def upgrade() -> None:
         for s_id, s_trip_id, s_driver_id, s_vehicle_id, s_comp_id, s_url, s_cap in selfies:
             if not s_url or s_trip_id not in valid_trip_ids:
                 continue
-            key = (s_trip_id, str(s_url).strip())
+            clean_url = _extract_obj_path(s_url)
+            key = (s_trip_id, clean_url)
             if key in existing_trip_paths:
                 continue
             safe_drv_id = s_driver_id if s_driver_id in valid_driver_ids else None
@@ -370,7 +393,7 @@ def upgrade() -> None:
                     "id": uuid.uuid4().hex if bind.dialect.name == "sqlite" else str(uuid.uuid4()),
                     "original_filename": f"trip_{s_trip_id}_start_selfie.jpg",
                     "mime_type": "image/jpeg",
-                    "storage_path": str(s_url).strip(),
+                    "storage_path": clean_url,
                     "uploaded_by": f"driver_{safe_drv_id}" if safe_drv_id else "system",
                     "company_id": s_comp_id,
                     "name": f"Trip Start Verification Selfie (#{s_id})"[:255],
@@ -399,10 +422,11 @@ def upgrade() -> None:
                 continue
             entries: list[tuple[str, str, str, str, str]] = []
             if sig_url:
-                entries.append((str(sig_url).strip(), "RECEIVER_SIGNATURE", "DELIVERY", f"Receiver Signature ({recv_name or 'POD'})", "image/png"))
+                entries.append((_extract_obj_path(sig_url), "RECEIVER_SIGNATURE", "DELIVERY", f"Receiver Signature ({recv_name or 'POD'})", "image/png"))
             if inv_url:
-                mime = "application/pdf" if str(inv_url).lower().endswith(".pdf") else "image/jpeg"
-                entries.append((str(inv_url).strip(), "INVOICE", "FINANCIAL", "Delivery Invoice / Challan", mime))
+                clean_inv = _extract_obj_path(inv_url)
+                mime = "application/pdf" if clean_inv.lower().endswith(".pdf") else "image/jpeg"
+                entries.append((clean_inv, "INVOICE", "FINANCIAL", "Delivery Invoice / Challan", mime))
             if photos_raw:
                 parsed_photos = photos_raw
                 if isinstance(photos_raw, str):
@@ -413,7 +437,7 @@ def upgrade() -> None:
                 if isinstance(parsed_photos, list):
                     for idx, p_url in enumerate(parsed_photos, start=1):
                         if p_url:
-                            entries.append((str(p_url).strip(), "DELIVERY_PHOTO", "DELIVERY", f"Delivery Photo #{idx}", "image/jpeg"))
+                            entries.append((_extract_obj_path(p_url), "DELIVERY_PHOTO", "DELIVERY", f"Delivery Photo #{idx}", "image/jpeg"))
 
             for path_val, cat_val, grp_val, disp_name, mime_val in entries:
                 if not path_val:
