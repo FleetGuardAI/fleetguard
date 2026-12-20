@@ -206,22 +206,83 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     encoded_jwt = jwt.encode(to_encode, get_admin_jwt_secret(), algorithm=ALGORITHM)
     return encoded_jwt
 
-async def authenticate_admin(email: str, password: str, db: AsyncSession) -> AdminUser:
-    result = await db.execute(select(AdminUser).where(AdminUser.email == email))
+async def authenticate_admin(
+    email: str,
+    password: str,
+    db: AsyncSession,
+    request: Optional[Request] = None,
+) -> AdminUser:
+    from sqlalchemy import func
+    from services.admin_rbac import record_admin_audit
+
+    normalized_email = (email or "").strip().lower()
+    result = await db.execute(select(AdminUser).where(func.lower(AdminUser.email) == normalized_email))
     admin = result.scalar_one_or_none()
     if not admin:
         dummy_verify()
+        await record_admin_audit(
+            db,
+            action="ADMIN_LOGIN_FAILED",
+            actor_email=normalized_email,
+            resource_type="ADMIN_SESSION",
+            reason="Unknown administrator email",
+            status="FAILURE",
+            request=request,
+            commit=True,
+        )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+
     if not verify_password(password, admin.password_hash):
+        await record_admin_audit(
+            db,
+            action="ADMIN_LOGIN_FAILED",
+            admin=admin,
+            resource_type="ADMIN_SESSION",
+            resource_id=str(admin.id),
+            reason="Incorrect password",
+            status="FAILURE",
+            request=request,
+            commit=True,
+        )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+
+    if getattr(admin, "account_status", "ACTIVE") == "PENDING_ACTIVATION":
+        await record_admin_audit(
+            db,
+            action="ADMIN_LOGIN_FAILED",
+            admin=admin,
+            resource_type="ADMIN_SESSION",
+            resource_id=str(admin.id),
+            reason="Account pending invitation activation",
+            status="DENIED",
+            request=request,
+            commit=True,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account activation pending. Please set your password using the invitation link.",
+        )
+
     if not admin.is_active:
+        await record_admin_audit(
+            db,
+            action="ADMIN_LOGIN_FAILED",
+            admin=admin,
+            resource_type="ADMIN_SESSION",
+            resource_id=str(admin.id),
+            reason="Admin account is inactive",
+            status="DENIED",
+            request=request,
+            commit=True,
+        )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin account is inactive")
 
-    # Update last login
-    admin.last_login = datetime.now(timezone.utc).replace(tzinfo=None)
+    # Update last login in UTC
+    admin.last_login = datetime.now(timezone.utc)
     await db.commit()
 
     return admin
+
 
 async def get_current_admin(
     request: Request = None,
@@ -262,34 +323,75 @@ async def get_current_admin(
     admin = result.scalar_one_or_none()
     if admin is None:
         raise credentials_exception
-    if not admin.is_active:
+    if not admin.is_active or getattr(admin, "account_status", "ACTIVE") == "PENDING_ACTIVATION":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin account is inactive")
     return admin
 
-def require_admin_permission(permission_name: str):
-    async def permission_checker(admin: AdminUser = Depends(get_current_admin), db: AsyncSession = Depends(get_db)):
-        from models.admin_domain import AdminRole, Permission, AdminRolePermission
-        from sqlalchemy import select
 
-        # Super admin has all permissions
-        role_name = getattr(admin.role.name, "value", str(admin.role.name)) if (admin.role and getattr(admin.role, 'name', None)) else ""
-        if role_name == "SUPER_ADMIN" or (admin.role and getattr(admin.role, 'name', None) == "SUPER_ADMIN"):
+async def require_super_admin(
+    request: Request,
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> AdminUser:
+    from services.admin_rbac import is_super_admin_user, record_admin_audit
+
+    if is_super_admin_user(admin):
+        return admin
+
+    await record_admin_audit(
+        db,
+        action="PERMISSION_DENIED",
+        admin=admin,
+        resource_type="ADMIN_PRIVILEGED_ENDPOINT",
+        resource_id=request.url.path,
+        reason="Requires SUPER_ADMIN role",
+        status="DENIED",
+        request=request,
+        commit=True,
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Restricted: SUPER_ADMIN privileges are required for this operation.",
+    )
+
+
+def require_admin_permission(permission_name: str):
+    async def permission_checker(
+        request: Request,
+        admin: AdminUser = Depends(get_current_admin),
+        db: AsyncSession = Depends(get_db),
+    ):
+        from services.admin_rbac import (
+            get_effective_admin_permissions,
+            is_super_admin_user,
+            record_admin_audit,
+        )
+
+        if is_super_admin_user(admin):
             return admin
 
-        result = await db.execute(
-            select(Permission.name)
-            .join(AdminRolePermission, AdminRolePermission.permission_id == Permission.id)
-            .where(AdminRolePermission.role_id == admin.role_id)
-        )
-        permissions = result.scalars().all()
-
+        permissions = await get_effective_admin_permissions(admin, db)
         if permission_name not in permissions:
+            await record_admin_audit(
+                db,
+                action="PERMISSION_DENIED",
+                admin=admin,
+                resource_type="ADMIN_PERMISSION",
+                resource_id=permission_name,
+                new_value={"path": request.url.path, "method": request.method},
+                reason=f"Missing required permission: {permission_name}",
+                status="DENIED",
+                request=request,
+                commit=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Missing required permission: {permission_name}"
+                detail=f"Missing required permission: {permission_name}",
             )
         return admin
+
     return permission_checker
+
 
 async def create_audit_log(
     db: AsyncSession,
@@ -299,17 +401,22 @@ async def create_audit_log(
     resource_id: Optional[str] = None,
     old_value: Optional[str] = None,
     new_value: Optional[str] = None,
-    reason: Optional[str] = None
+    reason: Optional[str] = None,
+    request: Optional[Request] = None,
 ):
-    from models.admin_domain import AdminAuditLog
-    log = AdminAuditLog(
-        admin_id=admin_id,
+    from services.admin_rbac import record_admin_audit
+
+    admin_obj = await db.get(AdminUser, admin_id) if admin_id else None
+    await record_admin_audit(
+        db,
         action=action,
+        admin=admin_obj,
+        admin_id=admin_id,
         resource_type=resource_type,
         resource_id=resource_id,
         old_value=old_value,
         new_value=new_value,
-        reason=reason
+        reason=reason,
+        request=request,
+        commit=True,
     )
-    db.add(log)
-    await db.commit()

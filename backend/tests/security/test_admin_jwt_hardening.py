@@ -96,10 +96,10 @@ async def test_valid_admin_token_accepted(db_session: AsyncSession):
     from sqlalchemy import select
 
     # Find or create an AdminRole
-    res = await db_session.execute(select(AdminRole).where(AdminRole.name == AdminRoleType.ADMIN))
+    res = await db_session.execute(select(AdminRole).where(AdminRole.name == AdminRoleType.EMPLOYEE))
     role = res.scalar_one_or_none()
     if not role:
-        role = AdminRole(name=AdminRoleType.ADMIN, description="Administrator")
+        role = AdminRole(name=AdminRoleType.EMPLOYEE, description="Employee")
         db_session.add(role)
         await db_session.flush()
 

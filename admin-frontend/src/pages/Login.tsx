@@ -9,13 +9,16 @@ export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const { login } = useAuth();
   const navigate = useNavigate();
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError('');
+    setSubmitting(true);
     try {
       await api.post(
         '/auth/login',
@@ -43,6 +46,8 @@ export default function Login() {
         url: err.config?.url
       });
       setError(getApiErrorMessage(err));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -92,23 +97,11 @@ export default function Login() {
           </div>
           <button 
             type="submit"
-            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 px-4 rounded-xl transition-colors shadow-sm"
+            disabled={submitting}
+            className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold py-3 px-4 rounded-xl transition-colors shadow-sm"
           >
-            Sign In to Admin
+            {submitting ? 'Signing In...' : 'Sign In to Admin'}
           </button>
-          
-          {import.meta.env.DEV && (
-            <button 
-              type="button"
-              onClick={async () => {
-                await login();
-                navigate('/dashboard');
-              }}
-              className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-3 px-4 rounded-xl transition-colors shadow-sm mt-3"
-            >
-              Verify Session (Dev)
-            </button>
-          )}
         </form>
       </div>
     </div>

@@ -57,7 +57,7 @@ class RejectPasswordResetRequest(BaseModel):
 async def list_password_resets(
     status: Optional[str] = Query(None, description="Filter by status (PENDING, APPROVED, REJECTED, COMPLETED)"),
     search: Optional[str] = Query(None, description="Search email, phone, or request ID"),
-    admin: AdminUser = Depends(require_admin_permission("support.view")),
+    admin: AdminUser = Depends(require_admin_permission("password_resets.view")),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -88,7 +88,7 @@ async def list_password_resets(
 @router.get("/{request_id}/", response_model=PasswordResetResponse)
 async def get_password_reset(
     request_id: int,
-    admin: AdminUser = Depends(require_admin_permission("support.view")),
+    admin: AdminUser = Depends(require_admin_permission("password_resets.view")),
     db: AsyncSession = Depends(get_db)
 ):
     """Get single password reset request details."""
@@ -102,7 +102,7 @@ async def get_password_reset(
 @router.post("/{request_id}/approve/", response_model=PasswordResetApproveResponse)
 async def approve_password_reset(
     request_id: int,
-    admin: AdminUser = Depends(require_admin_permission("support.reply")),
+    admin: AdminUser = Depends(require_admin_permission("password_resets.manage")),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -225,7 +225,7 @@ async def approve_password_reset(
 async def reject_password_reset(
     request_id: int,
     payload: Optional[RejectPasswordResetRequest] = None,
-    admin: AdminUser = Depends(require_admin_permission("support.reply")),
+    admin: AdminUser = Depends(require_admin_permission("password_resets.manage")),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -282,7 +282,7 @@ async def reject_password_reset(
 @router.post("/{request_id}/reissue/", response_model=PasswordResetApproveResponse)
 async def reissue_password_reset_token(
     request_id: int,
-    admin: AdminUser = Depends(require_admin_permission("support.reply")),
+    admin: AdminUser = Depends(require_admin_permission("password_resets.manage")),
     db: AsyncSession = Depends(get_db)
 ):
     """

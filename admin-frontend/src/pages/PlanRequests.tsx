@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   FileSpreadsheet,
 } from 'lucide-react';
+import { useAuth } from '../AuthContext';
 import { adminSaasApi, getApiErrorMessage, type PlanRequestItem } from '../api';
 
 const STATUS_BADGES: Record<string, string> = {
@@ -33,6 +34,7 @@ function formatInr(v: number) {
 
 export default function PlanRequests() {
   const navigate = useNavigate();
+  const { isSuperAdmin } = useAuth();
   const [items, setItems] = useState<PlanRequestItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -289,7 +291,7 @@ export default function PlanRequests() {
                           <Eye size={13} />
                           Inspect
                         </button>
-                        {!r.created_company_id && r.request_status !== 'PROVISIONED' && r.request_status !== 'REJECTED' ? (
+                        {isSuperAdmin && !r.created_company_id && r.request_status !== 'PROVISIONED' && r.request_status !== 'REJECTED' ? (
                           <button
                             type="button"
                             onClick={() => goProvision(r.request_id)}
@@ -422,7 +424,7 @@ export default function PlanRequests() {
             </div>
 
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-              {!selected.created_company_id && selected.request_status !== 'PROVISIONED' ? (
+              {isSuperAdmin && !selected.created_company_id && selected.request_status !== 'PROVISIONED' ? (
                 <button
                   type="button"
                   onClick={() => goProvision(selected.request_id)}
@@ -431,9 +433,13 @@ export default function PlanRequests() {
                   <Building2 size={16} />
                   Create Company From Request
                 </button>
-              ) : (
+              ) : selected.created_company_id ? (
                 <div className="text-xs font-semibold text-emerald-700">
                   Provisioned as Company #{selected.created_company_id}
+                </div>
+              ) : (
+                <div className="text-xs text-slate-400">
+                  Company creation requires Super Admin privileges.
                 </div>
               )}
 

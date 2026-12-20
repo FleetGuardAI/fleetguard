@@ -50,7 +50,7 @@ async def list_documents(
     current_only: bool = Query(True),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    admin: AdminUser = Depends(require_admin_permission("support.view")),
+    admin: AdminUser = Depends(require_admin_permission("documents.view")),
     db: AsyncSession = Depends(get_db)
 ):
     from sqlalchemy import func
@@ -72,7 +72,7 @@ async def list_documents(
 @router.post("/{doc_id}/approve", response_model=DocumentResponse)
 async def approve_document(
     doc_id: uuid.UUID,
-    admin: AdminUser = Depends(require_admin_permission("support.reply")),
+    admin: AdminUser = Depends(require_admin_permission("documents.verify")),
     db: AsyncSession = Depends(get_db)
 ):
     doc = await db.get(Document, doc_id)
@@ -109,7 +109,7 @@ async def approve_document(
 async def reject_document(
     doc_id: uuid.UUID,
     payload: VerificationRequest,
-    admin: AdminUser = Depends(require_admin_permission("support.reply")),
+    admin: AdminUser = Depends(require_admin_permission("documents.verify")),
     db: AsyncSession = Depends(get_db)
 ):
     doc = await db.get(Document, doc_id)

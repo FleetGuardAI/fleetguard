@@ -28,6 +28,7 @@ _CSRF_EXEMPT_PATHS = frozenset({
     "/api/v1/auth/resend-otp",
     "/api/v1/auth/owner-qr/verify",
     "/api/v1/admin/auth/login",
+    "/api/v1/admin/auth/accept-invite",
     "/api/v1/driver-app/send-otp",
     "/api/v1/driver-app/verify-otp",
 })

@@ -291,6 +291,15 @@ class Settings(BaseSettings):
     # --- SaaS Provisioning & Public Registration Gate ---
     ALLOW_PUBLIC_COMPANY_REGISTRATION: bool = False
     FRONTEND_APP_URL: str = "https://fleetgaurd-delta.vercel.app"
+    ADMIN_FRONTEND_URL: str = "https://super-admin-seven-sepia.vercel.app"
+
+    # --- Optional SMTP Email Delivery (Admin Invitations & Password Resets) ---
+    SMTP_HOST: Optional[str] = None
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = None
+    SMTP_FROM_EMAIL: Optional[str] = None
+    SMTP_USE_TLS: bool = True
 
     # --- Google Sheets API Integration (Subscription Requests Sync) ---
     GOOGLE_SHEETS_ENABLED: bool = False

@@ -102,7 +102,16 @@ from models.payment_domain import (
 from models.notification import Notification, NotificationCategory
 
 # --- Admin & Support (Internal) ---
-from models.admin_domain import AdminRole, Permission, AdminRolePermission, AdminUser, AdminAuditLog, AdminNotification, RevokedAdminToken
+from models.admin_domain import (
+    AdminRole,
+    Permission,
+    AdminRolePermission,
+    AdminUser,
+    AdminInvitation,
+    AdminAuditLog,
+    AdminNotification,
+    RevokedAdminToken,
+)
 from models.support_domain import SupportTicket, SupportTicketMessage, SupportTicketAttachment, PasswordResetRequestAdmin
 # --- Copilot History & Memory ---
 from models.conversation import Conversation, ConversationMessage

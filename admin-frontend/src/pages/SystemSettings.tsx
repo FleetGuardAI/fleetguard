@@ -24,13 +24,14 @@ export default function SystemSettings() {
   }
 
   const gs = data?.google_sheets || {};
+  const smtp = data?.smtp || {};
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-900 tracking-tight">System Settings &amp; Integrations</h1>
         <p className="mt-1 text-sm text-slate-500">
-          Platform provisioning security controls and Google Sheets synchronization status.
+          Platform provisioning security controls, email delivery status, and Google Sheets synchronization.
         </p>
       </div>
 
@@ -58,8 +59,24 @@ export default function SystemSettings() {
               </span>
             </div>
             <div className="flex items-center justify-between rounded-lg bg-slate-50 p-3">
-              <span className="text-slate-600">Onboarding Invitation Base URL</span>
+              <span className="text-slate-600">Tenant Onboarding Base URL</span>
               <span className="font-mono text-xs text-slate-800">{data?.frontend_app_url || 'Not set'}</span>
+            </div>
+            <div className="flex items-center justify-between rounded-lg bg-slate-50 p-3">
+              <span className="text-slate-600">Admin Portal Base URL</span>
+              <span className="font-mono text-xs text-slate-800">{data?.admin_frontend_url || 'Not set'}</span>
+            </div>
+            <div className="flex items-center justify-between rounded-lg bg-slate-50 p-3">
+              <span className="text-slate-600">Portal Invitation Email (SMTP)</span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                  smtp.configured ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {smtp.configured
+                  ? `CONFIGURED (${smtp.host}:${smtp.port})`
+                  : 'NOT CONFIGURED (MANUAL INVITE LINK)'}
+              </span>
             </div>
           </div>
         </div>

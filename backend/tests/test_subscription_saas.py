@@ -246,9 +246,23 @@ async def test_super_admin_provisioning_and_invitation_activation_lifecycle(clie
     import services.subscription_service as sub_svc
     monkeypatch.setattr(sub_svc, "sync_subscription_request_to_sheet", fake_sync)
 
-    # Support agent (not SUPER_ADMIN) cannot access provisioning
-    _, agent_headers = await _seed_super_admin_headers(db_session, AdminRoleType.SUPPORT_AGENT)
-    denied = client.get("/api/v1/admin/companies", headers=agent_headers)
+    # EMPLOYEE cannot provision or mutate companies (403); SUPER_ADMIN can
+    _, agent_headers = await _seed_super_admin_headers(db_session, AdminRoleType.EMPLOYEE)
+    denied = client.post(
+        "/api/v1/admin/companies",
+        headers=agent_headers,
+        json={
+            "company_name": "Blocked Employee Co",
+            "contact_person_name": "Employee Attempt",
+            "email": "empblocked@fleet.test",
+            "mobile_number": "9811112233",
+            "city": "Pune",
+            "state": "Maharashtra",
+            "country": "India",
+            "plan_code": "STARTER",
+            "vehicle_limit": 5,
+        },
+    )
     assert denied.status_code == 403
 
     # Submit customer request
