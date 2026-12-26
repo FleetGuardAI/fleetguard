@@ -34,14 +34,31 @@ function triggerBlobDownload(blob, filename) {
   URL.revokeObjectURL(url);
 }
 
+const FALLBACK_TEMPLATES = [
+  { code: 'EXECUTIVE_BUSINESS', name: 'Executive Business Report', category: 'EXECUTIVE', description: 'Full executive KPIs, revenue, expense, profit margin, utilization & compliance.' },
+  { code: 'MONTHLY_FLEET_PERFORMANCE', name: 'Monthly Fleet Performance', category: 'FLEET', description: 'Vehicle utilization, availability, distance travelled, mileage & profit per vehicle.' },
+  { code: 'VEHICLE_PROFITABILITY', name: 'Vehicle Profitability', category: 'FINANCIAL', description: 'Revenue, recognized expenditure, maintenance cost, net profit & margin by truck.' },
+  { code: 'DRIVER_PERFORMANCE', name: 'Driver Performance', category: 'DRIVER', description: 'Trips completed, OTD %, fuel efficiency, expense approval rates & leaderboard score.' },
+  { code: 'FUEL_CONSUMPTION', name: 'Fuel Consumption & Telematics', category: 'FUEL', description: 'Fuel fills, cost, mileage km/L, GPS vs trip distance & purchase discrepancies.' },
+  { code: 'EXPENSE_LEDGER', name: 'Expense Ledger', category: 'FINANCIAL', description: 'Itemized fleet & trip expenses across statuses, categories & drivers.' },
+  { code: 'PAYMENT_SETTLEMENT', name: 'Payment Settlement', category: 'FINANCIAL', description: 'Completed settlements, customer receipts, payment methods & reconciliation states.' },
+  { code: 'TRIP_SUMMARY', name: 'Trip Summary', category: 'OPERATIONS', description: 'Trip-by-trip operational & financial ledger with customer, route, distance & status.' },
+  { code: 'ROUTE_PROFITABILITY', name: 'Route Profitability', category: 'OPERATIONS', description: 'Corridor frequency, revenue, expense, net profit, deviations & OTD performance.' },
+  { code: 'MAINTENANCE_COST', name: 'Maintenance Cost', category: 'MAINTENANCE', description: 'Service costs, parts & labour breakdown, downtime hours & breakdowns by vehicle.' },
+  { code: 'DOCUMENT_COMPLIANCE', name: 'Document Compliance', category: 'COMPLIANCE', description: 'Vehicle & driver regulatory expiry posture, missing documents & verification backlog.' },
+  { code: 'MONTHLY_PNL', name: 'Monthly Profit & Loss', category: 'FINANCIAL', description: 'Period-by-period realized revenue, recognized operating expenses, net profit & cashflow.' },
+];
+
 export function ReportBuilderPanel({ globalFilters, filterOptions, canGenerate, canExport, onReportCreated }) {
   const { success, error } = useToast();
-  const [templates, setTemplates] = useState([]);
+  const [templates, setTemplates] = useState(FALLBACK_TEMPLATES);
+  const [templatesLoading, setTemplatesLoading] = useState(true);
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [templateCategory, setTemplateCategory] = useState('ALL');
   const [savedConfigs, setSavedConfigs] = useState([]);
   const [selectedTemplate, setSelectedTemplate] = useState('EXECUTIVE_BUSINESS');
   const [reportName, setReportName] = useState('');
   const [customerName, setCustomerName] = useState('');
-  const [grouping, setGrouping] = useState(globalFilters.grouping || 'month');
   const [sortField, setSortField] = useState('');
   const [sortDir, setSortDir] = useState('desc');
   const [selectedMetrics, setSelectedMetrics] = useState([]);
@@ -50,15 +67,20 @@ export function ReportBuilderPanel({ globalFilters, filterOptions, canGenerate, 
   const [generating, setGenerating] = useState(false);
 
   const loadMeta = useCallback(async () => {
+    setTemplatesLoading(true);
     try {
-      const [tRes, cRes] = await Promise.all([
+      const [tRes, cRes] = await Promise.allSettled([
         analyticsApi.listTemplates(),
         analyticsApi.listSavedConfigs(),
       ]);
-      setTemplates(tRes?.templates || []);
-      setSavedConfigs(cRes?.configs || []);
-    } catch {
-      // silent fallback
+      if (tRes.status === 'fulfilled' && Array.isArray(tRes.value?.templates) && tRes.value.templates.length > 0) {
+        setTemplates(tRes.value.templates);
+      }
+      if (cRes.status === 'fulfilled') {
+        setSavedConfigs(cRes.value?.configs || []);
+      }
+    } finally {
+      setTemplatesLoading(false);
     }
   }, []);
 
@@ -66,11 +88,13 @@ export function ReportBuilderPanel({ globalFilters, filterOptions, canGenerate, 
     loadMeta();
   }, [loadMeta]);
 
+  const effectiveGrouping = globalFilters?.grouping || 'month';
+
   const buildPayload = () => ({
     template_code: selectedTemplate,
     filters: { ...globalFilters, customer_name: customerName || undefined },
     metrics: selectedMetrics.length > 0 ? selectedMetrics : null,
-    grouping,
+    grouping: effectiveGrouping,
     sorting: sortField ? { field: sortField, direction: sortDir } : null,
   });
 
@@ -122,43 +146,122 @@ export function ReportBuilderPanel({ globalFilters, filterOptions, canGenerate, 
     setSelectedTemplate(cfg.template_code);
     setReportName(cfg.name);
     setSelectedMetrics(cfg.metrics || []);
-    setGrouping(cfg.grouping || 'month');
   };
 
+  const categories = ['ALL', ...Array.from(new Set(templates.map((t) => t.category).filter(Boolean)))];
+  const filteredTemplates = templates.filter((t) => {
+    const catOk = templateCategory === 'ALL' || t.category === templateCategory;
+    const q = templateSearch.trim().toLowerCase();
+    const qOk = !q || t.name.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q) || t.category.toLowerCase().includes(q);
+    return catOk && qOk;
+  });
+  const activeTemplateObj = templates.find((t) => t.code === selectedTemplate) || templates[0];
+
   return (
-    <div className="space-y-5">
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+    <div className="space-y-5 min-w-0">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 min-w-0">
         {/* Template Selector */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3 lg:col-span-2">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4 text-[#0F9D58]" />
-              Enterprise Report Builder (12 Templates)
-            </h3>
-            <span className="text-xs text-slate-500">Global filters apply automatically</span>
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4 lg:col-span-2 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-[#0F9D58]" />
+                Enterprise Report Builder ({templates.length} Templates)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Pick a report template below. Global date, vehicle, driver, and grouping ({effectiveGrouping}) filters apply automatically.
+              </p>
+            </div>
+            <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-[#087540]">
+              Grouping: {effectiveGrouping}
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-64 overflow-y-auto pr-1">
-            {templates.map((tpl) => (
+          {/* Searchable Dropdown + Category Filter */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Report Template</label>
+              <select
+                aria-label="Report Template Selector"
+                value={selectedTemplate}
+                onChange={(e) => {
+                  setSelectedTemplate(e.target.value);
+                  setSelectedMetrics([]);
+                  setPreviewData(null);
+                }}
+                className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs font-semibold bg-white text-slate-900"
+              >
+                {templates.map((tpl) => (
+                  <option key={tpl.code} value={tpl.code}>
+                    [{tpl.category}] {tpl.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Search Templates</label>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Input
+                  aria-label="Search templates"
+                  value={templateSearch}
+                  onChange={(e) => setTemplateSearch(e.target.value)}
+                  placeholder="Filter by name or metric..."
+                  className="pl-8 text-xs h-9 w-full"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {categories.map((cat) => (
               <button
-                key={tpl.code}
+                key={cat}
                 type="button"
-                onClick={() => { setSelectedTemplate(tpl.code); setSelectedMetrics([]); setPreviewData(null); }}
+                onClick={() => setTemplateCategory(cat)}
                 className={cn(
-                  'text-left p-3 rounded-xl border transition-all',
-                  selectedTemplate === tpl.code
-                    ? 'border-[#0F9D58] bg-emerald-50/70 ring-1 ring-[#0F9D58]'
-                    : 'border-slate-200 hover:border-emerald-300 bg-white'
+                  'px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors',
+                  templateCategory === cat
+                    ? 'bg-[#0F9D58] text-white border-[#0F9D58]'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                 )}
               >
-                <div className="text-[10px] font-bold uppercase text-[#087540]">{tpl.category}</div>
-                <div className="text-xs font-bold text-slate-900 mt-0.5">{tpl.name}</div>
-                <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">{tpl.description}</div>
+                {cat === 'ALL' ? 'All Categories' : cat}
               </button>
             ))}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+          {templatesLoading && templates.length === 0 ? (
+            <div className="py-8 flex justify-center"><Loader size="md" /></div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-64 overflow-y-auto pr-1">
+              {filteredTemplates.map((tpl) => (
+                <button
+                  key={tpl.code}
+                  type="button"
+                  onClick={() => { setSelectedTemplate(tpl.code); setSelectedMetrics([]); setPreviewData(null); }}
+                  className={cn(
+                    'text-left p-3 rounded-xl border transition-all',
+                    selectedTemplate === tpl.code
+                      ? 'border-[#0F9D58] bg-emerald-50/70 ring-1 ring-[#0F9D58]'
+                      : 'border-slate-200 hover:border-emerald-300 bg-white'
+                  )}
+                >
+                  <div className="text-[10px] font-bold uppercase text-[#087540]">{tpl.category}</div>
+                  <div className="text-xs font-bold text-slate-900 mt-0.5">{tpl.name}</div>
+                  <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">{tpl.description}</div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {activeTemplateObj && (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700">
+              <span className="font-bold text-slate-900">Selected: {activeTemplateObj.name}</span> — {activeTemplateObj.description}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
             <Input
               aria-label="Custom report title"
               value={reportName}
@@ -177,16 +280,6 @@ export function ReportBuilderPanel({ globalFilters, filterOptions, canGenerate, 
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>
-            <select
-              aria-label="Grouping"
-              value={grouping}
-              onChange={(e) => setGrouping(e.target.value)}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
-            >
-              <option value="day">Group by Day</option>
-              <option value="week">Group by Week</option>
-              <option value="month">Group by Month</option>
-            </select>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
@@ -204,23 +297,26 @@ export function ReportBuilderPanel({ globalFilters, filterOptions, canGenerate, 
             </div>
 
             {canGenerate && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" variant="outline" onClick={() => handleGenerate('CSV')} disabled={generating} className="gap-1">
-                  <Download className="w-3.5 h-3.5" /> Archive CSV
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => handleGenerate('XLSX')} disabled={generating} className="gap-1 border-emerald-200 text-[#087540]">
-                  <FileSpreadsheet className="w-3.5 h-3.5" /> Archive Excel
-                </Button>
-                <Button size="sm" onClick={() => handleGenerate('PDF')} disabled={generating} className="gap-1 bg-[#0F9D58] hover:bg-[#087540] text-white">
-                  <FileText className="w-3.5 h-3.5" /> Generate PDF
-                </Button>
+              <div className="flex flex-col items-end gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="outline" onClick={() => handleGenerate('CSV')} disabled={generating} className="gap-1">
+                    <Download className="w-3.5 h-3.5" /> Export CSV
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => handleGenerate('XLSX')} disabled={generating} className="gap-1 border-emerald-200 text-[#087540]">
+                    <FileSpreadsheet className="w-3.5 h-3.5" /> Export Excel
+                  </Button>
+                  <Button size="sm" onClick={() => handleGenerate('PDF')} disabled={generating} className="gap-1 bg-[#0F9D58] hover:bg-[#087540] text-white">
+                    <FileText className="w-3.5 h-3.5" /> Generate PDF
+                  </Button>
+                </div>
+                <span className="text-[10px] text-slate-400">All exports are automatically archived in Historical Archive.</span>
               </div>
             )}
           </div>
         </div>
 
         {/* Saved Configurations */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3 min-w-0">
           <h3 className="text-sm font-bold text-slate-900">Saved Configurations</h3>
           {savedConfigs.length === 0 ? (
             <p className="text-xs text-slate-500">No saved configurations yet. Customize filters and click Save Config.</p>
@@ -319,7 +415,7 @@ export function ReportBuilderPanel({ globalFilters, filterOptions, canGenerate, 
   );
 }
 
-export function ReportArchivePanel({ canExport, canGenerate, canManage, refreshTrigger }) {
+export function ReportArchivePanel({ canExport, canGenerate, canManage, refreshTrigger, onGoToBuilder }) {
   const { success, error } = useToast();
   const errorRef = useRef(error);
   errorRef.current = error;
@@ -356,9 +452,9 @@ export function ReportArchivePanel({ canExport, canGenerate, canManage, refreshT
   };
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+    <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
+        <div className="min-w-0">
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
             <Archive className="w-4 h-4 text-[#0F9D58]" />
             Historical Report Archive
@@ -366,22 +462,22 @@ export function ReportArchivePanel({ canExport, canGenerate, canManage, refreshT
           <p className="text-xs text-slate-500">Every generated PDF, Excel, and CSV report persisted with filters &amp; audit trail.</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
+          <div className="relative flex-1 sm:flex-initial min-w-0">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <Input
               aria-label="Search archive"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search report name or ID..."
-              className="pl-8 text-xs w-52"
+              className="pl-8 text-xs w-full sm:w-56"
             />
           </div>
           <select
             aria-label="Filter archive by category"
             value={category}
             onChange={(e) => setCategory(e.target.value)}
-            className="rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white"
+            className="rounded-xl border border-slate-200 px-3 py-2 text-xs bg-white shrink-0"
           >
             <option value="">All Categories</option>
             <option value="EXECUTIVE">Executive</option>
@@ -393,15 +489,23 @@ export function ReportArchivePanel({ canExport, canGenerate, canManage, refreshT
             <option value="MAINTENANCE">Maintenance</option>
             <option value="COMPLIANCE">Compliance</option>
           </select>
-          <Button variant="outline" size="sm" onClick={loadArchive}><RefreshCw className="w-3.5 h-3.5" /></Button>
+          <Button variant="outline" size="sm" onClick={loadArchive} className="shrink-0"><RefreshCw className="w-3.5 h-3.5" /></Button>
         </div>
       </div>
 
       {loading ? (
         <div className="py-10 flex justify-center"><Loader size="md" /></div>
       ) : reports.length === 0 ? (
-        <div className="py-12 text-center text-xs text-slate-500">
-          No historical reports generated yet. Use Export or Report Builder to generate your first report.
+        <div className="py-12 text-center space-y-3">
+          <Archive className="w-8 h-8 text-slate-300 mx-auto" />
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            No historical reports generated yet. Use Export or Report Builder to generate and archive your first report.
+          </p>
+          {onGoToBuilder && (
+            <Button size="sm" onClick={onGoToBuilder} className="bg-[#0F9D58] hover:bg-[#087540] text-white gap-1.5">
+              <SlidersHorizontal className="w-3.5 h-3.5" /> Build First Report
+            </Button>
+          )}
         </div>
       ) : (
         <div className="overflow-x-auto border border-slate-200 rounded-xl">
@@ -579,8 +683,8 @@ export function ScheduledReportsPanel({ canSchedule }) {
   };
 
   return (
-    <div className="space-y-5">
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+    <div className="space-y-5 min-w-0">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">

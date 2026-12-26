@@ -173,7 +173,7 @@ async def build_report_dataset(
     driver_id = int(f["driver_id"]) if f.get("driver_id") not in (None, "", "all") else None
     trip_status = f.get("trip_status") or None
     customer_name = f.get("customer_name") or None
-    grp = grouping or f.get("grouping") or "month"
+    grp = grouping or f.get("grouping")
     win = resolve_date_window(period=period, start_date=start_date, end_date=end_date, compare_previous=False)
 
     columns: list[dict[str, str]] = []
@@ -198,7 +198,11 @@ async def build_report_dataset(
                 "label": k["label"],
                 "value": k["value"] if k["available"] else "Unavailable",
                 "previous_value": k["previous_value"] if k["previous_value"] is not None else "—",
-                "delta_pct": f"{k['delta_pct']}%" if k["delta_pct"] is not None else "—",
+                "delta_pct": (
+                    f"{k['delta_pct']}%"
+                    if k.get("delta_pct") is not None
+                    else (f"{k['delta_abs']:+g} vs prev" if k.get("delta_abs") is not None else "—")
+                ),
                 "unit": k["unit"] or "count",
                 "formula": k["formula"],
             }

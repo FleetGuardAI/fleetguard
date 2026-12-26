@@ -381,9 +381,10 @@ async def create_expense(
             raise HTTPException(status_code=403, detail="Unauthorized driver")
         target_driver = fetched_driver
 
+    resolved_vehicle_id = payload.vehicle_id
     resolved_plate: Optional[str] = None
-    if payload.vehicle_id:
-        vehicle = await db.get(Vehicle, payload.vehicle_id)
+    if resolved_vehicle_id:
+        vehicle = await db.get(Vehicle, resolved_vehicle_id)
         if not vehicle or vehicle.company_id != current_user.company_id:
             raise HTTPException(status_code=403, detail="Unauthorized vehicle")
         resolved_plate = getattr(vehicle, "registration_number", None)
@@ -392,6 +393,11 @@ async def create_expense(
         trip = await db.get(Trip, payload.trip_id)
         if not trip or trip.company_id != current_user.company_id:
             raise HTTPException(status_code=403, detail="Unauthorized trip")
+        if not resolved_vehicle_id and trip.vehicle_id:
+            resolved_vehicle_id = trip.vehicle_id
+            veh_from_trip = await db.get(Vehicle, resolved_vehicle_id)
+            if veh_from_trip and veh_from_trip.company_id == current_user.company_id:
+                resolved_plate = getattr(veh_from_trip, "registration_number", None)
 
     cat_enum = ExpenseCategory.normalize(payload.category)
     fuel_liters_val = payload.fuel_quantity_liters if payload.fuel_quantity_liters is not None else payload.fuel_liters
@@ -400,7 +406,7 @@ async def create_expense(
     if cat_enum == ExpenseCategory.FUEL and fuel_liters_val is not None:
         if fuel_liters_val <= 0:
             raise HTTPException(status_code=400, detail="Fuel quantity must be greater than 0")
-        if not payload.vehicle_id:
+        if not resolved_vehicle_id:
             raise HTTPException(status_code=400, detail="vehicle_id is required for fuel expenses")
 
     receipt_ref = payload.receipt_reference or payload.receipt_url
@@ -430,7 +436,7 @@ async def create_expense(
             "category": cat_enum.value,
             "amount": payload.amount,
             "currency": "INR",
-            "vehicle_id": payload.vehicle_id,
+            "vehicle_id": resolved_vehicle_id,
             "driver_id": target_driver.id,
             "trip_id": payload.trip_id,
         },
@@ -449,7 +455,7 @@ async def create_expense(
         expense_date=occurred_at,
         description=payload.description or payload.title,
         receipt_reference=receipt_ref,
-        vehicle_id=payload.vehicle_id,
+        vehicle_id=resolved_vehicle_id,
         driver_id=target_driver.id,
         company_id=target_driver.company_id,
         trip_id=payload.trip_id,

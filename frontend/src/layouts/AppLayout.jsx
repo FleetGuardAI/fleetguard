@@ -104,62 +104,64 @@ function AppLayoutShell() {
         onMobileClose={() => setMobileMenuOpen(false)}
       />
 
-      {/* Floating Utility Cluster — pinned top-right */}
-      {!isMobile && (
-        <div
-          className="fixed top-4 right-6 z-40 flex items-center gap-2 p-1.5 rounded-2xl bg-white/80 backdrop-blur-xl border border-border shadow-card hover:shadow-elevated transition-all duration-300"
-          role="toolbar"
-          aria-label="Utility toolbar"
-        >
-          <LanguageSelector variant="adaptive" />
-          <NotificationBell />
-          <button
-            onClick={() => navigate('/dashboard/profile')}
-            className="flex items-center gap-2 pl-1 pr-3 py-1 rounded-xl hover:bg-surface-tertiary transition-colors border-l border-border/50 ml-1"
-            aria-label="View profile"
-          >
-            <div className="w-7 h-7 rounded-full bg-brand-50 flex items-center justify-center text-[10px] font-bold text-brand-600 border border-brand-200">
-              {getInitials(user?.name || 'Team Member')}
-            </div>
-            <div className="hidden lg:block text-left">
-              <p className="text-xs font-medium text-content leading-tight">{user?.name || 'Team Member'}</p>
-              <p className="text-[10px] text-emerald-700 font-medium leading-tight">{user?.role_name || user?.role || ''}</p>
-            </div>
-          </button>
-        </div>
-      )}
-
       <div
         ref={contentWrapperRef}
         data-persistent-map-container="true"
         className={cn(
-          'transition-all duration-300 min-h-screen flex flex-col relative',
+          'transition-all duration-300 min-h-screen flex flex-col flex-1 min-w-0 max-w-full overflow-x-hidden relative',
           isMobile ? 'ml-0' : `ml-[${SIDEBAR_WIDTH}px]`
         )}
         style={!isMobile ? { marginLeft: `${SIDEBAR_WIDTH}px` } : undefined}
       >
-        {isMobile && (
-          <header className="sticky top-0 z-20 h-14 bg-white/90 backdrop-blur-md border-b border-border flex items-center px-4 justify-between md:hidden">
-            <button
-              onClick={() => setMobileMenuOpen(true)}
-              className="p-2 rounded-lg text-content-secondary hover:text-content hover:bg-surface-tertiary"
-              title="Open Navigation Menu"
-              aria-label="Open navigation menu"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-            <div className="flex items-center gap-2">
-              <div className="w-6 h-6 flex items-center justify-center">
-                <img src="/assets/the_vahan_logo.png" alt="the vahan" className="w-full h-full object-contain" />
+        {/* Dedicated Sticky Top Utility Bar (in-flow, never overlaps content) */}
+        <header className="sticky top-0 z-30 h-16 bg-white/90 backdrop-blur-md border-b border-border/70 flex items-center justify-between px-4 md:px-6 lg:px-8 shrink-0">
+          {isMobile ? (
+            <div className="flex items-center gap-2.5">
+              <button
+                onClick={() => setMobileMenuOpen(true)}
+                className="p-2 rounded-lg text-content-secondary hover:text-content hover:bg-surface-tertiary"
+                title="Open Navigation Menu"
+                aria-label="Open navigation menu"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+              <div className="flex items-center gap-2">
+                <div className="w-6 h-6 flex items-center justify-center">
+                  <img src="/assets/the_vahan_logo.png" alt="the vahan" className="w-full h-full object-contain" />
+                </div>
+                <span className="text-sm font-bold text-content">Fleet<span className="text-brand-500">Guard</span></span>
               </div>
-              <span className="text-sm font-bold text-content">Fleet<span className="text-brand-500">Guard</span></span>
             </div>
-            <div className="flex items-center gap-1">
-              <NotificationBell />
-            </div>
-          </header>
-        )}
-        <main className="p-4 md:p-6 lg:p-8 lg:pt-24 flex-1 fg-scrollbar">
+          ) : (
+            <div className="flex-1" />
+          )}
+
+          <div
+            className="flex items-center gap-2 p-1 rounded-2xl bg-slate-50/80 border border-border/70"
+            role="toolbar"
+            aria-label="Utility toolbar"
+          >
+            {!isMobile && <LanguageSelector variant="adaptive" />}
+            <NotificationBell />
+            {!isMobile && (
+              <button
+                onClick={() => navigate('/dashboard/profile')}
+                className="flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-xl hover:bg-white transition-colors border-l border-border/60 ml-0.5"
+                aria-label="View profile"
+              >
+                <div className="w-7 h-7 rounded-full bg-brand-50 flex items-center justify-center text-[10px] font-bold text-brand-600 border border-brand-200">
+                  {getInitials(user?.name || 'Team Member')}
+                </div>
+                <div className="hidden lg:block text-left">
+                  <p className="text-xs font-medium text-content leading-tight">{user?.name || 'Team Member'}</p>
+                  <p className="text-[10px] text-emerald-700 font-medium leading-tight">{user?.role_name || user?.role || ''}</p>
+                </div>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="p-4 md:p-6 lg:p-8 flex-1 min-w-0 max-w-full fg-scrollbar">
           <SubscriptionWorkspaceBanner />
           <Outlet />
         </main>

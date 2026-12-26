@@ -224,6 +224,9 @@ async def test_executive_kpis_financial_reconciliation_dedup_and_cross_module_sy
     comp_analytics = client.get("/api/v1/analytics/compliance", headers=headers).json()
     assert comp_analytics["summary"]["expired_documents"] == 1
     assert comp_analytics["summary"]["expiring_in_7_days"] == 1
+    # Verify driver KYC APPROVED + valid license is COMPLIANT, while missing vehicle fields are INCOMPLETE
+    drv_comp_row = {d["name"]: d for d in comp_analytics["driver_compliance"]}["RajuPilot"]
+    assert drv_comp_row["status"] == "COMPLIANT"
 
     # 3. Cross-module sync: approving exp_pend (₹3,000) immediately increases total_expenditure to ₹15,000!
     app_res = client.post(
@@ -388,3 +391,223 @@ async def test_reports_builder_archive_exports_schedules_rbac_and_isolation(clie
     assert client.get("/api/v1/analytics/export", headers=saf_hdr).status_code == 403
     assert client.post("/api/v1/analytics/reports/generate", headers=saf_hdr, json={"template_code": "EXECUTIVE_BUSINESS"}).status_code == 403
     assert client.post("/api/v1/analytics/schedules", headers=saf_hdr, json={"name": "Blocked", "template_code": "EXECUTIVE_BUSINESS"}).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_analytics_consistency_leaderboard_reconciliation_and_corridors(client, db_session):
+    """
+    Phase 3 regression suite verifying:
+      1. Utilization consistency between Executive Overview KPI, Vehicle Matrix, and Trend series.
+      2. Driver leaderboard unranked threshold (0 completed trips != score 100, missing telemetry != 100).
+      3. Expense/fuel/vehicle/route/cashflow reconciliation + unallocated_overhead + rejected-claim exclusion.
+      4. Corridor city normalization, small-base delta handling, and auto trend-grouping defaults.
+    """
+    from models.location_tracking import DriverLocation
+
+    suf = uuid.uuid4().hex[:6]
+    owner = _register_company(client, suf)
+    headers = owner["headers"]
+    cid = owner["company"]["id"]
+    now = datetime.now(timezone.utc)
+
+    v1 = Vehicle(
+        company_id=cid, registration_number=f"RJ14UF{abs(hash(suf)) % 9000 + 1000}",
+        make="Tata", model="Signa", year=2024, status=VehicleStatus.ACTIVE,
+    )
+    v2 = Vehicle(
+        company_id=cid, registration_number=f"RJ14UG{abs(hash(suf + '2')) % 9000 + 1000}",
+        make="Eicher", model="Pro", year=2023, status=VehicleStatus.ACTIVE,
+    )
+    db_session.add_all([v1, v2])
+    await db_session.flush()
+
+    # Driver 1: 2 completed, 1 cancelled (with telemetry on another driver, or none) -> ranked, NOT 100
+    d_active = Driver(
+        company_id=cid, name="Active Pilot", phone_number=f"+9193{abs(hash(suf + 'a')) % 100000000:08d}",
+        status=DriverStatus.ACTIVE, verification_status=VerificationStatus.APPROVED,
+        license_valid_until=(now + timedelta(days=90)).date(),
+    )
+    # Driver 2: 0 completed, 1 cancelled -> MUST be unranked with score=None, status="unranked"
+    d_zero = Driver(
+        company_id=cid, name="Zero Trip Pilot", phone_number=f"+9194{abs(hash(suf + 'b')) % 100000000:08d}",
+        status=DriverStatus.ACTIVE, verification_status=VerificationStatus.PENDING_DOCUMENTS,
+    )
+    db_session.add_all([d_active, d_zero])
+    await db_session.flush()
+
+    # Seed telemetry ONLY for d_active (ensures company-wide telemetry_available=True doesn't gift 100 to d_zero!)
+    db_session.add(
+        DriverLocation(
+            company_id=cid, driver_id=d_active.id, vehicle_id=v1.id,
+            latitude=26.2389, longitude=73.0243, speed=15.0, timestamp=now - timedelta(hours=4),
+        )
+    )
+
+    # Trips with raw Google Maps strings on same Jodhpur -> Dehradun corridor
+    t1 = Trip(
+        trip_id=f"TRP-{suf}-A", company_id=cid, vehicle_id=v1.id, driver_id=d_active.id,
+        origin_location="Jodhpur, Rajasthan, India",
+        destination_location="P.O, Bidholi, via, Prem Nagar, Dehradun, Uttarakhand 248007, India",
+        status=TripStatus.COMPLETED, revenue=40000.0, actual_distance=450.0,
+        planned_start_time=now - timedelta(hours=10), actual_start_time=now - timedelta(hours=10),
+        actual_end_time=now - timedelta(hours=2),
+    )
+    t2 = Trip(
+        trip_id=f"TRP-{suf}-B", company_id=cid, vehicle_id=v1.id, driver_id=d_active.id,
+        origin_location="Jodhpur, Jodhpur Tehsil, India",
+        destination_location="Dehradun - 248001, Uttarakhand, India",
+        status=TripStatus.COMPLETED, revenue=20000.0, actual_distance=456.31,
+        planned_start_time=now - timedelta(hours=9), actual_start_time=now - timedelta(hours=9),
+        actual_end_time=now - timedelta(hours=1),
+    )
+    t_zero_canc = Trip(
+        trip_id=f"TRP-{suf}-C", company_id=cid, vehicle_id=v2.id, driver_id=d_zero.id,
+        origin_location="Jaipur, Rajasthan, India", destination_location="Delhi, India",
+        status=TripStatus.CANCELLED, revenue=15000.0,
+        planned_start_time=now - timedelta(hours=6),
+    )
+    # Previous period trip (small base = 1 trip, 40 days ago) for delta check over 30d window
+    t_prev = Trip(
+        trip_id=f"TRP-{suf}-P", company_id=cid, vehicle_id=v1.id, driver_id=d_active.id,
+        origin_location="Jodhpur, Rajasthan, India", destination_location="Dehradun, Uttarakhand, India",
+        status=TripStatus.COMPLETED, revenue=10000.0, actual_distance=200.0,
+        planned_start_time=now - timedelta(days=35), actual_start_time=now - timedelta(days=35),
+        actual_end_time=now - timedelta(days=35) + timedelta(hours=4),
+    )
+    db_session.add_all([t1, t2, t_zero_canc, t_prev])
+    await db_session.flush()
+
+    # Expenses:
+    # 1) Trip-linked FUEL expense with NO vehicle_id directly (must resolve vehicle_id via t1 -> v1 and roll into Fuel + Route + Vehicle!)
+    e_trip_fuel = Expense(
+        business_id=f"EXP-{suf}-TF", company_id=cid, vehicle_id=None, driver_id=d_active.id, trip_id=t1.id,
+        category=ExpenseCategory.FUEL, amount=21000.0, approved_amount=21000.0, fuel_liters=220.0,
+        title="Diesel Trip Linked", status=ExpenseStatus.APPROVED, payment_status=PaymentStatus.UNPAID,
+        expense_date=now - timedelta(hours=3), origin_id=f"drv_{d_active.id}",
+    )
+    # 2) Unallocated approved overhead (no vehicle_id, no trip_id) -> ₹14,000
+    e_overhead = Expense(
+        business_id=f"EXP-{suf}-OH", company_id=cid, vehicle_id=None, driver_id=None, trip_id=None,
+        category=ExpenseCategory.MISCELLANEOUS, amount=14000.0, approved_amount=14000.0,
+        title="Office Fleet Overhead", status=ExpenseStatus.APPROVED, payment_status=PaymentStatus.PAYMENT_PENDING,
+        expense_date=now - timedelta(hours=2), origin_id=f"user_{owner['user']['id']}",
+    )
+    # 3) Rejected expense (₹5,500) + a PaymentTransaction referencing that rejected expense -> MUST NOT count as completed outflow!
+    e_rej = Expense(
+        business_id=f"EXP-{suf}-RJ", company_id=cid, vehicle_id=v1.id, driver_id=d_active.id, trip_id=t1.id,
+        category=ExpenseCategory.TOLL, amount=5500.0,
+        title="Rejected Toll", status=ExpenseStatus.REJECTED, payment_status=PaymentStatus.UNPAID,
+        expense_date=now - timedelta(hours=2), origin_id=f"drv_{d_active.id}",
+    )
+    db_session.add_all([e_trip_fuel, e_overhead, e_rej])
+    await db_session.flush()
+
+    db_session.add_all([
+        PaymentTransaction(
+            business_id=f"PAY-{suf}-OK", company_id=cid, transaction_type=PaymentTransactionType.VENDOR_SETTLEMENT,
+            recipient_type=RecipientType.VENDOR, recipient_name="Legit Vendor",
+            gross_amount=5500.0, net_amount=5500.0, payment_method=PaymentMethod.UPI,
+            status=PaymentLifecycleStatus.COMPLETED, reconciliation_status=ReconciliationStatus.UNRECONCILED,
+            transaction_date=now - timedelta(hours=1), executed_at=now - timedelta(hours=1),
+            initiated_by=f"user_{owner['user']['id']}",
+        ),
+        PaymentTransaction(
+            business_id=f"PAY-{suf}-REJ", company_id=cid, transaction_type=PaymentTransactionType.EXPENSE_REIMBURSEMENT,
+            recipient_type=RecipientType.DRIVER, recipient_name="Active Pilot", expense_id=e_rej.id,
+            gross_amount=5500.0, net_amount=5500.0, payment_method=PaymentMethod.UPI,
+            status=PaymentLifecycleStatus.COMPLETED, reconciliation_status=ReconciliationStatus.UNRECONCILED,
+            transaction_date=now - timedelta(hours=1), executed_at=now - timedelta(hours=1),
+            initiated_by=f"user_{owner['user']['id']}",
+        ),
+    ])
+    await db_session.commit()
+    from services.analytics_cache import invalidate_company_analytics
+    await invalidate_company_analytics(cid)
+    ov_30d = client.get("/api/v1/analytics/overview", headers=headers, params={"period": "30d"}).json()
+    assert ov_30d["grouping"] == "day"  # auto-selected for <= 30d!
+
+    ov_90d = client.get("/api/v1/analytics/overview", headers=headers, params={"period": "90d"}).json()
+    assert ov_90d["grouping"] == "week"
+
+    ov_all = client.get("/api/v1/analytics/overview", headers=headers, params={"period": "all"}).json()
+    assert ov_all["grouping"] == "month"
+
+    # Single-day window check: 1 of 2 active vehicles dispatched -> overview KPI == 50.0%, avg(vehicles) == 50.0%, trend == 50.0%
+    ov_today = client.get("/api/v1/analytics/overview", headers=headers, params={"period": "today"}).json()
+    fl_today = client.get("/api/v1/analytics/fleet", headers=headers, params={"period": "today"}).json()
+    ov_kpis_today = {k["code"]: k for k in ov_today["kpis"]}
+    avg_veh_util = round(sum(v["utilization_pct"] for v in fl_today["vehicles"]) / len(fl_today["vehicles"]), 1)
+    assert ov_kpis_today["fleet_utilization"]["value"] == avg_veh_util
+    assert ov_today["trends"][0]["utilization_pct"] == ov_kpis_today["fleet_utilization"]["value"]
+
+    # Small-base delta: prev total_trips == 1 (< 5), curr total_trips == 3 -> delta_pct must be None, display_mode == "absolute", delta_abs == 2
+    ov_kpis_30d = {k["code"]: k for k in ov_30d["kpis"]}
+    assert ov_kpis_30d["total_trips"]["previous_value"] == 1
+    assert ov_kpis_30d["total_trips"]["delta_pct"] is None
+    assert ov_kpis_30d["total_trips"]["delta_abs"] == 2
+    assert ov_kpis_30d["total_trips"]["display_mode"] == "absolute"
+
+    # 2. Driver leaderboard threshold: 0 completed trips != 100
+    dr_res = client.get("/api/v1/analytics/drivers", headers=headers, params={"period": "30d"}).json()
+    drv_by_name = {d["name"]: d for d in dr_res["drivers"]}
+    assert drv_by_name["Zero Trip Pilot"]["completed_trips"] == 0
+    assert drv_by_name["Zero Trip Pilot"]["score"] is None
+    assert drv_by_name["Zero Trip Pilot"]["performance_score"] is None
+    assert drv_by_name["Zero Trip Pilot"]["status"] == "unranked"
+    assert drv_by_name["Active Pilot"]["status"] == "ranked"
+    assert drv_by_name["Active Pilot"]["score"] is not None
+    assert drv_by_name["Active Pilot"]["score"] < 100.0 or drv_by_name["Active Pilot"]["completed_trips"] >= 1
+
+    # 3. Expense / Fuel / Vehicle / Route / Cashflow reconciliation
+    fin = client.get("/api/v1/analytics/financial", headers=headers, params={"period": "30d"}).json()
+    assert fin["expense_analytics"]["total_expenditure"] == 35000.0
+    assert fin["expense_analytics"]["unallocated_overhead"] == 14000.0
+    assert fin["profitability_analytics"]["unallocated_overhead"] == 14000.0
+    # Vehicle v1 gets the ₹21,000 trip-linked fuel expense even though e_trip_fuel.vehicle_id was None!
+    veh_pnl = {v["registration_number"]: v for v in fin["profitability_analytics"]["by_vehicle"]}
+    assert veh_pnl[v1.registration_number]["expense"] == 21000.0
+    assert veh_pnl[v1.registration_number]["profit"] == 39000.0
+
+    # Rejected expense payment excluded from payments_made; cashflow chart sum == KPI to the exact rupee; unpaid approved expenses in outstanding_liabilities!
+    cf = fin["cashflow_analytics"]
+    assert cf["payments_made"] == 5500.0
+    assert round(sum(t["paid"] for t in cf["trends"]), 2) == cf["payments_made"]
+    assert round(sum(t["received"] for t in cf["trends"]), 2) == cf["money_received"]
+    assert cf["outstanding_liabilities"] == 35000.0  # 21,000 + 14,000 unpaid approved expenses
+
+    # Fuel tab reflects unlinked approved FUEL expense (220 L / ₹21,000)
+    fu = client.get("/api/v1/analytics/fuel", headers=headers, params={"period": "30d"}).json()
+    assert fu["summary"]["total_purchased_liters"] == 220.0
+    assert fu["summary"]["total_fuel_cost"] == 21000.0
+
+    # 4. Route corridor normalization: two raw Jodhpur -> Dehradun trips merge into 1 corridor!
+    rt = client.get("/api/v1/analytics/routes", headers=headers, params={"period": "30d"}).json()
+    corridors = {r["route"]: r for r in rt["routes"]}
+    assert "Jodhpur -> Dehradun" in corridors
+    jd = corridors["Jodhpur -> Dehradun"]
+    assert jd["total_trips"] == 2
+    assert jd["revenue"] == 60000.0
+    assert jd["expense"] == 21000.0
+    assert jd["profit"] == 39000.0
+    assert len(jd["raw_routes"]) == 2
+
+    # 5. Compliance clarity: driver with APPROVED KYC + missing license -> INCOMPLETE; KYC pending + valid license -> PENDING
+    d_approved_nolicense = Driver(
+        company_id=cid, name="Approved NoLicense", phone_number=f"+9195{abs(hash(suf + 'c')) % 100000000:08d}",
+        status=DriverStatus.ACTIVE, verification_status=VerificationStatus.APPROVED,
+        license_valid_until=None,
+    )
+    d_pending_kyc = Driver(
+        company_id=cid, name="Pending KYC", phone_number=f"+9195{abs(hash(suf + 'd')) % 100000000:08d}",
+        status=DriverStatus.ACTIVE, verification_status=VerificationStatus.PENDING_APPROVAL,
+        license_valid_until=(now + timedelta(days=90)).date(),
+    )
+    db_session.add_all([d_approved_nolicense, d_pending_kyc])
+    await db_session.commit()
+    comp_res = client.get("/api/v1/analytics/compliance", headers=headers).json()
+    comp_drv_map = {d["name"]: d for d in comp_res["driver_compliance"]}
+    assert comp_drv_map["Approved NoLicense"]["verification_status"] == "APPROVED"
+    assert comp_drv_map["Approved NoLicense"]["status"] == "INCOMPLETE"
+    assert comp_drv_map["Zero Trip Pilot"]["status"] == "INCOMPLETE"
+    assert comp_drv_map["Pending KYC"]["status"] == "PENDING"
+

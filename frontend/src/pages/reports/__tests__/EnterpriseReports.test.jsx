@@ -76,7 +76,8 @@ const SAMPLE_18_KPIS = [
 const SAMPLE_OVERVIEW = {
   period: '30d',
   period_label: 'Last 30 Days',
-  grouping: 'month',
+  grouping: 'day',
+  utilization_definition: 'Active vehicle-days / total available vehicle-days * 100.',
   filter_options: {
     vehicles: [{ id: 101, registration_number: 'MH12AB9999', make: 'Tata', model: 'Prima', status: 'ACTIVE' }],
     drivers: [{ id: 201, name: 'Arjun Driver', phone_number: '+919999999999', status: 'ACTIVE' }],
@@ -84,6 +85,25 @@ const SAMPLE_OVERVIEW = {
     routes: ['Pune -> Mumbai'],
   },
   kpis: SAMPLE_18_KPIS,
+  cashflow_summary: {
+    money_received: 210000,
+    payments_made: 95000,
+    net_cashflow: 115000,
+    outstanding_liabilities: 18500,
+  },
+  diagnostics: {
+    idle_vehicles_count: 1,
+    idle_vehicle_regs: ['MH12AB0001'],
+    cancelled_trips_count: 2,
+    expired_documents_count: 2,
+    missing_documents_count: 1,
+    unreconciled_payments_count: 1,
+    unreconciled_payments_amount: 5500,
+    pending_approvals_count: 4,
+    unallocated_overhead: 0,
+    telemetry_coverage_pct: 50,
+    gps_vs_trip_gap_pct: 20,
+  },
   trends: [
     {
       period: '2026-11',
@@ -139,12 +159,15 @@ function setupDefaultMocks(permissions = [
     },
     expense_analytics: {
       total_expenditure: 110000,
+      unallocated_overhead: 5000,
       expense_per_km: 22.5,
       by_group: [{ category: 'Fuel', amount: 75000 }],
       approval_status: [{ status: 'APPROVED', count: 12, amount: 110000 }],
     },
     profitability_analytics: {
       net_operating_profit: 140000,
+      unallocated_overhead: 5000,
+      unallocated_route_expenses: 5000,
       profit_margin_pct: 56.0,
       monthly_profitability: [{ period: '2026-11', revenue: 250000, expenses: 110000, profit: 140000 }],
       loss_making_trips: [
@@ -158,7 +181,10 @@ function setupDefaultMocks(permissions = [
       outstanding_liabilities: 18500,
       driver_advances_outstanding: 5000,
       by_method: [{ method: 'NEFT', amount: 210000 }],
-      reconciliation: [{ status: 'MATCHED', count: 5, amount: 210000 }],
+      reconciliation: [
+        { status: 'MATCHED', count: 5, amount: 210000 },
+        { status: 'UNRECONCILED', count: 1, amount: 5500 },
+      ],
       trends: [{ period: '2026-11', received: 210000, paid: 95000 }],
     },
   });
@@ -200,6 +226,7 @@ function setupDefaultMocks(permissions = [
       {
         driver_id: 201,
         name: 'Arjun Driver',
+        status: 'ranked',
         total_trips: 16,
         completed_trips: 15,
         completion_rate_pct: 93.8,
@@ -210,6 +237,21 @@ function setupDefaultMocks(permissions = [
         compliance_status: 'COMPLIANT',
         score_available: true,
         performance_score: 92.4,
+      },
+      {
+        driver_id: 202,
+        name: 'Rookie Driver',
+        status: 'unranked',
+        total_trips: 1,
+        completed_trips: 0,
+        completion_rate_pct: null,
+        on_time_delivery_pct: null,
+        distance_km: 0,
+        fuel_efficiency_kmpl: null,
+        overspeeding_events: null,
+        compliance_status: 'PENDING',
+        score_available: false,
+        performance_score: null,
       },
     ],
   });
@@ -283,8 +325,8 @@ function setupDefaultMocks(permissions = [
   });
 
   analyticsApi.getCompliance.mockResolvedValue({
-    summary: SAMPLE_OVERVIEW.compliance_summary,
-    vehicle_compliance: [{ vehicle_id: 101, registration_number: 'MH12AB9999', expired_count: 1, missing_count: 0, status: 'EXPIRED' }],
+    summary: { ...SAMPLE_OVERVIEW.compliance_summary, vehicle_compliance_pct: 0.0, driver_compliance_pct: 100.0 },
+    vehicle_compliance: [{ vehicle_id: 101, registration_number: 'MH12AB9999', expired_count: 1, missing_count: 2, status: 'EXPIRED' }],
     driver_compliance: [{ driver_id: 201, name: 'Arjun Driver', verification_status: 'APPROVED', license_valid_until: '2027-05-01', status: 'COMPLIANT' }],
   });
 
@@ -357,7 +399,7 @@ describe('Enterprise Reports & Analytics Workspace', () => {
     global.URL.revokeObjectURL = vi.fn();
   });
 
-  it('renders all 18 executive KPIs including unavailable states and real date/vehicle filters', async () => {
+  it('renders 6 hero executive KPIs, diagnostic strip, actionable empty states, and real date/vehicle filters', async () => {
     setupDefaultMocks();
 
     render(
@@ -371,6 +413,12 @@ describe('Enterprise Reports & Analytics Workspace', () => {
     await waitFor(() => {
       expect(screen.getByText('Fleet Intelligence & Analytics')).toBeInTheDocument();
       expect(screen.getByText('Total Revenue')).toBeInTheDocument();
+      expect(screen.getByText('Operating Cost')).toBeInTheDocument();
+      expect(screen.getByText('Net Profit & Margin')).toBeInTheDocument();
+      expect(screen.getByText('Rev/km vs Cost/km')).toBeInTheDocument();
+      expect(screen.getByText('Fleet Utilization')).toBeInTheDocument();
+      expect(screen.getByText('Net Cash Flow')).toBeInTheDocument();
+      expect(screen.getByText('Needs Attention')).toBeInTheDocument();
       expect(screen.getByText('On-Time Delivery Rate')).toBeInTheDocument();
     });
 
@@ -378,13 +426,18 @@ describe('Enterprise Reports & Analytics Workspace', () => {
     expect(screen.queryByText(/unsupported/i)).not.toBeInTheDocument();
     expect(screen.queryByText('98.4%')).not.toBeInTheDocument();
 
-    // Unavailable KPI honesty badge & reason
+    // Unavailable KPI actionable empty state & CTA
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
     expect(screen.getByText('No completed trips have both planned & actual end timestamps')).toBeInTheDocument();
+    expect(screen.getByText('Configure Trip ETAs')).toBeInTheDocument();
+
+    // Custom date inputs are hidden until Date Window === 'custom'
+    expect(screen.queryByLabelText('From Date')).not.toBeInTheDocument();
 
     // Change vehicle filter -> dispatches real vehicle_id query param
     fireEvent.change(screen.getByLabelText('Vehicle Filter'), { target: { value: '101' } });
-    // Apply custom start_date -> switches period to custom and sends start_date
+    // Switch to custom date window -> reveals From Date and applies start_date
+    fireEvent.change(screen.getByLabelText('Date Window'), { target: { value: 'custom' } });
     fireEvent.change(screen.getByLabelText('From Date'), { target: { value: '2026-11-01' } });
 
     await waitFor(() => {
@@ -394,14 +447,15 @@ describe('Enterprise Reports & Analytics Workspace', () => {
       expect(lastCall.start_date).toBe('2026-11-01');
     });
 
-    // Instant PDF export download
-    fireEvent.click(screen.getByText('Export PDF'));
+    // Instant PDF export download via Export dropdown menu
+    fireEvent.click(screen.getByRole('button', { name: /Export/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Export PDF/i }));
     await waitFor(() => {
       expect(analyticsApi.downloadInstantExport).toHaveBeenCalledWith('PDF', expect.objectContaining({ vehicle_id: 101 }));
     });
   });
 
-  it('handles domain tabs, single-vehicle drilldown, unavailable telematics, builder preview & RBAC', async () => {
+  it('handles domain tabs, single-vehicle drilldown, unranked driver, Reports Hub & RBAC', async () => {
     setupDefaultMocks();
 
     render(
@@ -416,19 +470,22 @@ describe('Enterprise Reports & Analytics Workspace', () => {
       expect(screen.getByText('Financial Intelligence')).toBeInTheDocument();
     });
 
-    // Switch to Financial tab -> verifies loss-making trips table
+    // Switch to Financial tab -> verifies loss-making trips table & UNRECONCILED amber badge
     fireEvent.click(screen.getByText('Financial Intelligence'));
     await waitFor(() => {
       expect(screen.getByText('Loss-Making Trips Watchlist')).toBeInTheDocument();
       expect(screen.getByText('TRP-LOSS-1')).toBeInTheDocument();
+      const unreconciledBadge = screen.getByText(/UNRECONCILED:/);
+      expect(unreconciledBadge.className).toContain('bg-amber-50');
     });
 
-    // Switch to Fleet & Drivers -> verifies unavailable telematics notice & Vehicle drilldown modal
+    // Switch to Fleet & Drivers -> verifies unavailable telematics notice, unranked driver, & Vehicle drilldown modal
     fireEvent.click(screen.getByText('Fleet & Drivers'));
     await waitFor(() => {
       expect(screen.getByText(/Telematics Unavailable/i)).toBeInTheDocument();
       expect(screen.getAllByText('Arjun Driver').length).toBeGreaterThanOrEqual(2);
       expect(screen.getByText('92.4')).toBeInTheDocument();
+      expect(screen.getByText('Insufficient data')).toBeInTheDocument();
     });
 
     // Open single-vehicle drilldown
@@ -437,7 +494,7 @@ describe('Enterprise Reports & Analytics Workspace', () => {
       expect(screen.getByText('Vehicle Intelligence: MH12AB9999')).toBeInTheDocument();
     });
 
-    // Close modal via Esc or clicking Close
+    // Close modal via Esc
     fireEvent.keyDown(document, { key: 'Escape' });
 
     // Switch to Fuel, Routes & GPS tab
@@ -447,18 +504,26 @@ describe('Enterprise Reports & Analytics Workspace', () => {
       expect(screen.getByText('Pune -> Mumbai')).toBeInTheDocument();
     });
 
-    // Switch to Maintenance & Compliance tab
+    // Switch to Maintenance & Compliance tab -> verify dynamic compliance badge colors, Upload / Fix CTA & missing docs alert
     fireEvent.click(screen.getByText('Maintenance & Compliance'));
     await waitFor(() => {
       expect(screen.getByText('Vehicle Document Compliance')).toBeInTheDocument();
       expect(screen.getByText(/Brake Overhaul/)).toBeInTheDocument();
+      expect(screen.getByText('0% Compliant')).toHaveClass('bg-red-100');
+      expect(screen.getByText('100% Compliant')).toHaveClass('bg-emerald-100');
+      expect(screen.getByText('Upload / Fix')).toBeInTheDocument();
+      expect(screen.getByText(/missing mandatory compliance doc/i)).toBeInTheDocument();
     });
 
-    // Switch to Report Builder -> verify template loading & preview & generation
-    fireEvent.click(screen.getByText('Report Builder'));
+    // Open Reports Hub -> Report Builder -> verify template selector, renamed Export buttons & no duplicate grouping dropdown
+    fireEvent.click(screen.getByRole('button', { name: /Reports Hub/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Report Builder/i }));
     await waitFor(() => {
-      expect(screen.getByText('Executive Business Review')).toBeInTheDocument();
+      expect(screen.getByLabelText('Report Template Selector')).toBeInTheDocument();
+      expect(screen.getByText('Export CSV')).toBeInTheDocument();
+      expect(screen.getByText('Export Excel')).toBeInTheDocument();
     });
+    expect(screen.queryByLabelText('Grouping')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('Preview Report'));
     await waitFor(() => {
       expect(analyticsApi.previewReport).toHaveBeenCalled();
@@ -468,16 +533,20 @@ describe('Enterprise Reports & Analytics Workspace', () => {
       expect(analyticsApi.generateReport).toHaveBeenCalled();
     });
 
-    // Switch to Historical Archive & Scheduled Reports tabs
-    fireEvent.click(screen.getByText('Historical Archive'));
+    // Open Reports Hub -> Historical Archive & verify Global Analytics Filters are hidden
+    fireEvent.click(screen.getByRole('button', { name: /Reports Hub/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Historical Archive/i }));
     await waitFor(() => {
       expect(screen.getByText('Monthly Executive Audit')).toBeInTheDocument();
     });
+    expect(screen.queryByText('Global Analytics Filters')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Scheduled Reports'));
+    fireEvent.click(screen.getByRole('button', { name: /Reports Hub/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Scheduled Reports/i }));
     await waitFor(() => {
       expect(screen.getByText('Weekly Executive PDF')).toBeInTheDocument();
     });
+    expect(screen.queryByText('Global Analytics Filters')).not.toBeInTheDocument();
   });
 
   it('enforces UI RBAC controls and supports isolated section retry on API error', async () => {
@@ -503,13 +572,36 @@ describe('Enterprise Reports & Analytics Workspace', () => {
     });
 
     // RBAC: Export and Schedule buttons hidden for view-only role
-    expect(screen.queryByText('Export PDF')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Export/i })).not.toBeInTheDocument();
     expect(screen.queryByText('Schedule Report')).not.toBeInTheDocument();
 
     // Financial tab shows explicit RBAC restriction
     fireEvent.click(screen.getByText('Financial Intelligence'));
     await waitFor(() => {
       expect(screen.getByText('Financial Intelligence Restricted')).toBeInTheDocument();
+    });
+  });
+
+  it('shows Build First Report CTA in empty Historical Archive and jumps to Report Builder', async () => {
+    setupDefaultMocks();
+    analyticsApi.listArchivedReports.mockResolvedValueOnce({ reports: [] });
+
+    render(
+      <MemoryRouter initialEntries={['/dashboard/reports?tab=archive']}>
+        <AuthProvider>
+          <Reports />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Build First Report')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Global Analytics Filters')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Build First Report'));
+    await waitFor(() => {
+      expect(screen.getByLabelText('Report Template Selector')).toBeInTheDocument();
     });
   });
 });

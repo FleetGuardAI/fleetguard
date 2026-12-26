@@ -749,6 +749,12 @@ async def approve_expense_claim(
     event_company_id = expense.company_id or current_user.company_id
     op_repo = OperationalEventRepository(db)
 
+    # Inherit vehicle_id from linked trip when missing on expense
+    if not expense.vehicle_id and expense.trip_id:
+        linked_trip = await db.get(Trip, expense.trip_id)
+        if linked_trip and linked_trip.company_id == expense.company_id and linked_trip.vehicle_id:
+            expense.vehicle_id = linked_trip.vehicle_id
+
     # Fuel Reconciliation
     if expense.category == ExpenseCategory.FUEL:
         amount_liters = expense.fuel_liters

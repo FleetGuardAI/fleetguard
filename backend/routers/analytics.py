@@ -56,7 +56,7 @@ class ReportPreviewRequest(BaseModel):
     template_code: str = Field("EXECUTIVE_BUSINESS")
     filters: dict[str, Any] = Field(default_factory=dict)
     metrics: Optional[list[str]] = None
-    grouping: Optional[str] = "month"
+    grouping: Optional[str] = None
     sorting: Optional[dict[str, str]] = None
 
 
@@ -66,7 +66,7 @@ class ReportGenerateRequest(BaseModel):
     file_format: str = Field("PDF", description="PDF | XLSX | CSV")
     filters: dict[str, Any] = Field(default_factory=dict)
     metrics: Optional[list[str]] = None
-    grouping: Optional[str] = "month"
+    grouping: Optional[str] = None
     sorting: Optional[dict[str, str]] = None
     config_id: Optional[int] = None
 
@@ -78,7 +78,7 @@ class SavedConfigCreateRequest(BaseModel):
     description: Optional[str] = Field(None, max_length=1000)
     filters: dict[str, Any] = Field(default_factory=dict)
     metrics: Optional[list[str]] = None
-    grouping: Optional[str] = "month"
+    grouping: Optional[str] = None
     sorting: Optional[dict[str, str]] = None
 
 
@@ -131,7 +131,7 @@ async def analytics_overview(
     vehicle_id: Optional[int] = Query(None),
     driver_id: Optional[int] = Query(None),
     trip_status: Optional[str] = Query(None),
-    grouping: str = Query("month"),
+    grouping: Optional[str] = Query(None),
     compare_previous: bool = Query(True),
     current_user: User = Depends(require_any_permission("reports.view", "dashboard.view")),
     _feature: User = Depends(require_feature("basic_reports")),
@@ -165,7 +165,7 @@ async def analytics_financial(
     vehicle_id: Optional[int] = Query(None),
     driver_id: Optional[int] = Query(None),
     customer_name: Optional[str] = Query(None),
-    grouping: str = Query("month"),
+    grouping: Optional[str] = Query(None),
     compare_previous: bool = Query(True),
     current_user: User = Depends(require_any_permission("payments.view", "expenses.view")),
     _reports_guard: User = Depends(require_permission("reports.view")),
@@ -200,7 +200,7 @@ async def analytics_revenue(
     vehicle_id: Optional[int] = Query(None),
     driver_id: Optional[int] = Query(None),
     customer_name: Optional[str] = Query(None),
-    grouping: str = Query("month"),
+    grouping: Optional[str] = Query(None),
     compare_previous: bool = Query(True),
     current_user: User = Depends(require_any_permission("payments.view", "expenses.view")),
     _reports_guard: User = Depends(require_permission("reports.view")),
@@ -222,7 +222,7 @@ async def analytics_expenses(
     end_date: Optional[str] = Query(None),
     vehicle_id: Optional[int] = Query(None),
     driver_id: Optional[int] = Query(None),
-    grouping: str = Query("month"),
+    grouping: Optional[str] = Query(None),
     current_user: User = Depends(require_any_permission("expenses.view", "payments.view")),
     _reports_guard: User = Depends(require_permission("reports.view")),
     _feature: User = Depends(require_feature("advanced_reports")),
@@ -242,7 +242,7 @@ async def analytics_profitability(
     end_date: Optional[str] = Query(None),
     vehicle_id: Optional[int] = Query(None),
     driver_id: Optional[int] = Query(None),
-    grouping: str = Query("month"),
+    grouping: Optional[str] = Query(None),
     current_user: User = Depends(require_any_permission("payments.view", "expenses.view")),
     _reports_guard: User = Depends(require_permission("reports.view")),
     _feature: User = Depends(require_feature("advanced_reports")),
@@ -262,7 +262,7 @@ async def analytics_cashflow(
     end_date: Optional[str] = Query(None),
     vehicle_id: Optional[int] = Query(None),
     driver_id: Optional[int] = Query(None),
-    grouping: str = Query("month"),
+    grouping: Optional[str] = Query(None),
     current_user: User = Depends(require_permission("payments.view")),
     _reports_guard: User = Depends(require_permission("reports.view")),
     _feature: User = Depends(require_feature("advanced_reports")),
@@ -331,7 +331,7 @@ async def analytics_fuel(
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
     vehicle_id: Optional[int] = Query(None),
-    grouping: str = Query("month"),
+    grouping: Optional[str] = Query(None),
     current_user: User = Depends(require_any_permission("reports.view", "fuel.view")),
     _feature: User = Depends(require_feature("fuel_analytics")),
     db: AsyncSession = Depends(get_db),
@@ -366,7 +366,7 @@ async def analytics_maintenance(
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
     vehicle_id: Optional[int] = Query(None),
-    grouping: str = Query("month"),
+    grouping: Optional[str] = Query(None),
     current_user: User = Depends(require_any_permission("reports.view", "maintenance.view")),
     _feature: User = Depends(require_feature("maintenance_management")),
     db: AsyncSession = Depends(get_db),
@@ -403,7 +403,7 @@ async def export_analytics_instant(
     vehicle_id: Optional[int] = Query(None),
     driver_id: Optional[int] = Query(None),
     trip_status: Optional[str] = Query(None),
-    grouping: str = Query("month"),
+    grouping: Optional[str] = Query(None),
     archive: bool = Query(True),
     current_user: User = Depends(require_permission("reports.export")),
     _feature: User = Depends(require_feature("advanced_reports")),
