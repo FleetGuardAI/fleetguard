@@ -390,3 +390,121 @@ async def test_today_feed_approve_commits_fuel_transaction(client, db_session):
     assert fuel_tx is not None
     assert fuel_tx.amount_liters == pytest.approx(40.0)
 
+
+@pytest.mark.asyncio
+async def test_today_feed_query_count_budget_and_ttl_cache(client, db_session, monkeypatch):
+    """
+    Verify OwnerTodayService.get_today_feed stays strictly within a bounded O(1) SQL
+    query budget (no lazy=selectin fuel_logs/tickets cascades, no N+1 loops) and that
+    the 30s per-company TTL cache hits on repeat calls and invalidates on resolve.
+    """
+    from sqlalchemy import event
+    from services.owner_today_service import OwnerTodayService, invalidate_today_feed_cache
+
+    tenant = await _seed_owner_tenant(db_session, suffix="qcnt")
+    now = datetime.now(timezone.utc)
+    cid = tenant["company"].id
+
+    active_trip = Trip(
+        trip_id=f"TRP-QCNT-ACT-{uuid.uuid4().hex[:6]}",
+        company_id=cid,
+        vehicle_id=tenant["vehicle"].id,
+        driver_id=tenant["driver"].id,
+        status=TripStatus.IN_PROGRESS,
+        origin_location="Jaipur",
+        destination_location="Delhi",
+        actual_start_time=now - timedelta(hours=2),
+    )
+    completed_trip = Trip(
+        trip_id=f"TRP-QCNT-DONE-{uuid.uuid4().hex[:6]}",
+        company_id=cid,
+        vehicle_id=tenant["vehicle"].id,
+        driver_id=tenant["driver"].id,
+        status=TripStatus.COMPLETED,
+        origin_location="Dehradun",
+        destination_location="Delhi",
+        actual_start_time=now - timedelta(hours=10),
+        actual_end_time=now - timedelta(hours=1),
+    )
+    db_session.add_all([active_trip, completed_trip])
+    await db_session.flush()
+
+    db_session.add(
+        VehicleCurrentLocation(
+            vehicle_id=tenant["vehicle"].id,
+            source=LocationSource.PHONE_GPS,
+            latitude=26.9124,
+            longitude=75.7873,
+            last_timestamp=now - timedelta(minutes=3),
+            last_received_at=now - timedelta(minutes=3),
+            driver_id=tenant["driver"].id,
+        )
+    )
+    card = CopilotApprovalQueueItem(
+        id=uuid.uuid4(),
+        company_id=cid,
+        submission_type="FUEL_RECEIPT",
+        status="PENDING",
+        driver_id=tenant["driver"].id,
+        vehicle_id=tenant["vehicle"].id,
+        trip_id=active_trip.id,
+        source_channel="DRIVER_APP_CAMERA",
+        draft_payload={"amount_inr": 2400, "liters": 25.0, "pump_name": "IOCL Jaipur"},
+        idempotency_key=f"idem-qcnt-{uuid.uuid4().hex[:8]}",
+    )
+    db_session.add(card)
+    await db_session.commit()
+
+    executed_sql: list[str] = []
+    bind_obj = db_session.get_bind()
+    sync_engine = getattr(bind_obj, "sync_engine", None) or getattr(bind_obj, "engine", bind_obj)
+
+    def _capture_sql(conn, cursor, statement, parameters, context, executemany):
+        executed_sql.append(statement)
+
+    event.listen(sync_engine, "before_cursor_execute", _capture_sql)
+    try:
+        svc = OwnerTodayService(db_session, company_id=cid)
+        feed = await svc.get_today_feed()
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", _capture_sql)
+
+    assert feed.summary.pending_count == 1
+    assert feed.summary.active_trucks == 1
+    assert not any("fuel_logs" in s.lower() or "tickets" in s.lower() for s in executed_sql), (
+        f"Unexpected cascading lazy=selectin query detected: {executed_sql}"
+    )
+    assert len(executed_sql) <= 16, f"Expected <=16 batched SQL statements, got {len(executed_sql)}: {executed_sql}"
+
+    # Verify 30s TTL cache hit & invalidation on approval resolution
+    monkeypatch.setenv("ENABLE_TODAY_FEED_CACHE_IN_TESTS", "1")
+    await invalidate_today_feed_cache(cid)
+
+    r1 = client.get("/api/v1/owner/today-feed", headers=tenant["owner_headers"])
+    assert r1.status_code == 200
+    assert r1.json()["summary"]["pending_count"] == 1
+
+    # Second GET hits cache with 0 DB queries inside OwnerTodayService
+    executed_sql.clear()
+    event.listen(sync_engine, "before_cursor_execute", _capture_sql)
+    try:
+        cached_feed = await OwnerTodayService(db_session, company_id=cid).get_today_feed()
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", _capture_sql)
+    assert cached_feed.summary.pending_count == 1
+    assert len(executed_sql) == 0
+
+    # Resolve card -> invalidates cache immediately
+    with patch("services.approval_queue_service.emit_ws_room_event", new=AsyncMock()):
+        res_hold = client.post(
+            f"/api/v1/owner/approvals/{card.id}/resolve",
+            headers=tenant["owner_headers"],
+            json={"decision": "HOLD"},
+        )
+    assert res_hold.status_code == 200
+
+    r2 = client.get("/api/v1/owner/today-feed", headers=tenant["owner_headers"])
+    assert r2.status_code == 200
+    assert r2.json()["summary"]["pending_count"] == 0
+    await invalidate_today_feed_cache(cid)
+

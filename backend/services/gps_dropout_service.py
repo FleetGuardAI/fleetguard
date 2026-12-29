@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, noload, selectinload
 
 from config import settings
 from database import bind_session_tenant
@@ -709,6 +709,8 @@ async def evaluate_company_gps_dropouts(
     *,
     trips: Optional[Sequence[Trip]] = None,
     now: Optional[datetime] = None,
+    prefetched_pending_rows: Optional[Sequence[CopilotApprovalQueueItem]] = None,
+    out_vcl_latest_by_vid: Optional[Dict[int, datetime]] = None,
 ) -> Dict[int, GpsDropoutEvaluation]:
     """
     Batch-evaluate all active trips for `company_id` in O(1) DB round-trips
@@ -723,14 +725,18 @@ async def evaluate_company_gps_dropouts(
         trips = (
             await session.execute(
                 select(Trip)
-                .options(selectinload(Trip.vehicle), selectinload(Trip.driver))
+                .options(
+                    joinedload(Trip.vehicle).options(noload("*")),
+                    joinedload(Trip.driver).options(noload("*")),
+                    noload(Trip.company),
+                )
                 .where(
                     Trip.company_id == cid,
                     Trip.status.in_(_ACTIVE_TRIP_STATUSES),
                 )
                 .order_by(Trip.id.desc())
             )
-        ).scalars().all()
+        ).scalars().unique().all()
 
     if not trips:
         return {}
@@ -757,7 +763,12 @@ async def evaluate_company_gps_dropouts(
     if vehicle_ids:
         v_locs = (
             await session.execute(
-                select(VehicleLocation)
+                select(
+                    VehicleLocation.vehicle_id,
+                    VehicleLocation.latitude,
+                    VehicleLocation.longitude,
+                    VehicleLocation.timestamp,
+                )
                 .where(
                     VehicleLocation.company_id == cid,
                     VehicleLocation.vehicle_id.in_(vehicle_ids),
@@ -766,30 +777,40 @@ async def evaluate_company_gps_dropouts(
                 )
                 .order_by(VehicleLocation.timestamp.asc())
             )
-        ).scalars().all()
-        for loc in v_locs:
-            c = _is_valid_coord(loc.latitude, loc.longitude)
-            ts = _to_utc(loc.timestamp)
-            if c and ts and loc.vehicle_id is not None:
-                v_pings_by_vid.setdefault(int(loc.vehicle_id), []).append(
+        ).all()
+        for vid_val, lat_val, lng_val, ts_val in v_locs:
+            c = _is_valid_coord(lat_val, lng_val)
+            ts = _to_utc(ts_val)
+            if c and ts and vid_val is not None:
+                v_pings_by_vid.setdefault(int(vid_val), []).append(
                     _GpsPing(ts=ts, lat=c[0], lng=c[1], source="VEHICLE_GPS")
                 )
 
         vcls = (
             await session.execute(
-                select(VehicleCurrentLocation)
+                select(
+                    VehicleCurrentLocation.vehicle_id,
+                    VehicleCurrentLocation.latitude,
+                    VehicleCurrentLocation.longitude,
+                    VehicleCurrentLocation.last_timestamp,
+                )
                 .join(Vehicle, Vehicle.id == VehicleCurrentLocation.vehicle_id)
                 .where(
                     Vehicle.company_id == cid,
                     VehicleCurrentLocation.vehicle_id.in_(vehicle_ids),
                 )
             )
-        ).scalars().all()
-        for vcl in vcls:
-            c = _is_valid_coord(vcl.latitude, vcl.longitude)
-            ts = _to_utc(vcl.last_timestamp)
-            if c and ts and vcl.vehicle_id is not None:
-                vcl_pings_by_vid.setdefault(int(vcl.vehicle_id), []).append(
+        ).all()
+        for vid_val, lat_val, lng_val, ts_val in vcls:
+            ts = _to_utc(ts_val)
+            if ts and vid_val is not None and out_vcl_latest_by_vid is not None:
+                vid_i = int(vid_val)
+                prev_ts = out_vcl_latest_by_vid.get(vid_i)
+                if prev_ts is None or ts > prev_ts:
+                    out_vcl_latest_by_vid[vid_i] = ts
+            c = _is_valid_coord(lat_val, lng_val)
+            if c and ts and vid_val is not None:
+                vcl_pings_by_vid.setdefault(int(vid_val), []).append(
                     _GpsPing(ts=ts, lat=c[0], lng=c[1], source="CURRENT_GPS")
                 )
 
@@ -798,7 +819,13 @@ async def evaluate_company_gps_dropouts(
     if vehicle_ids or driver_ids:
         from sqlalchemy import or_
 
-        d_stmt = select(DriverLocation).where(
+        d_stmt = select(
+            DriverLocation.vehicle_id,
+            DriverLocation.driver_id,
+            DriverLocation.latitude,
+            DriverLocation.longitude,
+            DriverLocation.timestamp,
+        ).where(
             DriverLocation.company_id == cid,
             DriverLocation.timestamp >= bulk_since,
             DriverLocation.timestamp <= upper,
@@ -815,16 +842,16 @@ async def evaluate_company_gps_dropouts(
         else:
             d_stmt = d_stmt.where(DriverLocation.vehicle_id.in_(vehicle_ids))
 
-        d_locs = (await session.execute(d_stmt.order_by(DriverLocation.timestamp.asc()))).scalars().all()
-        for loc in d_locs:
-            c = _is_valid_coord(loc.latitude, loc.longitude)
-            ts = _to_utc(loc.timestamp)
+        d_locs = (await session.execute(d_stmt.order_by(DriverLocation.timestamp.asc()))).all()
+        for d_vid, d_did, lat_val, lng_val, ts_val in d_locs:
+            c = _is_valid_coord(lat_val, lng_val)
+            ts = _to_utc(ts_val)
             if c and ts:
                 ping = _GpsPing(ts=ts, lat=c[0], lng=c[1], source="DRIVER_GPS")
-                if loc.vehicle_id is not None:
-                    d_pings_by_vid.setdefault(int(loc.vehicle_id), []).append(ping)
-                if loc.driver_id is not None:
-                    d_pings_by_did.setdefault(int(loc.driver_id), []).append(ping)
+                if d_vid is not None:
+                    d_pings_by_vid.setdefault(int(d_vid), []).append(ping)
+                if d_did is not None:
+                    d_pings_by_did.setdefault(int(d_did), []).append(ping)
 
     tolls_by_tid: Dict[int, List[FastagTollTransaction]] = {}
     tolls_by_vid: Dict[int, List[FastagTollTransaction]] = {}
@@ -841,6 +868,7 @@ async def evaluate_company_gps_dropouts(
         all_tolls = (
             await session.execute(
                 select(FastagTollTransaction)
+                .options(noload("*"))
                 .where(
                     FastagTollTransaction.company_id == cid,
                     t_cond,
@@ -856,20 +884,28 @@ async def evaluate_company_gps_dropouts(
             if toll.vehicle_id is not None:
                 tolls_by_vid.setdefault(int(toll.vehicle_id), []).append(toll)
 
-    # Batch-fetch pending queue items & cooldown resolutions
+    # Reuse prefetched pending queue rows when available to avoid duplicate DB round-trips
     pending_by_tid: Dict[int, List[CopilotApprovalQueueItem]] = {}
-    pending_rows = (
-        await session.execute(
-            select(CopilotApprovalQueueItem).where(
-                CopilotApprovalQueueItem.company_id == cid,
-                CopilotApprovalQueueItem.trip_id.in_(trip_ids),
-                CopilotApprovalQueueItem.status == "PENDING",
+    if prefetched_pending_rows is not None:
+        trip_id_set = set(trip_ids)
+        for pq in prefetched_pending_rows:
+            if pq.trip_id is not None and pq.trip_id in trip_id_set and pq.status == "PENDING":
+                pending_by_tid.setdefault(int(pq.trip_id), []).append(pq)
+    else:
+        pending_rows = (
+            await session.execute(
+                select(CopilotApprovalQueueItem)
+                .options(noload("*"))
+                .where(
+                    CopilotApprovalQueueItem.company_id == cid,
+                    CopilotApprovalQueueItem.trip_id.in_(trip_ids),
+                    CopilotApprovalQueueItem.status == "PENDING",
+                )
             )
-        )
-    ).scalars().all()
-    for pq in pending_rows:
-        if pq.trip_id is not None:
-            pending_by_tid.setdefault(int(pq.trip_id), []).append(pq)
+        ).scalars().all()
+        for pq in pending_rows:
+            if pq.trip_id is not None:
+                pending_by_tid.setdefault(int(pq.trip_id), []).append(pq)
 
     candidate_keys: List[str] = []
     for tid in trip_ids:

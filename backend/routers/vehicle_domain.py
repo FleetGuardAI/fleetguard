@@ -47,27 +47,26 @@ async def list_vehicles(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     uow: AbstractUnitOfWork = Depends(get_read_uow),
-    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("vehicles.view"))
 ) -> List[VehicleResponse]:
     """List all vehicles with optional active, search, and status filters, enriched with live telemetry."""
     service = VehicleService(uow)
     vehicles = await service.search_vehicles(
-        is_active=is_active, 
-        limit=limit, 
-        offset=offset, 
+        is_active=is_active,
+        limit=limit,
+        offset=offset,
         company_id=current_user.company_id,
         search=search,
         status=status
     )
-    return await TelemetryResolver.resolve_vehicles_telemetry(db, vehicles, current_user.company_id)
+    session = getattr(uow, "session", None) or getattr(uow, "_session", None)
+    return await TelemetryResolver.resolve_vehicles_telemetry(session, vehicles, current_user.company_id)
 
 
 @router.get("/vehicles/{vehicle_id}", response_model=VehicleResponse)
 async def get_vehicle(
-    vehicle_id: int, 
+    vehicle_id: int,
     uow: AbstractUnitOfWork = Depends(get_read_uow),
-    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("vehicles.view"))
 ) -> VehicleResponse:
     """Get a single vehicle by ID enriched with multi-source live telemetry."""
@@ -75,7 +74,8 @@ async def get_vehicle(
     vehicle = await service.get_vehicle(vehicle_id, company_id=current_user.company_id)
     if not vehicle:
         raise HTTPException(404, f"Vehicle {vehicle_id} not found")
-    resolved = await TelemetryResolver.resolve_vehicles_telemetry(db, [vehicle], current_user.company_id)
+    session = getattr(uow, "session", None) or getattr(uow, "_session", None)
+    resolved = await TelemetryResolver.resolve_vehicles_telemetry(session, [vehicle], current_user.company_id)
     return resolved[0]
 
 

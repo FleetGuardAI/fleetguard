@@ -83,6 +83,7 @@ if "postgresql" in db_url or "asyncpg" in db_url:
         "statement_cache_size": 0,
         "prepared_statement_cache_size": 0,
         "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4()}__",
+        "command_timeout": 15,
     }
 elif "sqlite" in db_url:
     connect_args = {
@@ -94,9 +95,12 @@ elif "sqlite" in db_url:
 if ".pooler.supabase.com:5432" in db_url:
     db_url = db_url.replace(".pooler.supabase.com:5432", ".pooler.supabase.com:6543")
 
+_is_tx_pooler = ".pooler.supabase.com" in db_url or ":6543" in db_url
+
 engine_kwargs = {
     "echo": settings.DEBUG,
-    "pool_pre_ping": True,
+    # Skip redundant SELECT 1 pre-ping per checkout on PgBouncer transaction pooler (saves 1 WAN RTT per request)
+    "pool_pre_ping": not _is_tx_pooler,
 }
 if connect_args:
     engine_kwargs["connect_args"] = connect_args
@@ -110,11 +114,11 @@ if "sqlite" in db_url:
 elif os.environ.get("OTP_MOCK_MODE") == "True":
     engine_kwargs["poolclass"] = NullPool
 else:
-    # Cap connection pool to avoid exhausting Supabase limits under burst traffic
-    engine_kwargs["pool_size"] = 5
-    engine_kwargs["max_overflow"] = 4
+    # Size pool cleanly for concurrent dashboard API fan-out without exceeding Supabase pooler limits
+    engine_kwargs["pool_size"] = 10
+    engine_kwargs["max_overflow"] = 10
     engine_kwargs["pool_timeout"] = 30
-    engine_kwargs["pool_recycle"] = 1800
+    engine_kwargs["pool_recycle"] = 300
 
 engine = create_async_engine(
     db_url,

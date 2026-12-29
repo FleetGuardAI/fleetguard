@@ -21,6 +21,7 @@ from sqlalchemy import select, func, desc, or_, and_, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import noload
 from routers.driver_mobile import get_current_driver
 
 from database import get_db
@@ -1618,6 +1619,7 @@ async def get_fleet_live_locations(
                 Trip.status == TripStatus.IN_PROGRESS,
             ),
         )
+        .options(noload("*"))
         .where(
             Driver.last_known_lat.isnot(None),
             Driver.last_known_lng.isnot(None),
@@ -1633,16 +1635,20 @@ async def get_fleet_live_locations(
     active_vehicles: Dict[int, Vehicle] = {}
     if active_trip_vehicle_ids:
         active_vehicle_result = await db.execute(
-            select(Vehicle).where(
+            select(Vehicle)
+            .options(noload("*"))
+            .where(
                 Vehicle.id.in_(active_trip_vehicle_ids),
                 Vehicle.company_id == current_user.company_id,
             )
         )
         active_vehicles = {vehicle.id: vehicle for vehicle in active_vehicle_result.scalars().all()}
 
-    # Query strictly latest DriverLocation row per driver via window function (never loads full history)
+    now_utc = datetime.now(timezone.utc)
+    # Query strictly latest DriverLocation row per driver via window function bounded to recent 30d
     latest_points_map: Dict[int, tuple[Optional[float], Optional[float], Optional[int]]] = {}
     if driver_ids:
+        pts_cutoff = now_utc - timedelta(days=30)
         ranked_pts = (
             select(
                 DriverLocation.driver_id.label("driver_id"),
@@ -1659,6 +1665,7 @@ async def get_fleet_live_locations(
             .where(
                 DriverLocation.driver_id.in_(driver_ids),
                 DriverLocation.company_id == current_user.company_id,
+                DriverLocation.timestamp >= pts_cutoff,
             )
         ).subquery()
         latest_pts_res = await db.execute(
@@ -1672,11 +1679,12 @@ async def get_fleet_live_locations(
         for d_id, spd, hdg, bat in latest_pts_res.all():
             latest_points_map[int(d_id)] = (spd, hdg, bat)
 
-    # Load company VehicleCurrentLocation state (HARDWARE_GPS / PHONE_GPS)
+    # Load company VehicleCurrentLocation state (HARDWARE_GPS / PHONE_GPS) with noload("*")
     vcl_rows = (
         await db.execute(
             select(VehicleCurrentLocation, Vehicle)
             .join(Vehicle, Vehicle.id == VehicleCurrentLocation.vehicle_id)
+            .options(noload("*"))
             .where(Vehicle.company_id == current_user.company_id)
         )
     ).all()
@@ -1699,7 +1707,7 @@ async def get_fleet_live_locations(
             ):
                 hw_by_vehicle_id[veh.id] = (vcl, veh)
 
-    now_utc = datetime.now(timezone.utc)
+    now_utc = now_utc if "now_utc" in locals() else datetime.now(timezone.utc)
     locations: List[LiveDriverLocation] = []
     seen_driver_ids: set[int] = set()
     represented_vehicle_ids: set[int] = set()
@@ -1766,6 +1774,7 @@ async def get_fleet_live_locations(
     if remaining_vids:
         veh_trips_res = await db.execute(
             select(Trip)
+            .options(noload("*"))
             .where(
                 Trip.company_id == current_user.company_id,
                 Trip.vehicle_id.in_(remaining_vids),
@@ -1792,7 +1801,9 @@ async def get_fleet_live_locations(
         if candidate_driver_ids:
             d_rows = (
                 await db.execute(
-                    select(Driver).where(
+                    select(Driver)
+                    .options(noload("*"))
+                    .where(
                         Driver.id.in_(candidate_driver_ids),
                         Driver.company_id == current_user.company_id,
                     )

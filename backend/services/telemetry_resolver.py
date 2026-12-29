@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
 from sqlalchemy import select, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import noload
 
 from models.vehicle_domain import Vehicle
 from models.asset_domain import Asset, AssetType, ConnectionStatus
@@ -58,18 +59,24 @@ class TelemetryResolver:
         now_utc = datetime.now(timezone.utc)
         vehicle_ids = [v.id for v in vehicles]
 
-        # 1. Fetch hardware GPS assets assigned to any of these vehicles
-        asset_stmt = select(Asset).where(
-            Asset.company_id == company_id,
-            Asset.current_vehicle_id.in_(vehicle_ids)
+        # 1. Fetch hardware GPS assets assigned to any of these vehicles (no cascading selectins)
+        asset_stmt = (
+            select(Asset)
+            .options(noload("*"))
+            .where(
+                Asset.company_id == company_id,
+                Asset.current_vehicle_id.in_(vehicle_ids),
+            )
         )
         asset_res = await db.execute(asset_stmt)
         assets = asset_res.scalars().all()
         asset_map: Dict[int, Asset] = {a.current_vehicle_id: a for a in assets if a.current_vehicle_id is not None}
 
         # 2. Fetch VehicleCurrentLocation records for these vehicles
-        vcl_stmt = select(VehicleCurrentLocation).where(
-            VehicleCurrentLocation.vehicle_id.in_(vehicle_ids)
+        vcl_stmt = (
+            select(VehicleCurrentLocation)
+            .options(noload("*"))
+            .where(VehicleCurrentLocation.vehicle_id.in_(vehicle_ids))
         )
         vcl_res = await db.execute(vcl_stmt)
         vcl_records = vcl_res.scalars().all()

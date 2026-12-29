@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import enum
 import logging
+import os
+import sys
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -17,9 +20,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, desc, func, select
+from sqlalchemy import String, and_, cast, desc, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, noload, selectinload
 
 from config import settings
 from database import bind_session_tenant
@@ -30,7 +33,7 @@ from models.driver_domain import Driver
 from models.driver_wallet import TransactionStatus, WalletTransaction
 from models.expense_domain import Expense, ExpenseCategory, ExpenseStatus
 from models.fuel_financial_impact import FinancialImpact
-from models.location_tracking import AlertType, LocationAlert, VehicleCurrentLocation
+from models.location_tracking import AlertType, LocationAlert, VehicleCurrentLocation, VehicleLocation
 from models.operational_event import (
     CaptureMethod,
     EntityType,
@@ -61,15 +64,93 @@ from schemas.owner_today import (
     TripStatusPill,
 )
 from services.approval_queue_service import ApprovalQueueService
+from services.cache_service import cache_service
 from services.file_upload_service import storage_service
 from services.gps_dropout_service import (
     GpsDropoutEvaluation,
     evaluate_company_gps_dropouts,
 )
 from services.operational_memory_service import evaluate_resolution_state, fetch_resolutions_by_keys
-from services.watchtower_service import WatchtowerService
 
 logger = logging.getLogger("fleetguard.services.owner_today")
+
+_SILENT_GPS_HOURS = 24.0
+_TODAY_FEED_CACHE_TTL_SECONDS = 30
+_TODAY_FEED_MEM_LOCK = threading.Lock()
+_TODAY_FEED_MEM_CACHE: Dict[int, Tuple[Dict[str, Any], float]] = {}
+
+
+def _today_feed_cache_enabled() -> bool:
+    if os.environ.get("ENABLE_TODAY_FEED_CACHE_IN_TESTS") == "1":
+        return True
+    if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    return True
+
+
+async def invalidate_today_feed_cache(company_id: Optional[int]) -> None:
+    """Clear both process-local and Redis caches for `today-feed` on state mutations."""
+    if not company_id:
+        return
+    cid = int(company_id)
+    with _TODAY_FEED_MEM_LOCK:
+        _TODAY_FEED_MEM_CACHE.pop(cid, None)
+    try:
+        await cache_service.invalidate(f"today_feed:{cid}")
+    except Exception:
+        pass
+
+
+async def _get_cached_today_feed(company_id: int) -> Optional[TodayFeedResponse]:
+    if not _today_feed_cache_enabled():
+        return None
+    cid = int(company_id)
+    now_mono = time.monotonic()
+    with _TODAY_FEED_MEM_LOCK:
+        entry = _TODAY_FEED_MEM_CACHE.get(cid)
+        if entry:
+            payload_dict, expires_at = entry
+            if now_mono < expires_at:
+                return TodayFeedResponse.model_validate(payload_dict)
+            _TODAY_FEED_MEM_CACHE.pop(cid, None)
+
+    try:
+        redis_payload = await cache_service.get(f"today_feed:{cid}")
+        if isinstance(redis_payload, dict):
+            with _TODAY_FEED_MEM_LOCK:
+                _TODAY_FEED_MEM_CACHE[cid] = (
+                    redis_payload,
+                    now_mono + _TODAY_FEED_CACHE_TTL_SECONDS,
+                )
+            return TodayFeedResponse.model_validate(redis_payload)
+    except Exception:
+        pass
+    return None
+
+
+async def _set_cached_today_feed(company_id: int, resp: TodayFeedResponse) -> None:
+    if not _today_feed_cache_enabled():
+        return
+    cid = int(company_id)
+    payload_dict = resp.model_dump(mode="json")
+    now_mono = time.monotonic()
+    with _TODAY_FEED_MEM_LOCK:
+        if len(_TODAY_FEED_MEM_CACHE) > 500:
+            expired = [k for k, (_, exp) in _TODAY_FEED_MEM_CACHE.items() if exp <= now_mono]
+            for k in expired:
+                _TODAY_FEED_MEM_CACHE.pop(k, None)
+        _TODAY_FEED_MEM_CACHE[cid] = (
+            payload_dict,
+            now_mono + _TODAY_FEED_CACHE_TTL_SECONDS,
+        )
+    try:
+        await cache_service.set(
+            f"today_feed:{cid}",
+            payload_dict,
+            ttl=_TODAY_FEED_CACHE_TTL_SECONDS,
+        )
+    except Exception:
+        pass
 
 _ACTIVE_TRIP_STATUSES = (
     TripStatus.IN_PROGRESS,
@@ -180,6 +261,27 @@ async def resolve_approval_item(
     Enforces PostgreSQL RLS tenant binding (`bind_session_tenant`) and explicit
     `company_id == tenant_id` scoping.
     """
+    res = await _resolve_approval_item_impl(
+        db=db,
+        tenant_id=tenant_id,
+        approval_id=approval_id,
+        decision=decision,
+        resolved_via=resolved_via,
+        reviewer_user_id=reviewer_user_id,
+    )
+    if res.outcome == ApprovalResolutionOutcome.RESOLVED:
+        await invalidate_today_feed_cache(int(tenant_id))
+    return res
+
+
+async def _resolve_approval_item_impl(
+    db: Any,
+    tenant_id: int,
+    approval_id: str,
+    decision: ApprovalResolveDecision,
+    resolved_via: Literal["owner_app", "whatsapp"] = "owner_app",
+    reviewer_user_id: Optional[int] = None,
+) -> ApprovalResolutionResult:
     session = _unwrap_session(db)
     company_id = int(tenant_id)
     await bind_session_tenant(session, company_id)
@@ -580,7 +682,12 @@ class OwnerTodayService:
         # 1. Held / rejected fuel items in copilot_approval_queue this calendar month
         q_rows = (
             await self.session.execute(
-                select(CopilotApprovalQueueItem).where(
+                select(
+                    CopilotApprovalQueueItem.rupee_impact_inr,
+                    CopilotApprovalQueueItem.audit_metadata,
+                    CopilotApprovalQueueItem.audit_flags,
+                    CopilotApprovalQueueItem.draft_payload,
+                ).where(
                     CopilotApprovalQueueItem.company_id == self.company_id,
                     CopilotApprovalQueueItem.submission_type == "FUEL_RECEIPT",
                     CopilotApprovalQueueItem.status.in_(("REJECTED", "HOLD")),
@@ -591,12 +698,12 @@ class OwnerTodayService:
                     >= month_start,
                 )
             )
-        ).scalars().all()
-        for row in q_rows:
-            payload = row.draft_payload or {}
-            if row.rupee_impact_inr and row.rupee_impact_inr > 0:
-                amt = row.rupee_impact_inr
-            elif row.audit_metadata is not None and not row.audit_flags:
+        ).all()
+        for rupee_impact_col, audit_meta_col, audit_flags_col, draft_payload_col in q_rows:
+            payload = draft_payload_col or {}
+            if rupee_impact_col and rupee_impact_col > 0:
+                amt = rupee_impact_col
+            elif audit_meta_col is not None and not audit_flags_col:
                 amt = 0
             else:
                 amt = (
@@ -608,56 +715,45 @@ class OwnerTodayService:
                 )
             total += float(_safe_int_rupees(amt))
 
-        # 2. Rejected fuel expense claims this month
-        exp_sum = (
-            await self.session.execute(
-                select(func.coalesce(func.sum(Expense.amount), 0.0)).where(
-                    Expense.company_id == self.company_id,
-                    Expense.category == ExpenseCategory.FUEL,
-                    Expense.status == ExpenseStatus.REJECTED,
-                    Expense.expense_date >= month_start,
-                )
+        # 2. Combined aggregate query for rejected fuel expenses, optional ghost tolls, and vehicle impacts
+        exp_subq = (
+            select(func.coalesce(func.sum(Expense.amount), 0.0))
+            .where(
+                Expense.company_id == self.company_id,
+                Expense.category == ExpenseCategory.FUEL,
+                Expense.status == ExpenseStatus.REJECTED,
+                Expense.expense_date >= month_start,
             )
-        ).scalar_one()
-        total += float(exp_sum or 0.0)
-
-        # 3. Reconciled ghost tolls (ULIP FASTag vs GPS mismatch) caught this month
+            .scalar_subquery()
+        )
         if settings.FASTAG_ENABLED:
-            ghost_sum = (
-                await self.session.execute(
-                    select(func.coalesce(func.sum(FastagTollTransaction.toll_amount_inr), 0.0)).where(
-                        FastagTollTransaction.company_id == self.company_id,
-                        FastagTollTransaction.reconciliation_status == "GHOST_TOLL",
-                        FastagTollTransaction.crossed_at >= month_start,
-                    )
+            ghost_subq = (
+                select(func.coalesce(func.sum(FastagTollTransaction.toll_amount_inr), 0.0))
+                .where(
+                    FastagTollTransaction.company_id == self.company_id,
+                    FastagTollTransaction.reconciliation_status == "GHOST_TOLL",
+                    FastagTollTransaction.crossed_at >= month_start,
                 )
-            ).scalar_one()
-            total += float(ghost_sum or 0.0)
-
-        # 4. Tenant-scoped fuel financial impacts (strictly bound to this company's vehicles/drivers)
-        veh_ids = [
-            str(vid)
-            for vid in (
-                await self.session.execute(
-                    select(Vehicle.id).where(Vehicle.company_id == self.company_id)
-                )
+                .scalar_subquery()
             )
-            .scalars()
-            .all()
-        ]
-        if veh_ids:
-            fie_sum = (
-                await self.session.execute(
-                    select(
-                        func.coalesce(func.sum(FinancialImpact.estimated_financial_exposure), 0.0)
-                    ).where(
-                        FinancialImpact.entity_type == EntityTypeEnum.TRUCK,
-                        FinancialImpact.entity_id.in_(veh_ids),
-                        FinancialImpact.created_at >= month_start,
-                    )
-                )
-            ).scalar_one()
-            total += float(fie_sum or 0.0)
+        else:
+            ghost_subq = literal(0.0)
+
+        veh_id_subq = select(cast(Vehicle.id, String)).where(Vehicle.company_id == self.company_id)
+        fie_subq = (
+            select(func.coalesce(func.sum(FinancialImpact.estimated_financial_exposure), 0.0))
+            .where(
+                FinancialImpact.entity_type == EntityTypeEnum.TRUCK,
+                FinancialImpact.entity_id.in_(veh_id_subq),
+                FinancialImpact.created_at >= month_start,
+            )
+            .scalar_subquery()
+        )
+
+        exp_sum, ghost_sum, fie_sum = (
+            await self.session.execute(select(exp_subq, ghost_subq, fie_subq))
+        ).one()
+        total += float(exp_sum or 0.0) + float(ghost_sum or 0.0) + float(fie_sum or 0.0)
 
         return max(0, int(round(total)))
 
@@ -759,6 +855,10 @@ class OwnerTodayService:
             return None
 
     async def get_today_feed(self) -> TodayFeedResponse:
+        cached_resp = await _get_cached_today_feed(self.company_id)
+        if cached_resp is not None:
+            return cached_resp
+
         t_start = time.perf_counter()
         await self._ensure_rls()
         t_rls = time.perf_counter()
@@ -766,40 +866,60 @@ class OwnerTodayService:
         now = datetime.now(timezone.utc)
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
-        # --- Fleet & Active Trip Counts ---
-        total_trucks = int(
-            (
-                await self.session.execute(
-                    select(func.count(Vehicle.id)).where(
-                        Vehicle.company_id == self.company_id,
-                        Vehicle.status == VehicleStatus.ACTIVE,
-                    )
-                )
-            ).scalar_one()
-            or 0
+        # --- Fleet & Active Trip Counts (single combined scalar query) ---
+        total_trucks_subq = (
+            select(func.count(Vehicle.id))
+            .where(
+                Vehicle.company_id == self.company_id,
+                Vehicle.status == VehicleStatus.ACTIVE,
+            )
+            .scalar_subquery()
         )
-
-        active_trucks = int(
-            (
-                await self.session.execute(
-                    select(func.count(func.distinct(Trip.vehicle_id))).where(
-                        Trip.company_id == self.company_id,
-                        Trip.status.in_(_ACTIVE_TRIP_STATUSES),
-                        Trip.vehicle_id.isnot(None),
-                    )
-                )
-            ).scalar_one()
-            or 0
+        active_trucks_subq = (
+            select(func.count(func.distinct(Trip.vehicle_id)))
+            .where(
+                Trip.company_id == self.company_id,
+                Trip.status.in_(_ACTIVE_TRIP_STATUSES),
+                Trip.vehicle_id.isnot(None),
+            )
+            .scalar_subquery()
         )
+        raw_total, raw_active = (
+            await self.session.execute(select(total_trucks_subq, active_trucks_subq))
+        ).one()
+        total_trucks = int(raw_total or 0)
+        active_trucks = int(raw_active or 0)
         t_counts = time.perf_counter()
 
         leaks_caught_mtd_inr = await self._compute_leaks_caught_mtd_inr(month_start)
         t_leaks = time.perf_counter()
 
-        # --- 1. Pending Copilot Approval Queue Items ---
-        queue_rows = (
+        # --- 1. Pending Copilot Approval Queue Items (single JOIN query, noload cascades) ---
+        queue_joined_rows = (
             await self.session.execute(
-                select(CopilotApprovalQueueItem)
+                select(CopilotApprovalQueueItem, Driver, Vehicle, Trip)
+                .outerjoin(
+                    Driver,
+                    and_(
+                        Driver.id == CopilotApprovalQueueItem.driver_id,
+                        Driver.company_id == self.company_id,
+                    ),
+                )
+                .outerjoin(
+                    Vehicle,
+                    and_(
+                        Vehicle.id == CopilotApprovalQueueItem.vehicle_id,
+                        Vehicle.company_id == self.company_id,
+                    ),
+                )
+                .outerjoin(
+                    Trip,
+                    and_(
+                        Trip.id == CopilotApprovalQueueItem.trip_id,
+                        Trip.company_id == self.company_id,
+                    ),
+                )
+                .options(noload("*"))
                 .where(
                     CopilotApprovalQueueItem.company_id == self.company_id,
                     CopilotApprovalQueueItem.status == "PENDING",
@@ -807,11 +927,9 @@ class OwnerTodayService:
                 .order_by(CopilotApprovalQueueItem.created_at.desc())
                 .limit(50)
             )
-        ).scalars().all()
+        ).all()
+        queue_rows = [row for row, _, _, _ in queue_joined_rows]
 
-        driver_ids = {r.driver_id for r in queue_rows if r.driver_id}
-        vehicle_ids = {r.vehicle_id for r in queue_rows if r.vehicle_id}
-        trip_ids = {r.trip_id for r in queue_rows if r.trip_id}
         doc_uuids: List[uuid.UUID] = []
         for r in queue_rows:
             if r.attachment_document_id:
@@ -820,47 +938,13 @@ class OwnerTodayService:
                 except (ValueError, TypeError):
                     pass
 
-        drivers_by_id: Dict[int, Driver] = {}
-        if driver_ids:
-            d_rows = (
-                await self.session.execute(
-                    select(Driver).where(
-                        Driver.company_id == self.company_id,
-                        Driver.id.in_(driver_ids),
-                    )
-                )
-            ).scalars().all()
-            drivers_by_id = {d.id: d for d in d_rows}
-
-        vehicles_by_id: Dict[int, Vehicle] = {}
-        if vehicle_ids:
-            v_rows = (
-                await self.session.execute(
-                    select(Vehicle).where(
-                        Vehicle.company_id == self.company_id,
-                        Vehicle.id.in_(vehicle_ids),
-                    )
-                )
-            ).scalars().all()
-            vehicles_by_id = {v.id: v for v in v_rows}
-
-        trips_by_id: Dict[int, Trip] = {}
-        if trip_ids:
-            t_rows = (
-                await self.session.execute(
-                    select(Trip).where(
-                        Trip.company_id == self.company_id,
-                        Trip.id.in_(trip_ids),
-                    )
-                )
-            ).scalars().all()
-            trips_by_id = {t.id: t for t in t_rows}
-
         docs_by_id: Dict[str, Document] = {}
         if doc_uuids:
             doc_rows = (
                 await self.session.execute(
-                    select(Document).where(
+                    select(Document)
+                    .options(noload("*"))
+                    .where(
                         Document.company_id == self.company_id,
                         Document.id.in_(doc_uuids),
                     )
@@ -887,10 +971,10 @@ class OwnerTodayService:
 
         # Track sortable (rupee_impact, timestamp, TodayActionCard)
         sortable_cards: List[Tuple[int, float, TodayActionCard]] = []
-        queued_trip_ids = set(trip_ids)
-        queued_vehicle_ids = set(vehicle_ids)
+        queued_trip_ids = {r.trip_id for r in queue_rows if r.trip_id}
+        queued_vehicle_ids = {r.vehicle_id for r in queue_rows if r.vehicle_id}
 
-        for row in queue_rows:
+        for row, drv, veh, trp in queue_joined_rows:
             payload = row.draft_payload or {}
             card_type = self._classify_queue_card_type(row)
             if row.rupee_impact_inr and row.rupee_impact_inr > 0:
@@ -906,9 +990,6 @@ class OwnerTodayService:
                     or payload.get("net_payable")
                     or payload.get("amount")
                 )
-            veh = vehicles_by_id.get(row.vehicle_id) if row.vehicle_id else None
-            drv = drivers_by_id.get(row.driver_id)
-            trp = trips_by_id.get(row.trip_id) if row.trip_id else None
 
             title_parts: List[str] = []
             if veh and veh.registration_number:
@@ -931,7 +1012,7 @@ class OwnerTodayService:
             evidence_url: Optional[str] = None
             if row.attachment_document_id:
                 doc = docs_by_id.get(str(row.attachment_document_id))
-                if doc and doc.storage_path:
+                if doc is not None and doc.storage_path:
                     evidence_url = signed_evidence_by_path.get(doc.storage_path) or doc.storage_path
             created_ts = (_to_utc(row.created_at) or now).timestamp()
 
@@ -951,11 +1032,16 @@ class OwnerTodayService:
                 )
             )
 
-        # --- 2. Active Unacknowledged GPS Dropouts (Conditions A-D + LocationAlert + Watchtower) ---
+        # --- 2. Active Unacknowledged GPS Dropouts (Conditions A-D + LocationAlert + Light SILENT_GPS) ---
         all_active_trips = (
             await self.session.execute(
                 select(Trip)
-                .options(selectinload(Trip.vehicle), selectinload(Trip.driver))
+                .options(
+                    joinedload(Trip.vehicle).options(noload("*")),
+                    joinedload(Trip.driver).options(noload("*")),
+                    noload(Trip.company),
+                )
+                .execution_options(populate_existing=True)
                 .where(
                     Trip.company_id == self.company_id,
                     Trip.status.in_(_ACTIVE_TRIP_STATUSES),
@@ -965,13 +1051,20 @@ class OwnerTodayService:
                     Trip.id.desc(),
                 )
             )
-        ).scalars().all()
+        ).scalars().unique().all()
 
-        dropout_evals: Dict[int, GpsDropoutEvaluation] = await evaluate_company_gps_dropouts(
-            self.session,
-            self.company_id,
-            trips=all_active_trips,
-            now=now,
+        vcl_latest_by_vid: Dict[int, datetime] = {}
+        dropout_evals: Dict[int, GpsDropoutEvaluation] = (
+            await evaluate_company_gps_dropouts(
+                self.session,
+                self.company_id,
+                trips=all_active_trips,
+                now=now,
+                prefetched_pending_rows=queue_rows,
+                out_vcl_latest_by_vid=vcl_latest_by_vid,
+            )
+            if all_active_trips
+            else {}
         )
         t_gps = time.perf_counter()
 
@@ -1001,13 +1094,22 @@ class OwnerTodayService:
                 )
             )
 
+        # Single JOIN query for unresolved LocationAlerts + Driver + assigned Vehicle
         alert_rows = (
             await self.session.execute(
-                select(LocationAlert, Driver)
+                select(LocationAlert, Driver, Vehicle)
                 .join(
                     Driver,
                     and_(Driver.id == LocationAlert.driver_id, Driver.company_id == self.company_id),
                 )
+                .outerjoin(
+                    Vehicle,
+                    and_(
+                        Vehicle.assigned_driver_id == Driver.id,
+                        Vehicle.company_id == self.company_id,
+                    ),
+                )
+                .options(noload("*"))
                 .where(
                     LocationAlert.company_id == self.company_id,
                     LocationAlert.is_resolved.is_(False),
@@ -1018,23 +1120,7 @@ class OwnerTodayService:
             )
         ).all()
 
-        alert_driver_ids = [drv.id for _, drv in alert_rows]
-        veh_by_drv_id: Dict[int, Vehicle] = {}
-        if alert_driver_ids:
-            av_rows = (
-                await self.session.execute(
-                    select(Vehicle).where(
-                        Vehicle.company_id == self.company_id,
-                        Vehicle.assigned_driver_id.in_(alert_driver_ids),
-                    )
-                )
-            ).scalars().all()
-            for v in av_rows:
-                if v.assigned_driver_id:
-                    veh_by_drv_id[v.assigned_driver_id] = v
-
-        for alert, drv in alert_rows:
-            veh = veh_by_drv_id.get(drv.id)
+        for alert, drv, veh in alert_rows:
             if veh:
                 seen_gps_vehicle_ids.add(veh.id)
             veh_reg = veh.registration_number if veh else "GPS Unit"
@@ -1055,75 +1141,93 @@ class OwnerTodayService:
                 )
             )
 
-        # Watchtower SILENT_GPS alerts (excluding suppressed Operational Memory keys)
         t_alerts = time.perf_counter()
-        silent_alerts = await WatchtowerService(self.session, self.company_id).evaluate_all(
-            rules=["SILENT_GPS"]
-        )
-        t_watchtower = time.perf_counter()
-        if silent_alerts:
+
+        # Lightweight SILENT_GPS evaluation directly from already-fetched active trips + VCL timestamps
+        # (never triggers heavy fleet-wide Watchtower recomputation or full Vehicle scans)
+        active_silent_candidates: List[Tuple[Trip, Vehicle, Optional[Driver], float]] = []
+        if all_active_trips:
+            missing_vcl_vids = [
+                int(t.vehicle_id)
+                for t in all_active_trips
+                if t.vehicle_id is not None
+                and int(t.vehicle_id) not in vcl_latest_by_vid
+                and int(t.vehicle_id) not in seen_gps_vehicle_ids
+            ]
+            if missing_vcl_vids:
+                hist_locs = (
+                    await self.session.execute(
+                        select(
+                            VehicleLocation.vehicle_id,
+                            func.max(VehicleLocation.timestamp),
+                        )
+                        .where(
+                            VehicleLocation.company_id == self.company_id,
+                            VehicleLocation.vehicle_id.in_(missing_vcl_vids),
+                        )
+                        .group_by(VehicleLocation.vehicle_id)
+                    )
+                ).all()
+                for vid_val, ts_val in hist_locs:
+                    norm_ts = _to_utc(ts_val)
+                    if norm_ts and vid_val is not None:
+                        vcl_latest_by_vid[int(vid_val)] = norm_ts
+
+            checked_vids: set[int] = set()
+            for trp in all_active_trips:
+                if trp.vehicle_id is None or trp.vehicle is None:
+                    continue
+                vid = int(trp.vehicle_id)
+                if vid in checked_vids or vid in seen_gps_vehicle_ids:
+                    continue
+                checked_vids.add(vid)
+                ref_ts = (
+                    vcl_latest_by_vid.get(vid)
+                    or _to_utc(trp.actual_start_time)
+                    or _to_utc(trp.planned_start_time)
+                )
+                if ref_ts is None:
+                    continue
+                silent_hours = (now - ref_ts).total_seconds() / 3600.0
+                if silent_hours > _SILENT_GPS_HOURS:
+                    active_silent_candidates.append((trp, trp.vehicle, trp.driver, silent_hours))
+
+        if active_silent_candidates:
+            silent_keys = [f"watchtower:SILENT_GPS:{veh.id}" for _, veh, _, _ in active_silent_candidates]
             res_map = await fetch_resolutions_by_keys(
                 session=self.session,
                 company_id=self.company_id,
-                finding_keys=[a.finding_key for a in silent_alerts],
+                finding_keys=silent_keys,
             )
-            silent_vids = [
-                a.vehicle_id
-                for a in silent_alerts
-                if a.vehicle_id is not None and a.vehicle_id not in seen_gps_vehicle_ids
-            ]
-            silent_drv_by_vid: Dict[int, Driver] = {}
-            if silent_vids:
-                sv_rows = (
-                    await self.session.execute(
-                        select(Vehicle, Driver)
-                        .outerjoin(
-                            Driver,
-                            and_(
-                                Driver.id == Vehicle.assigned_driver_id,
-                                Driver.company_id == self.company_id,
-                            ),
-                        )
-                        .where(
-                            Vehicle.company_id == self.company_id,
-                            Vehicle.id.in_(silent_vids),
-                        )
-                    )
-                ).all()
-                for v, d in sv_rows:
-                    if d is not None:
-                        silent_drv_by_vid[v.id] = d
-
-            for a in silent_alerts:
-                if a.vehicle_id is None or a.vehicle_id in seen_gps_vehicle_ids:
-                    continue
-                res = res_map.get(a.finding_key)
+            for trp, veh, drv, silent_hours in active_silent_candidates:
+                fkey = f"watchtower:SILENT_GPS:{veh.id}"
+                res = res_map.get(fkey)
                 if res is not None:
                     ev = evaluate_resolution_state(res, now=now, wrap_for_llm=False)
                     if ev["state"] == "suppressed":
                         continue
-                seen_gps_vehicle_ids.add(a.vehicle_id)
-                drv = silent_drv_by_vid.get(a.vehicle_id)
-                title = (
-                    f"{a.vehicle_reg or f'Vehicle #{a.vehicle_id}'} • {drv.name}"
-                    if drv
-                    else (a.vehicle_reg or a.title)
-                )
+                seen_gps_vehicle_ids.add(veh.id)
+                reg = veh.registration_number
+                title = f"{reg} • {drv.name}" if drv else reg
                 sortable_cards.append(
                     (
                         0,
                         now.timestamp(),
                         TodayActionCard(
-                            id=f"silent_gps:{a.vehicle_id}",
+                            id=f"silent_gps:{veh.id}",
                             card_type="GPS_DROPOUT",
                             title=title,
-                            explanation=a.body[:220],
+                            explanation=(
+                                f"Vehicle {reg} on active trip {trp.trip_id} has sent no telemetry "
+                                f"ping for {int(round(silent_hours))} hours."
+                            )[:220],
                             rupee_impact=0,
                             evidence_url=None,
                             driver_phone=drv.phone_number if drv else None,
                         ),
                     )
                 )
+        t_watchtower = time.perf_counter()
 
         # --- 3. Completed Trips with POD Ready for Settlement ---
         t_pre_settle = time.perf_counter()
@@ -1137,7 +1241,14 @@ class OwnerTodayService:
                         ProofOfDelivery.company_id == self.company_id,
                     ),
                 )
-                .options(selectinload(Trip.vehicle), selectinload(Trip.driver))
+                .options(
+                    joinedload(Trip.vehicle).options(noload("*")),
+                    joinedload(Trip.driver).options(noload("*")),
+                    noload(Trip.company),
+                    noload(ProofOfDelivery.trip),
+                    noload(ProofOfDelivery.driver),
+                )
+                .execution_options(populate_existing=True)
                 .where(
                     Trip.company_id == self.company_id,
                     Trip.status == TripStatus.COMPLETED,
@@ -1145,168 +1256,135 @@ class OwnerTodayService:
                 .order_by(func.coalesce(Trip.actual_end_time, ProofOfDelivery.created_at).desc())
                 .limit(10)
             )
-        ).all()
+        ).unique().all()
 
         if completed_pod_trips:
             cand_trip_ids = [t.id for t, _ in completed_pod_trips if t.id not in queued_trip_ids]
-            settlement_keys = [f"today:SETTLEMENT_READY:{tid}" for tid in cand_trip_ids]
-            settlement_res_map = (
-                await fetch_resolutions_by_keys(
+            if cand_trip_ids:
+                settlement_keys = [f"today:SETTLEMENT_READY:{tid}" for tid in cand_trip_ids]
+                settlement_res_map = await fetch_resolutions_by_keys(
                     session=self.session,
                     company_id=self.company_id,
                     finding_keys=settlement_keys,
                 )
-                if settlement_keys
-                else {}
-            )
 
-            # Batch fetch expenses, advances, and settlements for candidate trips
-            exp_rows = (
-                (
+                # SQL GROUP BY aggregates avoid loading raw expense/advance/payment rows over TLS
+                exp_rows = (
                     await self.session.execute(
-                        select(Expense).where(
+                        select(
+                            Expense.trip_id,
+                            func.coalesce(
+                                func.sum(func.coalesce(Expense.approved_amount, Expense.amount, 0.0)),
+                                0.0,
+                            ),
+                        )
+                        .where(
                             Expense.company_id == self.company_id,
                             Expense.trip_id.in_(cand_trip_ids),
+                            Expense.status == ExpenseStatus.APPROVED,
                         )
+                        .group_by(Expense.trip_id)
                     )
-                )
-                .scalars()
-                .all()
-                if cand_trip_ids
-                else []
-            )
-            adv_rows = (
-                (
+                ).all()
+                approved_exp_by_tid = {int(tid): float(amt or 0.0) for tid, amt in exp_rows if tid is not None}
+
+                adv_rows = (
                     await self.session.execute(
-                        select(DriverAdvance).where(
+                        select(
+                            DriverAdvance.trip_id,
+                            func.coalesce(
+                                func.sum(func.coalesce(DriverAdvance.disbursed_amount, DriverAdvance.amount, 0.0)),
+                                0.0,
+                            ),
+                        )
+                        .where(
                             DriverAdvance.company_id == self.company_id,
                             DriverAdvance.trip_id.in_(cand_trip_ids),
                         )
+                        .group_by(DriverAdvance.trip_id)
                     )
-                )
-                .scalars()
-                .all()
-                if cand_trip_ids
-                else []
-            )
-            pay_rows = (
-                (
+                ).all()
+                adv_by_tid = {int(tid): float(amt or 0.0) for tid, amt in adv_rows if tid is not None}
+
+                pay_rows = (
                     await self.session.execute(
-                        select(PaymentTransaction).where(
+                        select(
+                            PaymentTransaction.trip_id,
+                            func.coalesce(func.sum(func.coalesce(PaymentTransaction.net_amount, 0.0)), 0.0),
+                        )
+                        .where(
                             PaymentTransaction.company_id == self.company_id,
                             PaymentTransaction.trip_id.in_(cand_trip_ids),
+                            PaymentTransaction.transaction_type.in_(
+                                (
+                                    PaymentTransactionType.DRIVER_SETTLEMENT,
+                                    PaymentTransactionType.EXPENSE_REIMBURSEMENT,
+                                )
+                            ),
+                            PaymentTransaction.status == PaymentLifecycleStatus.COMPLETED,
                         )
+                        .group_by(PaymentTransaction.trip_id)
                     )
-                )
-                .scalars()
-                .all()
-                if cand_trip_ids
-                else []
-            )
+                ).all()
+                settled_by_tid = {int(tid): float(amt or 0.0) for tid, amt in pay_rows if tid is not None}
 
-            for t, pod in completed_pod_trips:
-                if t.id in queued_trip_ids:
-                    continue
-                res = settlement_res_map.get(f"today:SETTLEMENT_READY:{t.id}")
-                if res is not None:
-                    ev = evaluate_resolution_state(res, now=now, wrap_for_llm=False)
-                    if ev["state"] == "suppressed":
+                for t, pod in completed_pod_trips:
+                    if t.id in queued_trip_ids:
+                        continue
+                    res = settlement_res_map.get(f"today:SETTLEMENT_READY:{t.id}")
+                    if res is not None:
+                        ev = evaluate_resolution_state(res, now=now, wrap_for_llm=False)
+                        if ev["state"] == "suppressed":
+                            continue
+
+                    approved_exp = approved_exp_by_tid.get(t.id, 0.0)
+                    adv_total = adv_by_tid.get(t.id, 0.0)
+                    settled_total = settled_by_tid.get(t.id, 0.0)
+                    net_payable = round(approved_exp - adv_total - settled_total, 2)
+                    if abs(net_payable) < 1.0:
                         continue
 
-                t_exps = [e for e in exp_rows if e.trip_id == t.id]
-                approved_exp = sum(
-                    float(e.approved_amount if e.approved_amount is not None else e.amount or 0.0)
-                    for e in t_exps
-                    if e.status == ExpenseStatus.APPROVED
-                )
-                adv_total = sum(
-                    float(a.disbursed_amount or a.amount or 0.0)
-                    for a in adv_rows
-                    if a.trip_id == t.id
-                )
-                settled_total = sum(
-                    float(p.net_amount or 0.0)
-                    for p in pay_rows
-                    if p.trip_id == t.id
-                    and p.transaction_type
-                    in (
-                        PaymentTransactionType.DRIVER_SETTLEMENT,
-                        PaymentTransactionType.EXPENSE_REIMBURSEMENT,
-                    )
-                    and p.status == PaymentLifecycleStatus.COMPLETED
-                )
-                net_payable = round(approved_exp - adv_total - settled_total, 2)
-                if abs(net_payable) < 1.0:
-                    continue
-
-                impact = max(0, int(round(abs(net_payable))))
-                veh_reg = t.vehicle.registration_number if t.vehicle else "Trip"
-                drv_name = t.driver.name if t.driver else "Driver"
-                drv_phone = t.driver.phone_number if t.driver else None
-                end_ts = (_to_utc(t.actual_end_time or pod.created_at) or now).timestamp()
-                direction_label = "Payable" if net_payable >= 0 else "Recoverable"
-                sortable_cards.append(
-                    (
-                        impact,
-                        end_ts,
-                        TodayActionCard(
-                            id=f"settlement:{t.id}",
-                            card_type="SETTLEMENT_READY",
-                            title=f"{veh_reg} • {drv_name} • ₹{impact:,}",
-                            explanation=(
-                                f"Trip {t.trip_id} POD verified. Approved ₹{approved_exp:,.0f} "
-                                f"- Advance ₹{adv_total:,.0f} = {direction_label} ₹{impact:,}."
+                    impact = max(0, int(round(abs(net_payable))))
+                    veh_reg = t.vehicle.registration_number if t.vehicle else "Trip"
+                    drv_name = t.driver.name if t.driver else "Driver"
+                    drv_phone = t.driver.phone_number if t.driver else None
+                    end_ts = (_to_utc(t.actual_end_time or pod.created_at) or now).timestamp()
+                    direction_label = "Payable" if net_payable >= 0 else "Recoverable"
+                    sortable_cards.append(
+                        (
+                            impact,
+                            end_ts,
+                            TodayActionCard(
+                                id=f"settlement:{t.id}",
+                                card_type="SETTLEMENT_READY",
+                                title=f"{veh_reg} • {drv_name} • ₹{impact:,}",
+                                explanation=(
+                                    f"Trip {t.trip_id} POD verified. Approved ₹{approved_exp:,.0f} "
+                                    f"- Advance ₹{adv_total:,.0f} = {direction_label} ₹{impact:,}."
+                                ),
+                                rupee_impact=impact,
+                                evidence_url=None,
+                                driver_phone=drv_phone,
                             ),
-                            rupee_impact=impact,
-                            evidence_url=None,
-                            driver_phone=drv_phone,
-                        ),
+                        )
                     )
-                )
 
         # Sort by rupee_impact DESC, then created_at DESC
         sortable_cards.sort(key=lambda item: (-item[0], -item[1], item[2].id))
         action_cards = [item[2] for item in sortable_cards]
 
-        # --- Active Trips Preview (max 5 most recent active trips) ---
+        # --- Active Trips Preview (max 5 most recent active trips; reuse VCL & queue_rows) ---
         active_trips = all_active_trips[:5]
-
-        preview_vids = {t.vehicle_id for t in active_trips if t.vehicle_id is not None}
         preview_tids = {t.id for t in active_trips}
 
-        vcl_latest_by_vid: Dict[int, datetime] = {}
-        if preview_vids:
-            vcls = (
-                await self.session.execute(
-                    select(VehicleCurrentLocation)
-                    .where(VehicleCurrentLocation.vehicle_id.in_(preview_vids))
-                    .order_by(VehicleCurrentLocation.last_timestamp.desc())
-                )
-            ).scalars().all()
-            for vcl in vcls:
-                ts = _to_utc(vcl.last_timestamp)
-                if ts and (
-                    vcl.vehicle_id not in vcl_latest_by_vid
-                    or ts > vcl_latest_by_vid[vcl.vehicle_id]
-                ):
-                    vcl_latest_by_vid[vcl.vehicle_id] = ts
-
-        pending_bill_trip_ids: set[int] = set()
+        pending_bill_trip_ids: set[int] = {
+            int(r.trip_id) for r in queue_rows if r.trip_id is not None and r.trip_id in preview_tids
+        }
         if preview_tids:
-            pq_tids = (
-                await self.session.execute(
-                    select(CopilotApprovalQueueItem.trip_id).where(
-                        CopilotApprovalQueueItem.company_id == self.company_id,
-                        CopilotApprovalQueueItem.status == "PENDING",
-                        CopilotApprovalQueueItem.trip_id.in_(preview_tids),
-                    )
-                )
-            ).scalars().all()
-            pending_bill_trip_ids.update(int(tid) for tid in pq_tids if tid is not None)
-
             pe_tids = (
                 await self.session.execute(
-                    select(Expense.trip_id).where(
+                    select(Expense.trip_id)
+                    .where(
                         Expense.company_id == self.company_id,
                         Expense.trip_id.in_(preview_tids),
                         Expense.status.in_(
@@ -1318,6 +1396,7 @@ class OwnerTodayService:
                             )
                         ),
                     )
+                    .distinct()
                 )
             ).scalars().all()
             pending_bill_trip_ids.update(int(tid) for tid in pe_tids if tid is not None)
@@ -1403,7 +1482,7 @@ class OwnerTodayService:
         else:
             logger.info(timing_msg, *timing_args)
 
-        return TodayFeedResponse(
+        resp = TodayFeedResponse(
             summary=TodaySummary(
                 leaks_caught_mtd_inr=leaks_caught_mtd_inr,
                 pending_count=pending_count,
@@ -1415,6 +1494,8 @@ class OwnerTodayService:
             action_cards=action_cards,
             active_trips_preview=active_trips_preview,
         )
+        await _set_cached_today_feed(self.company_id, resp)
+        return resp
 
     async def resolve_action_detail(
         self,

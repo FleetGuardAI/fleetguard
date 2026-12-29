@@ -250,6 +250,11 @@ class ApprovalQueueService:
             await self.uow.commit()
         else:
             await self.session.commit()
+        try:
+            from services.owner_today_service import invalidate_today_feed_cache
+            await invalidate_today_feed_cache(self.company_id)
+        except Exception:
+            pass
 
     async def list_items(
         self,

@@ -17,7 +17,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select, func, or_, and_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import noload, selectinload
 
 from database import get_db
 from models.document import Document
@@ -229,6 +229,146 @@ async def _serialize_maintenance_record(
         created_at=record.created_at,
         updated_at=record.updated_at,
     )
+
+
+async def _serialize_maintenance_records_batch(
+    db: AsyncSession,
+    records: List[MaintenanceRecord],
+    company_id: int,
+) -> List[MaintenanceRecordResponse]:
+    """Batch-serialize maintenance records in O(1) DB queries + 1 batch signed-URL call."""
+    if not records:
+        return []
+
+    veh_ids = list({r.vehicle_id for r in records if r.vehicle_id is not None})
+    drv_ids = list({r.driver_id for r in records if r.driver_id is not None})
+    vnd_ids = list({r.vendor_id for r in records if r.vendor_id is not None})
+    doc_ids = list(
+        {
+            d_link.document_id
+            for r in records
+            for d_link in (r.documents or [])
+            if d_link.document_id is not None
+        }
+    )
+
+    veh_map: Dict[int, Vehicle] = {}
+    if veh_ids:
+        v_rows = (
+            await db.execute(
+                select(Vehicle)
+                .options(noload("*"))
+                .where(Vehicle.company_id == company_id, Vehicle.id.in_(veh_ids))
+            )
+        ).scalars().all()
+        veh_map = {v.id: v for v in v_rows}
+
+    drv_map: Dict[int, Driver] = {}
+    if drv_ids:
+        d_rows = (
+            await db.execute(
+                select(Driver)
+                .options(noload("*"))
+                .where(Driver.company_id == company_id, Driver.id.in_(drv_ids))
+            )
+        ).scalars().all()
+        drv_map = {d.id: d for d in d_rows}
+
+    vnd_map: Dict[int, Vendor] = {}
+    if vnd_ids:
+        vn_rows = (
+            await db.execute(
+                select(Vendor)
+                .options(noload("*"))
+                .where(Vendor.company_id == company_id, Vendor.id.in_(vnd_ids))
+            )
+        ).scalars().all()
+        vnd_map = {vn.id: vn for vn in vn_rows}
+
+    doc_map: Dict[Any, Document] = {}
+    signed_by_path: Dict[str, Optional[str]] = {}
+    if doc_ids:
+        doc_rows = (
+            await db.execute(
+                select(Document)
+                .options(noload("*"))
+                .where(Document.company_id == company_id, Document.id.in_(doc_ids))
+            )
+        ).scalars().all()
+        doc_map = {d.id: d for d in doc_rows}
+        paths = list({d.storage_path for d in doc_rows if d.storage_path})
+        if paths:
+            signed_by_path = await storage_service.create_signed_urls_batch_async(
+                paths, expires_in=3600, expected_company_id=company_id
+            )
+
+    responses: List[MaintenanceRecordResponse] = []
+    for record in records:
+        vehicle = veh_map.get(record.vehicle_id) if record.vehicle_id else None
+        driver = drv_map.get(record.driver_id) if record.driver_id else None
+        vendor = vnd_map.get(record.vendor_id) if record.vendor_id else None
+        doc_items: List[MaintenanceDocumentResponse] = []
+        for d_link in record.documents or []:
+            doc = doc_map.get(d_link.document_id)
+            signed = (
+                (signed_by_path.get(doc.storage_path) or doc.storage_path)
+                if (doc and doc.storage_path)
+                else None
+            )
+            doc_items.append(
+                MaintenanceDocumentResponse(
+                    id=d_link.id,
+                    document_id=d_link.document_id,
+                    document_name=doc.name or doc.original_filename if doc else None,
+                    mime_type=doc.mime_type if doc else None,
+                    signed_url=signed,
+                )
+            )
+        responses.append(
+            MaintenanceRecordResponse(
+                id=record.id,
+                business_id=record.business_id,
+                status=record.status,
+                category=record.category,
+                service_type=record.service_type,
+                priority=record.priority or "MEDIUM",
+                company_id=record.company_id,
+                vehicle_id=record.vehicle_id,
+                vehicle_plate=vehicle.registration_number if vehicle else None,
+                driver_id=record.driver_id,
+                driver_name=driver.name if driver else None,
+                trip_id=record.trip_id,
+                expense_id=record.expense_id,
+                vendor_id=record.vendor_id,
+                vendor_name=vendor.display_name if vendor else None,
+                breakdown_ticket_id=record.breakdown_ticket_id,
+                invoice_number=record.invoice_number,
+                description=record.description,
+                notes=record.notes,
+                odometer=record.odometer,
+                cost=float(record.cost or 0.0),
+                parts_cost=float(record.parts_cost or 0.0),
+                labour_cost=float(record.labour_cost or 0.0),
+                other_cost=float(record.other_cost or 0.0),
+                workshop=record.workshop,
+                service_provider=record.service_provider,
+                scheduled_date=record.scheduled_date,
+                started_date=record.started_date,
+                completed_date=record.completed_date,
+                downtime_hours=record.downtime_hours,
+                next_service_due_km=record.next_service_due_km,
+                next_service_due_date=record.next_service_due_date,
+                tasks=[MaintenanceTaskResponse.model_validate(t) for t in (record.tasks or [])],
+                parts=[MaintenancePartResponse.model_validate(p) for p in (record.parts or [])],
+                labour=[MaintenanceLabourResponse.model_validate(l) for l in (record.labour or [])],
+                documents=doc_items,
+                origin_type=record.origin_type,
+                origin_id=record.origin_id,
+                created_at=record.created_at,
+                updated_at=record.updated_at,
+            )
+        )
+    return responses
 
 
 async def _get_locked_maintenance_record(
@@ -1386,22 +1526,24 @@ async def list_maintenance(
             )
         )
 
-    query = query.order_by(MaintenanceRecord.id.desc()).offset(offset).limit(limit)
+    query = (
+        query.options(
+            noload(MaintenanceRecord.vehicle),
+            noload(MaintenanceRecord.company),
+            noload(MaintenanceRecord.driver),
+            noload(MaintenanceRecord.trip),
+            noload(MaintenanceRecord.expense),
+            selectinload(MaintenanceRecord.tasks),
+            selectinload(MaintenanceRecord.parts),
+            selectinload(MaintenanceRecord.labour),
+            selectinload(MaintenanceRecord.documents),
+        )
+        .order_by(MaintenanceRecord.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
     records = list((await db.execute(query)).scalars().all())
-
-    veh_map = {
-        v.id: v
-        for v in (await db.execute(select(Vehicle).where(Vehicle.company_id == company_id))).scalars().all()
-    }
-    drv_map = {
-        d.id: d
-        for d in (await db.execute(select(Driver).where(Driver.company_id == company_id))).scalars().all()
-    }
-    vnd_map = {
-        vn.id: vn
-        for vn in (await db.execute(select(Vendor).where(Vendor.company_id == company_id))).scalars().all()
-    }
-    return [await _serialize_maintenance_record(db, r, veh_map, drv_map, vnd_map) for r in records]
+    return await _serialize_maintenance_records_batch(db, records, company_id)
 
 
 @router.get("/vehicles/{vehicle_id}/maintenance", response_model=List[MaintenanceRecordResponse])
@@ -1419,6 +1561,17 @@ async def get_maintenance_by_vehicle(
 
     result = await db.execute(
         select(MaintenanceRecord)
+        .options(
+            noload(MaintenanceRecord.vehicle),
+            noload(MaintenanceRecord.company),
+            noload(MaintenanceRecord.driver),
+            noload(MaintenanceRecord.trip),
+            noload(MaintenanceRecord.expense),
+            selectinload(MaintenanceRecord.tasks),
+            selectinload(MaintenanceRecord.parts),
+            selectinload(MaintenanceRecord.labour),
+            selectinload(MaintenanceRecord.documents),
+        )
         .where(
             MaintenanceRecord.vehicle_id == vehicle_id,
             MaintenanceRecord.company_id == current_user.company_id,
@@ -1427,8 +1580,8 @@ async def get_maintenance_by_vehicle(
         .offset(offset)
         .limit(limit)
     )
-    records = result.scalars().all()
-    return [await _serialize_maintenance_record(db, r) for r in records]
+    records = list(result.scalars().all())
+    return await _serialize_maintenance_records_batch(db, records, current_user.company_id)
 
 
 @router.get("/maintenance/{maintenance_id}", response_model=MaintenanceRecordResponse)
@@ -1440,7 +1593,19 @@ async def get_maintenance(
     """Get a single maintenance record by ID. Verifies company ownership."""
     record = (
         await db.execute(
-            select(MaintenanceRecord).where(
+            select(MaintenanceRecord)
+            .options(
+                noload(MaintenanceRecord.vehicle),
+                noload(MaintenanceRecord.company),
+                noload(MaintenanceRecord.driver),
+                noload(MaintenanceRecord.trip),
+                noload(MaintenanceRecord.expense),
+                selectinload(MaintenanceRecord.tasks),
+                selectinload(MaintenanceRecord.parts),
+                selectinload(MaintenanceRecord.labour),
+                selectinload(MaintenanceRecord.documents),
+            )
+            .where(
                 MaintenanceRecord.id == maintenance_id,
                 MaintenanceRecord.company_id == current_user.company_id,
             )
@@ -1448,7 +1613,8 @@ async def get_maintenance(
     ).scalar_one_or_none()
     if not record:
         raise HTTPException(404, f"Maintenance Record {maintenance_id} not found")
-    return await _serialize_maintenance_record(db, record)
+    serialized = await _serialize_maintenance_records_batch(db, [record], current_user.company_id)
+    return serialized[0]
 
 
 @router.post("/maintenance", response_model=MaintenanceRecordResponse, status_code=201)

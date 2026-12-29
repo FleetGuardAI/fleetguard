@@ -6,6 +6,7 @@ Handles database operations for the Vehicle Domain.
 from typing import Optional, Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import noload
 
 from models.vehicle_domain import Vehicle, VehicleStatus
 
@@ -15,7 +16,7 @@ class VehicleRepository:
         self.db = db
 
     async def get_vehicle_by_id(self, vehicle_id: int, company_id: Optional[int] = None) -> Optional[Vehicle]:
-        stmt = select(Vehicle).where(Vehicle.id == vehicle_id)
+        stmt = select(Vehicle).options(noload("*")).where(Vehicle.id == vehicle_id)
         if company_id is not None:
             stmt = stmt.where(Vehicle.company_id == company_id)
         result = await self.db.execute(stmt)
@@ -64,7 +65,7 @@ class VehicleRepository:
                 )
             )
 
-        query = query.order_by(Vehicle.registration_number).offset(offset).limit(limit)
+        query = query.options(noload("*")).order_by(Vehicle.registration_number).offset(offset).limit(limit)
         result = await self.db.execute(query)
         return result.scalars().all()
 
