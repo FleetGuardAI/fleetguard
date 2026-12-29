@@ -24,26 +24,52 @@ logger = logging.getLogger("fleetguard.infrastructure.llm.openai")
 
 
 
+_GEMINI_COMPAT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+_GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+
+
+def is_gemini_endpoint(base_url: Optional[str] = None) -> bool:
+    """Return True when GEMINI_API_KEY is set or LLM_BASE_URL targets Google's Gemini endpoint."""
+    eff_base = (base_url if base_url is not None else (settings.LLM_BASE_URL or "")).strip().lower()
+    has_gemini_key = bool(settings.GEMINI_API_KEY and str(settings.GEMINI_API_KEY).strip())
+    return has_gemini_key or ("generativelanguage.googleapis.com" in eff_base)
+
+
+def resolve_effective_gemini_model() -> str:
+    """
+    Resolve the active Gemini model from `GEMINI_MODEL` / `OPENAI_MODEL`,
+    defaulting to free-tier `gemini-3.5-flash-lite` whenever configured models are unset or `gpt-*`.
+    """
+    gemini_cfg = (getattr(settings, "GEMINI_MODEL", None) or "").strip()
+    openai_cfg = (settings.OPENAI_MODEL or "").strip()
+    if gemini_cfg and gemini_cfg != _GEMINI_DEFAULT_MODEL and not gemini_cfg.lower().startswith("gpt-"):
+        return gemini_cfg
+    if openai_cfg and not openai_cfg.lower().startswith("gpt-"):
+        return openai_cfg
+    if gemini_cfg and not gemini_cfg.lower().startswith("gpt-"):
+        return gemini_cfg
+    return _GEMINI_DEFAULT_MODEL
+
+
 class OpenAIProvider(LLMProvider):
-    """Implementation of LLMProvider for OpenAI."""
+    """Implementation of LLMProvider for OpenAI / Gemini OpenAI-compatible APIs."""
 
     def __init__(self):
         # Prefer Gemini API key if present
         api_key = settings.GEMINI_API_KEY or settings.OPENAI_API_KEY
         if not api_key:
             logger.warning("API key is not set. LLMProvider will fail on calls.")
-        
+
         base_url = settings.LLM_BASE_URL
-        model = settings.OPENAI_MODEL
-        
-        if settings.GEMINI_API_KEY:
-            # When using Gemini API key, we must hit the Gemini OpenAI-compatible endpoint if no custom base_url is set
+        self._is_gemini = is_gemini_endpoint(base_url)
+
+        if self._is_gemini:
             if not base_url:
-                base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
-            # Use gemini model if we are using gemini endpoint. Default to gemini-3.6-flash
-            if model == "gpt-4o": # Only override if it wasn't explicitly changed from the default
-                model = "gemini-3.6-flash"
-            
+                base_url = _GEMINI_COMPAT_BASE_URL
+            model = resolve_effective_gemini_model()
+        else:
+            model = settings.OPENAI_MODEL
+
         masked_key = f"{api_key[:8]}...{api_key[-4:]}" if api_key else "None"
         logger.info(f"Initializing AsyncOpenAI: base_url={base_url}, model={model}, key={masked_key}")
         self.client = (
@@ -53,6 +79,28 @@ class OpenAIProvider(LLMProvider):
         )
         self.model = model
         self.vision_model = getattr(settings, "OPENAI_VISION_MODEL", None) or model
+
+    def sanitize_model_for_provider(self, requested_model: Optional[str]) -> str:
+        """
+        Safety guard: never forward a `gpt-*` model name to Google's Gemini endpoint.
+        Falls back to the configured Gemini model (`gemini-3.5-flash-lite` default).
+        """
+        candidate = (requested_model or "").strip() or self.model
+        client_base = str(getattr(self.client, "base_url", "") or "").lower()
+        gemini_active = self._is_gemini or ("generativelanguage.googleapis.com" in client_base)
+        if gemini_active and candidate.lower().startswith("gpt-"):
+            fallback = (
+                self.model
+                if self.model and not str(self.model).lower().startswith("gpt-")
+                else resolve_effective_gemini_model()
+            )
+            logger.warning(
+                "Blocked OpenAI model '%s' on Gemini endpoint; falling back to '%s'.",
+                candidate,
+                fallback,
+            )
+            return fallback
+        return candidate
 
     def _build_completion_kwargs(
         self,
@@ -76,7 +124,7 @@ class OpenAIProvider(LLMProvider):
             oai_messages.append(m)
 
         kwargs: Dict[str, Any] = {
-            "model": model or self.model,
+            "model": self.sanitize_model_for_provider(model),
             "messages": oai_messages,
             "temperature": temperature,
         }

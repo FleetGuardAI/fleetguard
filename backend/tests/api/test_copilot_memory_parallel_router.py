@@ -515,3 +515,62 @@ def test_alembic_conversation_metadata_migration_compiles():
     alembic_cfg.set_main_option("script_location", str(backend_dir / "migrations"))
     alembic_cfg.set_main_option("sqlalchemy.url", "sqlite+aiosqlite:///./test_db.sqlite")
     command.upgrade(alembic_cfg, "e4f5a6b7c8d9:f5a6b7c8d9e0", sql=True)
+
+
+def test_copilot_router_and_openai_provider_gemini_guard(monkeypatch):
+    """
+    When GEMINI_API_KEY is active or LLM_BASE_URL points to Google Gemini,
+    neither CopilotModelRouter nor OpenAIProvider may send `gpt-*` (e.g. gpt-4o-mini)
+    to Gemini's OpenAI-compatible endpoint; default falls back to gemini-3.5-flash-lite
+    and respects configured GEMINI_MODEL / OPENAI_MODEL values.
+    """
+    from infrastructure.llm.openai_provider import OpenAIProvider
+
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
+    monkeypatch.setattr(settings, "LLM_BASE_URL", None)
+    monkeypatch.setattr(settings, "GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(settings, "OPENAI_MODEL", "gpt-4o")
+    monkeypatch.setattr(settings, "OPENAI_FAST_MODEL", "gpt-4o-mini")
+    monkeypatch.setattr(settings, "OPENAI_REASONING_MODEL", "gpt-4o")
+    monkeypatch.setattr(settings, "COPILOT_FAST_MODEL", None)
+    monkeypatch.setattr(settings, "COPILOT_REASONING_MODEL", None)
+
+    router = CopilotModelRouter()
+    assert router.select_route(message="Hi").model == "gemini-3.5-flash-lite"
+    assert router.select_route(message="Why did diesel spend spike?").model == "gemini-3.5-flash-lite"
+
+    provider = OpenAIProvider()
+    assert provider.model == "gemini-3.5-flash-lite"
+    kwargs_guarded = provider._build_completion_kwargs(
+        [LLMMessage(role="user", content="hi")],
+        tools=None,
+        temperature=0.0,
+        max_tokens=None,
+        stream=True,
+        model="gpt-4o-mini",
+    )
+    assert kwargs_guarded["model"] == "gemini-3.5-flash-lite"
+
+    # Also test explicit LLM_BASE_URL pointing to Gemini with custom GEMINI_MODEL
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", None)
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "key-for-compat")
+    monkeypatch.setattr(
+        settings,
+        "LLM_BASE_URL",
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+    )
+    monkeypatch.setattr(settings, "GEMINI_MODEL", "gemini-2.5-flash")
+
+    router2 = CopilotModelRouter()
+    assert router2.select_route(message="Hi").model == "gemini-2.5-flash"
+    provider2 = OpenAIProvider()
+    kwargs_custom = provider2._build_completion_kwargs(
+        [LLMMessage(role="user", content="hi")],
+        tools=None,
+        temperature=0.0,
+        max_tokens=None,
+        stream=True,
+        model="gpt-4o-mini",
+    )
+    assert kwargs_custom["model"] == "gemini-2.5-flash"

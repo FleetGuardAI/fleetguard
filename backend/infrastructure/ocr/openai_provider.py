@@ -7,6 +7,10 @@ from typing import Dict, Any, Optional
 
 from openai import AsyncOpenAI
 from config import settings
+from infrastructure.llm.openai_provider import (
+    is_gemini_endpoint,
+    resolve_effective_gemini_model,
+)
 from infrastructure.ocr.models import OCRResult
 from infrastructure.ocr.provider import OCRProvider
 
@@ -14,19 +18,19 @@ logger = logging.getLogger("fleetguard.infrastructure.ocr.openai")
 
 class OpenAIOCRProvider(OCRProvider):
     """
-    OpenAI Vision based OCR Provider.
+    OpenAI / Gemini Vision based OCR Provider.
     Extracts structured receipt data from images.
     """
     
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or settings.GEMINI_API_KEY or settings.OPENAI_API_KEY
         self.base_url = settings.LLM_BASE_URL
-        self.model = settings.OPENAI_MODEL
-        
-        if settings.GEMINI_API_KEY and not self.base_url:
-            self.base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
-            if self.model == "gpt-4o":
-                self.model = "gemini-3.6-flash"
+        if is_gemini_endpoint(self.base_url):
+            if not self.base_url:
+                self.base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+            self.model = resolve_effective_gemini_model()
+        else:
+            self.model = settings.OPENAI_MODEL
                 
         # Do not initialize AsyncOpenAI if key is missing, handle in extract_text
         self.client = None

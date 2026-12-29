@@ -29,9 +29,10 @@ class Settings(BaseSettings):
     # DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/fleetguard
     DATABASE_URL: str
 
-    # --- OpenAI (for receipt OCR via Vision API) ---
+    # --- OpenAI / Gemini LLM Configuration ---
     OPENAI_API_KEY: Optional[str] = None
     GEMINI_API_KEY: Optional[str] = None
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     OPENAI_MODEL: str = "gpt-4o"
     OPENAI_FAST_MODEL: str = "gpt-4o-mini"
     OPENAI_REASONING_MODEL: str = "gpt-4o"

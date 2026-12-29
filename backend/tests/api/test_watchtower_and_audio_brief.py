@@ -885,7 +885,7 @@ async def test_edge_tts_failure_returns_503_and_gemini_default_when_openai_unset
     provider = OpenAIProvider()
     assert provider.client is not None
     assert "generativelanguage.googleapis.com" in str(provider.client.base_url)
-    assert provider.model == "gemini-3.6-flash"
+    assert provider.model == "gemini-3.5-flash-lite"
 
     extractor = AIExtractionService()
     assert extractor.is_available is True

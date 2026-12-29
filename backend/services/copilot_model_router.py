@@ -11,6 +11,10 @@ from dataclasses import dataclass
 from typing import Literal, Optional, Sequence
 
 from config import settings
+from infrastructure.llm.openai_provider import (
+    is_gemini_endpoint,
+    resolve_effective_gemini_model,
+)
 
 ModelTier = Literal["fast", "reasoning"]
 EffectiveModelTier = Literal["fast", "reasoning", "escalated"]
@@ -55,18 +59,23 @@ class CopilotModelRouter:
     def resolve_model_for_tier(self, tier: EffectiveModelTier) -> str:
         fallback = self._default_override or settings.OPENAI_MODEL
         if tier == "fast":
-            return (
+            chosen = (
                 self._fast_override
                 or settings.COPILOT_FAST_MODEL
                 or settings.OPENAI_FAST_MODEL
                 or fallback
             )
-        return (
-            self._reasoning_override
-            or settings.COPILOT_REASONING_MODEL
-            or settings.OPENAI_REASONING_MODEL
-            or fallback
-        )
+        else:
+            chosen = (
+                self._reasoning_override
+                or settings.COPILOT_REASONING_MODEL
+                or settings.OPENAI_REASONING_MODEL
+                or fallback
+            )
+
+        if is_gemini_endpoint() and str(chosen or "").strip().lower().startswith("gpt-"):
+            return resolve_effective_gemini_model()
+        return chosen
 
     @staticmethod
     def select_tier(user_message: str, has_pinned_entity: bool = False) -> ModelTier:
