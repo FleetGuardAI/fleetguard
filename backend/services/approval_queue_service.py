@@ -75,8 +75,20 @@ def to_approval_item_out(row: CopilotApprovalQueueItem) -> ApprovalQueueItemOut:
         draft_payload=row.draft_payload or {},
         attachment_document_id=row.attachment_document_id,
         attachment_sha256=row.attachment_sha256,
+        bill_number=row.bill_number,
+        audit_flags=list(row.audit_flags or []),
+        rupee_impact_inr=int(row.rupee_impact_inr or 0),
+        explanation=row.explanation,
+        audit_metadata=row.audit_metadata,
         gps_lat=row.gps_lat,
         gps_lng=row.gps_lng,
+        odometer_km=row.odometer_km,
+        odometer_image_url=row.odometer_image_url,
+        odometer_image_sha256=row.odometer_image_sha256,
+        odometer_ocr_raw=row.odometer_ocr_raw,
+        captured_lat=row.captured_lat,
+        captured_lng=row.captured_lng,
+        captured_at=row.captured_at,
         idempotency_key=row.idempotency_key,
         reviewed_by=row.reviewed_by,
         reviewed_at=row.reviewed_at,
@@ -409,7 +421,11 @@ class ApprovalQueueService:
             except ValueError:
                 occurred_at = None
 
-        odometer_raw = eff.get("odometer_km") if eff.get("odometer_km") is not None else eff.get("odometer")
+        odometer_raw = (
+            eff.get("odometer_km")
+            if eff.get("odometer_km") is not None
+            else (eff.get("odometer") if eff.get("odometer") is not None else row.odometer_km)
+        )
         odometer_val = float(odometer_raw) if odometer_raw is not None else None
 
         fuel_service = FuelService(self.uow)

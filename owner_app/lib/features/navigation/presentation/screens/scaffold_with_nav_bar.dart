@@ -3,7 +3,6 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:fleetguard_owner/l10n/app_localizations.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/services/owner_realtime_service.dart';
 import '../../../../core/storage/offline_cache_service.dart';
@@ -57,7 +56,6 @@ class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
 
   @override
   Widget build(BuildContext context) {
-    final loc = AppLocalizations.of(context)!;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final currentIndex = _calculateSelectedIndex(context);
     final isSocketDown = ref.watch(ownerConnectionLostProvider);
@@ -68,7 +66,7 @@ class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
       canPop: currentIndex == 0,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && currentIndex != 0) {
-          context.go('/dashboard');
+          context.go('/today');
         }
       },
       child: Scaffold(
@@ -125,6 +123,17 @@ class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
           ],
         ),
         extendBody: true,
+        floatingActionButton: FloatingActionButton.extended(
+          heroTag: 'vahan_copilot_fab',
+          onPressed: () => context.push('/copilot'),
+          backgroundColor: AppColors.primary,
+          foregroundColor: Colors.white,
+          icon: const Icon(Icons.mic_rounded),
+          label: const Text(
+            'Vahan',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ),
         bottomNavigationBar: SafeArea(
           bottom: true,
           child: Container(
@@ -158,16 +167,19 @@ class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
-                      _buildNavItem(context, Icons.home_rounded, loc.home, 0,
+                      _buildNavItem(context, Icons.today_rounded, 'Today', 0,
                           currentIndex, isDark),
+                      _buildNavItem(context, Icons.route_rounded, 'Trips', 1,
+                          currentIndex, isDark),
+                      _buildNavItem(
+                          context,
+                          Icons.account_balance_wallet_rounded,
+                          'Khata',
+                          2,
+                          currentIndex,
+                          isDark),
                       _buildNavItem(context, Icons.local_shipping_rounded,
-                          loc.fleet, 1, currentIndex, isDark),
-                      _buildNavItem(context, Icons.hub_rounded, 'Ops', 2,
-                          currentIndex, isDark),
-                      _buildNavItem(context, Icons.insights_rounded, 'Intel', 3,
-                          currentIndex, isDark),
-                      _buildNavItem(context, Icons.person_rounded, loc.profile,
-                          4, currentIndex, isDark),
+                          'Fleet', 3, currentIndex, isDark),
                     ],
                   ),
                 ),
@@ -240,39 +252,30 @@ class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
 
   static int _calculateSelectedIndex(BuildContext context) {
     final String location = GoRouterState.of(context).uri.toString();
-    if (location.startsWith('/dashboard')) return 0;
-    if (location.startsWith('/fleet')) return 1;
-    if (location.startsWith('/operations') ||
-        location.startsWith('/trips') ||
-        location.startsWith('/finance')) {
+    if (location.startsWith('/today')) return 0;
+    if (location.startsWith('/trips')) return 1;
+    if (location.startsWith('/khata') ||
+        location.startsWith('/finance') ||
+        location.startsWith('/payments')) {
       return 2;
     }
-    if (location.startsWith('/intelligence') ||
-        location.startsWith('/copilot')) {
-      return 3;
-    }
-    if (location.startsWith('/profile') || location.startsWith('/team')) {
-      return 4;
-    }
+    if (location.startsWith('/fleet')) return 3;
     return 0;
   }
 
   void _onItemTapped(int index, BuildContext context) {
     switch (index) {
       case 0:
-        context.go('/dashboard');
+        context.go('/today');
         break;
       case 1:
-        context.go('/fleet');
+        context.go('/trips');
         break;
       case 2:
-        context.go('/operations');
+        context.go('/khata');
         break;
       case 3:
-        context.go('/intelligence');
-        break;
-      case 4:
-        context.go('/profile');
+        context.go('/fleet');
         break;
     }
   }

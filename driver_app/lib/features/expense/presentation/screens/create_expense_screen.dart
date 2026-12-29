@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:flutter/material.dart';
@@ -6,14 +7,40 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../../core/config/theme/app_colors.dart';
+import '../../../../core/services/location_service.dart';
 import '../../../../core/widgets/vahan_widgets.dart';
 import '../../../dashboard/presentation/providers/dashboard_providers.dart';
 import '../../data/expense_repository.dart';
 import '../providers/expense_provider.dart';
 
+class CapturedGpsPoint {
+  const CapturedGpsPoint({
+    required this.latitude,
+    required this.longitude,
+    this.capturedAt,
+  });
+
+  final double latitude;
+  final double longitude;
+  final DateTime? capturedAt;
+}
+
+typedef CameraOdometerPickerFn = Future<File?> Function();
+typedef CaptureLocationFn = Future<CapturedGpsPoint?> Function();
+
 class CreateExpenseScreen extends ConsumerStatefulWidget {
-  const CreateExpenseScreen({super.key, this.existingExpense});
+  const CreateExpenseScreen({
+    super.key,
+    this.existingExpense,
+    this.cameraOdometerPicker,
+    this.receiptImagePicker,
+    this.captureLocationFn,
+  });
+
   final Map<String, dynamic>? existingExpense;
+  final CameraOdometerPickerFn? cameraOdometerPicker;
+  final CameraOdometerPickerFn? receiptImagePicker;
+  final CaptureLocationFn? captureLocationFn;
 
   @override
   ConsumerState<CreateExpenseScreen> createState() => _CreateExpenseScreenState();
@@ -60,7 +87,12 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
   bool _isSubmitting = false;
 
   File? _receiptImage;
+  File? _odometerImage;
   String? _uploadedReceiptUrl;
+  double? _capturedLat;
+  double? _capturedLng;
+  DateTime? _capturedAt;
+  bool _isCapturingOdometer = false;
 
   @override
   void initState() {
@@ -101,47 +133,123 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
     return null;
   }
 
+  Future<void> _captureSilentLocationTag() async {
+    final now = DateTime.now().toUtc();
+    _capturedAt ??= now;
+    try {
+      final point = await (() async {
+        if (widget.captureLocationFn != null) {
+          return await widget.captureLocationFn!();
+        }
+        final pos = await LocationService.getCurrentPosition();
+        if (pos == null) return null;
+        return CapturedGpsPoint(
+          latitude: pos.latitude,
+          longitude: pos.longitude,
+          capturedAt: DateTime.now().toUtc(),
+        );
+      })().timeout(const Duration(seconds: 3));
+      if (point != null && mounted) {
+        setState(() {
+          _capturedLat = point.latitude;
+          _capturedLng = point.longitude;
+          _capturedAt = point.capturedAt ?? DateTime.now().toUtc();
+        });
+      }
+    } catch (_) {
+      // Never block driver on weak GPS or 3s timeout
+      if (mounted && _capturedAt == null) {
+        setState(() => _capturedAt = now);
+      }
+    }
+  }
+
+  Future<void> _captureOdometerPhoto() async {
+    setState(() => _isCapturingOdometer = true);
+    try {
+      File? finalFile;
+      if (widget.cameraOdometerPicker != null) {
+        finalFile = await widget.cameraOdometerPicker!();
+      } else {
+        final picker = ImagePicker();
+        final picked = await picker.pickImage(
+          source: ImageSource.camera,
+          imageQuality: 80,
+          maxWidth: 1280,
+          maxHeight: 1280,
+        );
+        if (picked != null) {
+          final targetPath = '${picked.path}_odo_compressed.jpg';
+          final compressed = await FlutterImageCompress.compressAndGetFile(
+            picked.path,
+            targetPath,
+            quality: 80,
+            minWidth: 1280,
+            minHeight: 1280,
+          );
+          finalFile = File(compressed?.path ?? picked.path);
+        }
+      }
+
+      if (finalFile == null || !mounted) return;
+      setState(() => _odometerImage = finalFile);
+      await _captureSilentLocationTag();
+    } finally {
+      if (mounted) {
+        setState(() => _isCapturingOdometer = false);
+      }
+    }
+  }
+
   void _captureAndScanReceipt() async {
-    final source = await VahanBottomSheet.show<ImageSource>(
-      context,
-      title: 'Attach Receipt Photo',
-      subtitle: 'Capture receipt or select from gallery for OCR & verification.',
-      child: Column(
-        children: [
-          ListTile(
-            leading: const Icon(Icons.camera_alt_rounded, color: AppColors.primaryDark),
-            title: const Text('Take Photo with Camera'),
-            onTap: () => Navigator.pop(context, ImageSource.camera),
-          ),
-          ListTile(
-            leading: const Icon(Icons.photo_library_rounded, color: AppColors.primaryDark),
-            title: const Text('Choose from Gallery'),
-            onTap: () => Navigator.pop(context, ImageSource.gallery),
-          ),
-        ],
-      ),
-    );
-    if (source == null || !mounted) return;
+    File? receiptFile;
+    if (widget.receiptImagePicker != null) {
+      receiptFile = await widget.receiptImagePicker!();
+    } else {
+      final source = await VahanBottomSheet.show<ImageSource>(
+        context,
+        title: 'Attach Receipt Photo',
+        subtitle: 'Capture receipt or select from gallery for OCR & verification.',
+        child: Column(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_rounded, color: AppColors.primaryDark),
+              title: const Text('Take Photo with Camera'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_rounded, color: AppColors.primaryDark),
+              title: const Text('Choose from Gallery'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+          ],
+        ),
+      );
+      if (source == null || !mounted) return;
 
-    final picker = ImagePicker();
-    final pickedFile = await picker.pickImage(source: source);
-    if (pickedFile == null) return;
+      final picker = ImagePicker();
+      final pickedFile = await picker.pickImage(source: source);
+      if (pickedFile == null) return;
 
-    final targetPath = '${pickedFile.path}_compressed.jpg';
-    final compressedFile = await FlutterImageCompress.compressAndGetFile(
-      pickedFile.path,
-      targetPath,
-      quality: 70,
-      minWidth: 1024,
-      minHeight: 1024,
-    );
+      final targetPath = '${pickedFile.path}_compressed.jpg';
+      final compressedFile = await FlutterImageCompress.compressAndGetFile(
+        pickedFile.path,
+        targetPath,
+        quality: 70,
+        minWidth: 1024,
+        minHeight: 1024,
+      );
+      if (compressedFile == null) return;
+      receiptFile = File(compressedFile.path);
+    }
 
-    if (compressedFile == null) return;
+    if (receiptFile == null || !mounted) return;
 
     setState(() {
       _isOcrProcessing = true;
-      _receiptImage = File(compressedFile.path);
+      _receiptImage = receiptFile;
     });
+    unawaited(_captureSilentLocationTag());
 
     try {
       final repo = ref.read(expenseRepositoryProvider);
@@ -318,6 +426,16 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
           if (odometer != null) 'odometer': odometer,
           'expense_metadata': metadata,
         });
+      } else if (_category == 'FUEL' && _receiptImage != null) {
+        final int? manualOdoKm = int.tryParse(_odometerController.text.trim());
+        await repo.submitFuelReceiptSubmission(
+          receiptFile: _receiptImage!,
+          odometerFile: _odometerImage,
+          odometerKmManual: manualOdoKm,
+          capturedLat: _capturedLat,
+          capturedLng: _capturedLng,
+          capturedAt: _capturedAt ?? DateTime.now().toUtc(),
+        );
       } else {
         await repo.createExpense(
           category: _category,
@@ -490,6 +608,98 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                   ),
                 ),
               ),
+              const SizedBox(height: 12),
+
+              // Live Camera-Only Odometer Proof Card (Fuel only)
+              if (_category == 'FUEL' && widget.existingExpense == null)
+                Card(
+                  key: const Key('odometer_capture_card'),
+                  color: Colors.amber.withValues(alpha: 0.08),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14.0),
+                    child: Column(
+                      children: [
+                        if (_odometerImage != null) ...[
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.file(
+                              _odometerImage!,
+                              height: 110,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              const Icon(Icons.speed, color: Colors.green, size: 16),
+                              const SizedBox(width: 6),
+                              const Expanded(
+                                child: Text(
+                                  'Dashboard odometer captured',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.green,
+                                  ),
+                                ),
+                              ),
+                              TextButton.icon(
+                                onPressed: _isCapturingOdometer ? null : _captureOdometerPhoto,
+                                icon: const Icon(Icons.camera_alt, size: 14),
+                                label: const Text('Retake', style: TextStyle(fontSize: 12)),
+                              ),
+                            ],
+                          ),
+                        ] else ...[
+                          Row(
+                            children: [
+                              const Icon(Icons.speed_rounded, color: Colors.amber, size: 28),
+                              const SizedBox(width: 10),
+                              const Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Snap Dashboard Odometer (Live Camera)',
+                                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                    ),
+                                    SizedBox(height: 2),
+                                    Text(
+                                      'Live camera only — shows total km meter on truck dashboard',
+                                      style: TextStyle(fontSize: 11, color: Colors.black54),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              key: const Key('snap_odometer_button'),
+                              onPressed: _isCapturingOdometer ? null : _captureOdometerPhoto,
+                              icon: _isCapturingOdometer
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.camera_alt),
+                              label: Text(
+                                _isCapturingOdometer
+                                    ? 'Opening Camera...'
+                                    : 'Snap Dashboard Odometer (Live Camera)',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+
               const SizedBox(height: 18),
 
               // Category Selector Dropdown
@@ -595,10 +805,14 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
+                  key: const Key('manual_odometer_field'),
                   controller: _odometerController,
-                  decoration: const InputDecoration(labelText: 'Odometer Reading (km) *', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    labelText: 'Optional: Type km if meter is blurry',
+                    hintText: 'Odometer (km)',
+                    border: OutlineInputBorder(),
+                  ),
                   keyboardType: TextInputType.number,
-                  validator: (val) => val == null || val.isEmpty ? 'Odometer reading is required' : null,
                 ),
                 const SizedBox(height: 8),
                 CheckboxListTile(

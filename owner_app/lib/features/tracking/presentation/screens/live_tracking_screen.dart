@@ -13,7 +13,8 @@ import '../../data/tracking_repository.dart';
 import '../providers/tracking_provider.dart';
 
 class LiveTrackingScreen extends ConsumerStatefulWidget {
-  const LiveTrackingScreen({super.key});
+  final bool embedded;
+  const LiveTrackingScreen({super.key, this.embedded = false});
 
   @override
   ConsumerState<LiveTrackingScreen> createState() => _LiveTrackingScreenState();
@@ -79,32 +80,7 @@ class _LiveTrackingScreenState extends ConsumerState<LiveTrackingScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final locationsAsync = ref.watch(fleetLocationsProvider);
 
-    return Scaffold(
-      backgroundColor:
-          isDark ? AppColors.darkBackground : AppColors.lightBackground,
-      appBar: AppBar(
-        title: const Text('Live Fleet Tracking'),
-        actions: [
-          if (_playbackPoints.isNotEmpty)
-            TextButton.icon(
-              onPressed: () {
-                setState(() {
-                  _playbackPoints = const [];
-                  _driverAnalytics = null;
-                  _trailError = null;
-                });
-              },
-              icon: const Icon(Icons.layers_clear_rounded, size: 18),
-              label: const Text('Clear Trail'),
-            ),
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded),
-            tooltip: 'Refresh GPS Feed',
-            onPressed: () => ref.invalidate(fleetLocationsProvider),
-          ),
-        ],
-      ),
-      body: locationsAsync.when(
+    final body = locationsAsync.when(
         data: (locations) {
           final liveCount = locations
               .where((l) => l.freshness == GpsFreshness.live)
@@ -442,7 +418,41 @@ class _LiveTrackingScreenState extends ConsumerState<LiveTrackingScreen> {
           message: 'Could not load live telemetry: $err',
           onRetry: () => ref.invalidate(fleetLocationsProvider),
         ),
+      );
+
+    if (widget.embedded) {
+      return Container(
+        color: isDark ? AppColors.darkBackground : AppColors.lightBackground,
+        child: body,
+      );
+    }
+
+    return Scaffold(
+      backgroundColor:
+          isDark ? AppColors.darkBackground : AppColors.lightBackground,
+      appBar: AppBar(
+        title: const Text('Live Fleet Tracking'),
+        actions: [
+          if (_playbackPoints.isNotEmpty)
+            TextButton.icon(
+              onPressed: () {
+                setState(() {
+                  _playbackPoints = const [];
+                  _driverAnalytics = null;
+                  _trailError = null;
+                });
+              },
+              icon: const Icon(Icons.layers_clear_rounded, size: 18),
+              label: const Text('Clear Trail'),
+            ),
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded),
+            tooltip: 'Refresh GPS Feed',
+            onPressed: () => ref.invalidate(fleetLocationsProvider),
+          ),
+        ],
       ),
+      body: body,
     );
   }
 

@@ -47,6 +47,16 @@ class CopilotApprovalQueueItem(Base):
             postgresql_ops={"created_at": "DESC"},
             postgresql_where=text("status = 'PENDING'"),
         ),
+        Index(
+            "ix_approval_queue_company_bill_number",
+            "company_id",
+            "bill_number",
+        ),
+        Index(
+            "ix_approval_queue_company_odo_sha256",
+            "company_id",
+            "odometer_image_sha256",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -96,8 +106,50 @@ class CopilotApprovalQueueItem(Base):
         nullable=True,
         index=True,
     )
+    bill_number: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
+    audit_flags: Mapped[Optional[list[str]]] = mapped_column(
+        JSON().with_variant(PG_JSONB, "postgresql"),
+        nullable=True,
+    )
+    rupee_impact_inr: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    explanation: Mapped[Optional[str]] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+    audit_metadata: Mapped[Optional[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(PG_JSONB, "postgresql"),
+        nullable=True,
+    )
     gps_lat: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     gps_lng: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    odometer_km: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    odometer_image_url: Mapped[Optional[str]] = mapped_column(
+        String(512),
+        nullable=True,
+    )
+    odometer_image_sha256: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+    odometer_ocr_raw: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+    captured_lat: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    captured_lng: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    captured_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
     reviewed_by: Mapped[Optional[int]] = mapped_column(
         Integer,

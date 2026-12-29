@@ -165,6 +165,7 @@ class MorningBriefingResponse(BaseModel):
     total_estimated_inr_at_risk: float
     suppressed_count: int = 0
     headline: str
+    today_script: Optional[str] = None
     items: List[BriefingItem] = Field(default_factory=list)
 
 
@@ -220,6 +221,10 @@ class ReceiptExtractionResult(BaseModel):
     rate_per_liter: Optional[float] = Field(None, gt=0, lt=500)
     occurred_at: Optional[datetime] = None
     pump_name: Optional[str] = Field(None, max_length=120)
+    bill_number: Optional[str] = Field(None, max_length=64)
+    pump_city: Optional[str] = Field(None, max_length=120)
+    pump_lat: Optional[float] = Field(None, ge=-90.0, le=90.0)
+    pump_lng: Optional[float] = Field(None, ge=-180.0, le=180.0)
     odometer_km: Optional[int] = Field(None, ge=0)
     low_confidence_fields: List[str] = Field(default_factory=list)
 
@@ -235,6 +240,10 @@ class ReceiptDraftPayload(BaseModel):
     rate_per_liter: Optional[float] = None
     occurred_at: Optional[datetime] = None
     pump_name: Optional[str] = None
+    bill_number: Optional[str] = None
+    pump_city: Optional[str] = None
+    pump_lat: Optional[float] = None
+    pump_lng: Optional[float] = None
     odometer_km: Optional[int] = None
     low_confidence_fields: List[str] = Field(default_factory=list)
     matched_vehicle_id: Optional[int] = None

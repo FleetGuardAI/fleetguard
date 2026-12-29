@@ -59,7 +59,11 @@ from infrastructure.llm.openai_provider import OpenAIProvider
 from infrastructure.llm.provider import LLMProviderError, LLMValidationError, LLMServiceUnavailableError
 from services.approval_queue_service import ApprovalQueueService
 from services.copilot_service import CopilotService
-from services.morning_briefing_service import MorningBriefingService
+from services.morning_briefing_service import (
+    MorningBriefingService,
+    normalize_text_for_indian_tts,
+)
+from services.owner_today_service import OwnerTodayService
 from services.receipt_extraction_service import ReceiptExtractionService
 from services.voice_transcription_service import VoiceTranscriptionService
 from utils.rate_limiter import limiter
@@ -102,7 +106,13 @@ async def get_morning_briefing(
         )
 
     service = MorningBriefingService(db=uow, company_id=current_user.company_id)
-    return await service.generate_briefing(limit=limit)
+    briefing = await service.generate_briefing(limit=limit)
+    today_feed = await OwnerTodayService(uow, company_id=current_user.company_id).get_today_feed()
+    briefing.today_script = MorningBriefingService.build_today_audio_script(
+        today_feed,
+        lang="hinglish",
+    )
+    return briefing
 
 
 _AUDIO_BRIEF_TTL_SECONDS = 6 * 3600
@@ -173,10 +183,9 @@ async def get_morning_briefing_audio(
             detail="User is not associated with a company.",
         )
 
-    service = MorningBriefingService(db=uow, company_id=current_user.company_id)
-    briefing = await service.generate_briefing(limit=5)
-    pending_count = await service.count_pending_approvals()
-    script = service.build_audio_script(briefing, pending_count, lang=lang)
+    today_feed = await OwnerTodayService(uow, company_id=current_user.company_id).get_today_feed()
+    raw_script = MorningBriefingService.build_today_audio_script(today_feed, lang=lang)
+    script = normalize_text_for_indian_tts(raw_script)
 
     items_hash = hashlib.sha256(script.encode("utf-8")).hexdigest()
     yyyy_mm_dd = datetime.now(timezone.utc).strftime("%Y-%m-%d")

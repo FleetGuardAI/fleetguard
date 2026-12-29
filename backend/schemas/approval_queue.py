@@ -27,8 +27,20 @@ class ApprovalQueueItemOut(BaseModel):
     draft_payload: Dict[str, Any] = Field(default_factory=dict)
     attachment_document_id: Optional[str] = None
     attachment_sha256: Optional[str] = None
+    bill_number: Optional[str] = None
+    audit_flags: List[str] = Field(default_factory=list)
+    rupee_impact_inr: int = 0
+    explanation: Optional[str] = None
+    audit_metadata: Optional[Dict[str, Any]] = None
     gps_lat: Optional[float] = None
     gps_lng: Optional[float] = None
+    odometer_km: Optional[int] = None
+    odometer_image_url: Optional[str] = None
+    odometer_image_sha256: Optional[str] = None
+    odometer_ocr_raw: Optional[str] = None
+    captured_lat: Optional[float] = None
+    captured_lng: Optional[float] = None
+    captured_at: Optional[datetime] = None
     idempotency_key: str
     reviewed_by: Optional[int] = None
     reviewed_at: Optional[datetime] = None

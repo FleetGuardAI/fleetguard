@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../../core/network/api_endpoints.dart';
 import '../../../models/offline_record.dart';
 import '../../../services/sync_service.dart';
 
@@ -52,6 +53,58 @@ class ExpenseRepository {
           ? (e.response!.data['detail'] ?? 'Upload failed')
           : 'Upload failed';
       throw Exception(detail);
+    }
+  }
+
+  Future<Map<String, dynamic>> submitFuelReceiptSubmission({
+    required File receiptFile,
+    File? odometerFile,
+    int? odometerKmManual,
+    double? capturedLat,
+    double? capturedLng,
+    DateTime? capturedAt,
+    String? idempotencyKey,
+  }) async {
+    final idemKey =
+        (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+            ? idempotencyKey.trim()
+            : 'fuel_${DateTime.now().millisecondsSinceEpoch}';
+    try {
+      final formMap = <String, dynamic>{
+        'file': await MultipartFile.fromFile(
+          receiptFile.path,
+          filename: 'receipt.jpg',
+        ),
+        if (odometerFile != null)
+          'odometer_image': await MultipartFile.fromFile(
+            odometerFile.path,
+            filename: 'odometer.jpg',
+          ),
+        if (odometerKmManual != null) 'odometer_km_manual': odometerKmManual,
+        if (capturedLat != null) 'captured_lat': capturedLat,
+        if (capturedLng != null) 'captured_lng': capturedLng,
+        if (capturedLat != null) 'gps_lat': capturedLat,
+        if (capturedLng != null) 'gps_lng': capturedLng,
+        if (capturedAt != null)
+          'captured_at': capturedAt.toUtc().toIso8601String(),
+      };
+      final response = await _dio.post(
+        ApiEndpoints.driverSubmissionReceipt,
+        data: FormData.fromMap(formMap),
+        options: Options(headers: {'Idempotency-Key': idemKey}),
+      );
+      if (response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      return {'status': 'ok'};
+    } on DioException catch (e) {
+      final detail = e.response?.data is Map
+          ? (e.response!.data['detail'] ??
+              'Failed to submit fuel receipt (HTTP ${e.response?.statusCode})')
+          : 'Failed to submit fuel receipt (HTTP ${e.response?.statusCode})';
+      throw Exception(detail);
+    } catch (e) {
+      throw Exception('Failed to submit fuel receipt: $e');
     }
   }
 

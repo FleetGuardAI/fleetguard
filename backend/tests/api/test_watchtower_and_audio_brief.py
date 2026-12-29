@@ -42,7 +42,10 @@ from models.trip_domain import Trip, TripStatus
 from models.user import User, UserRole
 from models.vehicle_domain import Vehicle, VehicleStatus
 from services.cache_service import cache_service
-from services.morning_briefing_service import MorningBriefingService
+from services.morning_briefing_service import (
+    MorningBriefingService,
+    normalize_text_for_indian_tts,
+)
 from services.watchtower_service import (
     WATCHTOWER_COOLDOWN_SECONDS,
     WatchtowerService,
@@ -682,10 +685,19 @@ async def test_morning_briefing_audio_deterministic_hinglish_caching_and_rbac():
                 assert synth_mock.await_count == 1
 
                 spoken_script = synth_mock.await_args_list[0].args[0]
-                assert "Good morning." in spoken_script
-                assert "zaroori updates hain" in spoken_script
-                assert "Pehla:" in spoken_script
-                assert "2 driver bills approval ke liye pending hain" in spoken_script
+                assert "Namaste!" in spoken_script
+                assert "2,501 rupaye" in spoken_script or "2,500 rupaye" in spoken_script
+                assert "hold ke liye ready hai" in spoken_script
+
+                # Verify text endpoint includes matching today_script
+                text_res = await client.get(
+                    "/api/v1/copilot/morning-briefing",
+                    headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
+                )
+                assert text_res.status_code == 200
+                text_body = text_res.json()
+                assert text_body.get("today_script")
+                assert "hold ke liye ready hai" in text_body["today_script"]
 
                 # Tenant A 2nd call -> HIT (TTS NOT called again)
                 res2 = await client.get(
@@ -716,8 +728,8 @@ async def test_morning_briefing_audio_deterministic_hinglish_caching_and_rbac():
                 assert synth_mock.await_count == 2
 
                 script_b = synth_mock.await_args_list[1].args[0]
-                assert "sab kuch normal hai" in script_b
-                assert "Koi urgent alert ya pending driver bill nahi hai" in script_b
+                assert "Namaste!" in script_b
+                assert "koi pending bill ya cash leak alert nahi hai" in script_b
 
         yyyy_mm_dd = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         keys_a = [
@@ -757,3 +769,105 @@ async def _empty_briefing():
         headline="All nominal.",
         items=[],
     )
+
+
+def test_normalize_text_for_indian_tts():
+    raw = "HR55 AB 1422 par ₹4,850 ka diesel leak hai. Dehradun → Delhi • HR55AB1422"
+    normalized = normalize_text_for_indian_tts(raw)
+    assert "4,850 rupaye" in normalized
+    assert "H R 55, A B 14 22" in normalized
+    assert "Dehradun se Delhi," in normalized
+
+
+def test_build_today_audio_script_all_card_types_and_empty():
+    from schemas.owner_today import TodayActionCard, TodayFeedResponse, TodaySummary
+
+    populated_feed = TodayFeedResponse(
+        summary=TodaySummary(
+            leaks_caught_mtd_inr=14200,
+            pending_count=3,
+            active_trucks=4,
+            total_trucks=5,
+            briefing_audio_url="/api/v1/copilot/morning-briefing/audio?lang=hinglish",
+            briefing_preview_text="Preview",
+        ),
+        action_cards=[
+            TodayActionCard(
+                id="c1",
+                card_type="FUEL_LEAK",
+                title="HR55 AB 1422 • Ramesh • ₹4,850",
+                explanation="Excess fuel claimed",
+                rupee_impact=4850,
+            ),
+            TodayActionCard(
+                id="c2",
+                card_type="GPS_DROPOUT",
+                title="DL1GC4821 • Suresh • GPS Offline 3h",
+                explanation="No ping for 3h",
+                rupee_impact=0,
+            ),
+            TodayActionCard(
+                id="c3",
+                card_type="SETTLEMENT_READY",
+                title="UP16 AB 9911 • Mohan • ₹1,500",
+                explanation="POD uploaded",
+                rupee_impact=1500,
+            ),
+        ],
+    )
+    hi_script = MorningBriefingService.build_today_audio_script(populated_feed, lang="hinglish")
+    assert "5 mein se 4 gaadiyaan chal rahi hain" in hi_script
+    assert "₹14,200 ka leakage roka gaya hai" in hi_script
+    assert "HR55 AB 1422 par ₹4,850 ka extra diesel bill hold ke liye ready hai" in hi_script
+    assert "DL1GC4821 ka GPS signal band hai ya gaadi ruki hui hai" in hi_script
+    assert "UP16 AB 9911 ka ₹1,500 ka trip khata settlement approval ke liye ready hai" in hi_script
+
+    en_script = MorningBriefingService.build_today_audio_script(populated_feed, lang="en")
+    assert "4 of your 5 trucks are running today" in en_script
+    assert "HR55 AB 1422 has a ₹4,850 fuel bill flagged to hold" in en_script
+
+    empty_feed = TodayFeedResponse(
+        summary=TodaySummary(
+            leaks_caught_mtd_inr=0,
+            pending_count=0,
+            active_trucks=3,
+            total_trucks=5,
+            briefing_preview_text="All clear",
+        ),
+        action_cards=[],
+    )
+    clear_hi = MorningBriefingService.build_today_audio_script(empty_feed, lang="hinglish")
+    assert "Aaj koi pending bill ya cash leak alert nahi hai" in clear_hi
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_tts_client_isolated_from_gemini_base_url(monkeypatch):
+    """
+    When GEMINI_API_KEY is set alongside OPENAI_API_KEY, OpenAIProvider.synthesize_speech
+    must still use a dedicated AsyncOpenAI client pointing to OpenAI's default endpoint,
+    not Gemini's base_url.
+    """
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-real-openai-tts-key")
+    monkeypatch.setattr(settings, "LLM_BASE_URL", None)
+
+    provider = OpenAIProvider()
+    assert "generativelanguage.googleapis.com" in str(provider.client.base_url)
+
+    captured = {}
+
+    class _FakeSpeechResp:
+        content = b"MP3_OK"
+
+    async def _fake_create(**kwargs):
+        captured["kwargs"] = kwargs
+        return _FakeSpeechResp()
+
+    tts_client = provider._get_tts_client()
+    assert "generativelanguage.googleapis.com" not in str(tts_client.base_url)
+    assert "api.openai.com" in str(tts_client.base_url)
+
+    monkeypatch.setattr(tts_client.audio.speech, "create", _fake_create)
+    audio_bytes = await provider.synthesize_speech("Namaste fleet update")
+    assert audio_bytes == b"MP3_OK"
+    assert captured["kwargs"]["model"] == settings.OPENAI_TTS_MODEL

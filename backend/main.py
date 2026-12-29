@@ -270,6 +270,8 @@ from routers.fleet_intelligence import router as fleet_intelligence_router
 from routers.fuel_intelligence import router as fuel_intelligence_router
 from routers.copilot import router as copilot_router
 from routers.owner_dashboard import router as owner_dashboard_router
+from routers.owner_today import router as owner_today_router
+from routers.whatsapp_webhook import router as whatsapp_webhook_router
 from routers.owner_emergency import router as owner_emergency_router
 from routers.notifications import router as notifications_router
 from routers.location import router as location_router
@@ -607,6 +609,8 @@ app.include_router(fleet_intelligence_router, prefix="/api/v1") # carries /intel
 app.include_router(fuel_intelligence_router, prefix="/api/v1") # carries /intelligence/fuel prefix
 app.include_router(copilot_router, prefix="/api/v1")
 app.include_router(owner_dashboard_router)
+app.include_router(owner_today_router)
+app.include_router(whatsapp_webhook_router)
 app.include_router(owner_emergency_router, prefix=API_PREFIX)
 app.include_router(owner_emergency_router)
 app.include_router(notifications_router)

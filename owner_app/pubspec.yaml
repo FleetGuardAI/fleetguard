@@ -31,10 +31,12 @@ dependencies:
 
   # Camera & Media
   image_picker: ^1.0.7
+  just_audio: ^0.9.39
 
   # Storage
   flutter_secure_storage: ^9.0.0
   shared_preferences: ^2.2.2
+  path_provider: ^2.1.2
 
   # UI
   google_fonts: ^6.1.0

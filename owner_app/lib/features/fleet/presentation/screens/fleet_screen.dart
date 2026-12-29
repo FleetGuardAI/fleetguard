@@ -294,8 +294,13 @@ class _FleetScreenState extends ConsumerState<FleetScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Fleet Directory'),
+        title: const Text('Fleet & ULIP'),
         actions: [
+          TextButton.icon(
+            onPressed: _showAddMenu,
+            icon: const Icon(Icons.add_rounded, size: 18),
+            label: const Text('Add'),
+          ),
           IconButton(
             icon: const Icon(Icons.qr_code_2_rounded),
             tooltip: 'Driver Onboarding QR',
@@ -327,13 +332,6 @@ class _FleetScreenState extends ConsumerState<FleetScreen>
             Tab(text: 'Driver Docs'),
           ],
         ),
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _showAddMenu,
-        backgroundColor: AppColors.primary,
-        foregroundColor: Colors.white,
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('Add Fleet'),
       ),
       body: Column(
         children: [
@@ -586,7 +584,9 @@ class _FleetScreenState extends ConsumerState<FleetScreen>
                               VahanStatusBadge.semantic(
                                 'GPS: ${v.telemetryStatus ?? 'UNAVAILABLE'}',
                               ),
-                              VahanStatusBadge.semantic(v.complianceSummary),
+                              VahanStatusBadge.semantic(
+                                'ULIP: ${v.complianceSummary}',
+                              ),
                               if (v.assignedDriverName != null)
                                 VahanStatusBadge(
                                   label: v.assignedDriverName!,
@@ -594,6 +594,23 @@ class _FleetScreenState extends ConsumerState<FleetScreen>
                                   icon: Icons.person_outline,
                                 ),
                             ],
+                          ),
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton.icon(
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 4),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () => _verifyVehicleUlip(v),
+                              icon: const Icon(Icons.verified_user_outlined,
+                                  size: 16),
+                              label: const Text('Verify ULIP VAHAN',
+                                  style: TextStyle(fontSize: 12)),
+                            ),
                           ),
                         ],
                       ),
@@ -606,6 +623,34 @@ class _FleetScreenState extends ConsumerState<FleetScreen>
         ),
       ],
     );
+  }
+
+  Future<void> _verifyVehicleUlip(Vehicle v) async {
+    try {
+      final res =
+          await ref.read(fleetRepositoryProvider).verifyVehicleUlip(v.id);
+      ref.invalidate(vehiclesProvider);
+      if (mounted) {
+        final status = (res['status'] ?? 'VERIFIED').toString();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('ULIP VAHAN (${v.licensePlate}): $status'),
+            backgroundColor: status.toUpperCase() == 'EXPIRED'
+                ? AppColors.statusRed
+                : AppColors.primary,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ApiException.fromDio(e).message),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
   }
 
   Widget _buildDriversTab() {

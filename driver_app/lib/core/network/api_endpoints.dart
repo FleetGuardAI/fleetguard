@@ -43,11 +43,12 @@ class ApiEndpoints {
   // --- Location ---
   static const String locationBatch = '/api/v1/driver-app/location/batch';
 
-  // --- Expenses ---
+  // --- Expenses & Submissions ---
   static const String driverExpenses = '/api/v1/driver-app/expenses';
   static const String myExpenses = '/api/v1/expenses/driver/my-expenses';
   static const String expenseOcr = '/api/v1/driver-app/expenses/ocr';
   static const String expenseReceiptUpload = '/api/v1/expenses/receipt/upload';
+  static const String driverSubmissionReceipt = '/api/v1/driver/submissions/receipt';
   static String expenseUpdate(int id) => '/api/v1/driver-app/expenses/$id';
   static String expenseResubmit(int id) => '/api/v1/driver-app/expenses/$id/resubmit';
 

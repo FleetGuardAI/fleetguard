@@ -583,4 +583,44 @@ class FleetRepository {
       throw ApiException.fromDio(e);
     }
   }
+
+  Future<Map<String, dynamic>> verifyVehicleUlip(
+    int vehicleId, {
+    bool forceRefresh = true,
+  }) async {
+    try {
+      final response = await _dio.post(
+        '/api/v1/ulip/vehicles/$vehicleId/verify',
+        data: {'force_refresh': forceRefresh},
+      );
+      return response.data is Map
+          ? Map<String, dynamic>.from(response.data as Map)
+          : {};
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> verifyDriverUlip(
+    int driverId, {
+    required String dlNumber,
+    required String dob,
+    bool forceRefresh = true,
+  }) async {
+    try {
+      final response = await _dio.post(
+        '/api/v1/ulip/drivers/$driverId/verify',
+        data: {
+          'dl_number': dlNumber,
+          'dob': dob,
+          'force_refresh': forceRefresh,
+        },
+      );
+      return response.data is Map
+          ? Map<String, dynamic>.from(response.data as Map)
+          : {};
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
 }

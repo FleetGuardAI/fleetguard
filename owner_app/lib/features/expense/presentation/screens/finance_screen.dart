@@ -13,7 +13,8 @@ import '../../../../core/widgets/skeleton_loader.dart';
 import '../../../../core/widgets/glass_card.dart';
 
 class FinanceScreen extends ConsumerStatefulWidget {
-  const FinanceScreen({super.key});
+  final bool embedded;
+  const FinanceScreen({super.key, this.embedded = false});
 
   @override
   ConsumerState<FinanceScreen> createState() => _FinanceScreenState();
@@ -123,23 +124,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     final selectedCategory = ref.watch(expenseCategoryFilterProvider);
     final currencyFormatter = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
 
-    return Scaffold(
-      backgroundColor: isDark ? AppColors.darkBackground : AppColors.lightBackground,
-      appBar: AppBar(
-        title: Text(loc.finance, style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
-        backgroundColor: isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: () {
-              ref.invalidate(fleetExpensesProvider);
-              ref.invalidate(fleetExpenseAnalyticsProvider);
-              ref.invalidate(fleetWalletTransactionsProvider);
-            },
-          ),
-        ],
-      ),
-      body: expensesAsync.when(
+    final body = expensesAsync.when(
         data: (expenses) {
           return RefreshIndicator(
             onRefresh: () async {
@@ -451,7 +436,32 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
           message: 'Failed to load expenses.',
           onRetry: () => ref.refresh(fleetExpensesProvider),
         ),
+      );
+
+    if (widget.embedded) {
+      return Container(
+        color: isDark ? AppColors.darkBackground : AppColors.lightBackground,
+        child: body,
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: isDark ? AppColors.darkBackground : AppColors.lightBackground,
+      appBar: AppBar(
+        title: Text(loc.finance, style: TextStyle(color: isDark ? AppColors.darkOnSurface : AppColors.lightOnSurface)),
+        backgroundColor: isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: () {
+              ref.invalidate(fleetExpensesProvider);
+              ref.invalidate(fleetExpenseAnalyticsProvider);
+              ref.invalidate(fleetWalletTransactionsProvider);
+            },
+          ),
+        ],
       ),
+      body: body,
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () {
           Navigator.push(context, MaterialPageRoute(builder: (_) => const AddExpenseScreen()));

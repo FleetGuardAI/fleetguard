@@ -308,5 +308,40 @@ class Settings(BaseSettings):
     GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON: Optional[str] = None
     GOOGLE_SHEETS_SERVICE_ACCOUNT_FILE: Optional[str] = None
 
+    # --- WhatsApp Business Cloud API ---
+    WHATSAPP_ENABLED: bool = False
+    WHATSAPP_API_TOKEN: Optional[str] = None
+    WHATSAPP_PHONE_NUMBER_ID: Optional[str] = None
+    WHATSAPP_VERIFY_TOKEN: Optional[str] = None
+    WHATSAPP_APP_SECRET: Optional[str] = None
+    WHATSAPP_API_VERSION: str = "v21.0"
+    WHATSAPP_ALERT_TEMPLATE_NAME: str = "fleetguard_action_alert"
+
+    # --- 3-Check Fuel Receipt Audit Engine ---
+    FUEL_AUDIT_DEFAULT_KMPL: float = 4.0
+    FUEL_AUDIT_MILEAGE_TOLERANCE_PCT: float = 0.25
+    FUEL_AUDIT_MIN_RUPEE_IMPACT: int = 500
+    FUEL_AUDIT_MAX_PUMP_DISTANCE_KM: float = 25.0
+    FUEL_AUDIT_DUPLICATE_WINDOW_HOURS: int = 24
+
+    # --- GPS Dropout & Prolonged Halt Detection ---
+    GPS_SILENT_WITH_TOLL_MINUTES: int = 60
+    GPS_LOCATION_JUMP_KM: float = 25.0
+    GPS_STAGNANT_RADIUS_METERS: float = 200.0
+    GPS_STAGNANT_DAY_MINUTES: int = 240
+    GPS_STAGNANT_NIGHT_MINUTES: int = 480
+    GPS_DARK_TRUCK_DAY_MINUTES: int = 300
+    GPS_DARK_TRUCK_NIGHT_MINUTES: int = 540
+    GPS_DROPOUT_COOLDOWN_HOURS: int = 6
+
+    # --- Trip Settlement Slip & WhatsApp Delivery ---
+    WHATSAPP_SEND_SLIP_TO_DRIVER: bool = False
+    SETTLEMENT_SLIP_LOCALE: str = "hinglish"
+
+    # --- Zero-FASTag Mode & Live Odometer Audit ---
+    FASTAG_ENABLED: bool = False
+    FUEL_AUDIT_MAX_ODO_VS_ROUTE_RATIO: float = 1.35
+    GPS_NO_FASTAG_DAY_SILENCE_MINUTES: int = 150
+
 
 settings = Settings()

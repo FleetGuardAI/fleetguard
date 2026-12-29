@@ -4,26 +4,25 @@ import 'package:go_router/go_router.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
 import '../../features/auth/presentation/screens/splash_screen.dart';
 import '../../features/copilot/presentation/screens/copilot_screen.dart';
-import '../../features/dashboard/presentation/screens/dashboard_screen.dart';
 import '../../features/documents/presentation/screens/documents_screen.dart';
 import '../../features/expense/presentation/screens/add_expense_screen.dart';
 import '../../features/expense/presentation/screens/finance_screen.dart';
+import '../../features/expense/presentation/screens/khata_screen.dart';
 import '../../features/fleet/presentation/screens/add_driver_screen.dart';
 import '../../features/fleet/presentation/screens/add_hardware_asset_screen.dart';
 import '../../features/fleet/presentation/screens/add_truck_screen.dart';
 import '../../features/fleet/presentation/screens/fleet_screen.dart';
 import '../../features/fleet/presentation/screens/invite_driver_screen.dart';
 import '../../features/fuel/presentation/screens/fuel_screen.dart';
-import '../../features/intelligence/presentation/screens/intelligence_screen.dart';
 import '../../features/maintenance/presentation/screens/maintenance_screen.dart';
 import '../../features/more/presentation/screens/profile_screen.dart';
 import '../../features/more/presentation/screens/settings_screen.dart';
 import '../../features/navigation/presentation/screens/scaffold_with_nav_bar.dart';
 import '../../features/notifications/presentation/screens/notifications_screen.dart';
-import '../../features/operations/presentation/screens/operations_screen.dart';
 import '../../features/payments/presentation/screens/payments_screen.dart';
 import '../../features/profile/presentation/screens/team_management_screen.dart';
 import '../../features/support/presentation/screens/support_screen.dart';
+import '../../features/today/ui/today_screen.dart';
 import '../../features/tracking/presentation/screens/live_tracking_screen.dart';
 import '../../features/trip/presentation/screens/create_trip_screen.dart';
 import '../../features/trip/presentation/screens/trips_screen.dart';
@@ -83,15 +82,16 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   final notifier = ref.watch(routerNotifierProvider);
 
   return GoRouter(
-    initialLocation: '/dashboard',
+    initialLocation: '/today',
     refreshListenable: notifier,
     redirect: (context, state) {
       if (!notifier.initialized) {
         return '/splash';
       }
 
-      if (state.matchedLocation == '/home') {
-        return '/dashboard';
+      if (state.matchedLocation == '/home' ||
+          state.matchedLocation == '/dashboard') {
+        return '/today';
       }
 
       final isLoggedIn = ref.read(authStateProvider);
@@ -103,7 +103,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         return '/auth/qr-scan';
       }
       if (isLoggedIn && (isAuthRoute || isSplashRoute)) {
-        return '/dashboard';
+        return '/today';
       }
       return null;
     },
@@ -122,7 +122,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/home',
-        redirect: (_, __) => '/dashboard',
+        redirect: (_, __) => '/today',
+      ),
+      GoRoute(
+        path: '/dashboard',
+        redirect: (_, __) => '/today',
       ),
       ShellRoute(
         builder: (context, state, child) {
@@ -130,8 +134,20 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         },
         routes: [
           GoRoute(
-            path: '/dashboard',
-            builder: (context, state) => const DashboardScreen(),
+            path: '/today',
+            builder: (context, state) => const TodayScreen(),
+          ),
+          GoRoute(
+            path: '/trips',
+            builder: (context, state) => const TripsScreen(),
+          ),
+          GoRoute(
+            path: '/khata',
+            builder: (context, state) => const KhataScreen(),
+          ),
+          GoRoute(
+            path: '/finance',
+            builder: (context, state) => const FinanceScreen(),
           ),
           GoRoute(
             path: '/fleet',
@@ -161,40 +177,24 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             path: '/fleet/add-device',
             builder: (context, state) => const AddHardwareAssetScreen(),
           ),
-          GoRoute(
-            path: '/operations',
-            builder: (context, state) => const OperationsScreen(),
-          ),
-          GoRoute(
-            path: '/intelligence',
-            builder: (context, state) => const IntelligenceScreen(),
-          ),
-          GoRoute(
-            path: '/profile',
-            builder: (context, state) => const ProfileScreen(),
-          ),
-          GoRoute(
-            path: '/trips',
-            builder: (context, state) => const TripsScreen(),
-          ),
-          GoRoute(
-            path: '/finance',
-            builder: (context, state) => const FinanceScreen(),
-          ),
-          GoRoute(
-            path: '/copilot',
-            builder: (context, state) {
-              final contextType = state.uri.queryParameters['contextType'];
-              final contextId = state.uri.queryParameters['contextId'];
-              final contextLabel = state.uri.queryParameters['contextLabel'];
-              return CopilotScreen(
-                contextType: contextType,
-                contextId: contextId,
-                contextLabel: contextLabel,
-              );
-            },
-          ),
         ],
+      ),
+      GoRoute(
+        path: '/copilot',
+        builder: (context, state) {
+          final contextType = state.uri.queryParameters['contextType'];
+          final contextId = state.uri.queryParameters['contextId'];
+          final contextLabel = state.uri.queryParameters['contextLabel'];
+          return CopilotScreen(
+            contextType: contextType,
+            contextId: contextId,
+            contextLabel: contextLabel,
+          );
+        },
+      ),
+      GoRoute(
+        path: '/profile',
+        builder: (context, state) => const ProfileScreen(),
       ),
       GoRoute(
         path: '/trips/create',

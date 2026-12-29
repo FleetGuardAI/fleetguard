@@ -29,6 +29,7 @@ from schemas.fleet_intelligence import (
     FindingSeverity,
     FuelEfficiencyAnalysis,
 )
+from schemas.owner_today import TodayFeedResponse
 from services.document_expiry_service import DocumentExpiryService
 from services.fleet_intelligence_engine import FleetIntelligenceEngine
 from services.operational_memory_service import (
@@ -104,6 +105,40 @@ def _format_inr(amount: Optional[float]) -> str:
     if amount is None or amount <= 0:
         return ""
     return f"₹{int(round(amount)):,}"
+
+
+_PLATE_PATTERN = re.compile(
+    r"\b([A-Za-z]{2})[-\s]?(\d{1,2})[-\s]?([A-Za-z]{1,3})[-\s]?(\d{3,4})\b"
+)
+
+
+def normalize_text_for_indian_tts(text: str) -> str:
+    """
+    Deterministically normalize Indian currency symbols, vehicle registration
+    plates, and punctuation so OpenAI TTS pronounces Hinglish clearly:
+      - '₹4,850' -> '4,850 rupaye'
+      - 'HR55 AB 1422' / 'HR55AB1422' -> 'H R 55, A B 14 22'
+      - '→' -> 'se', '•' -> ','
+    """
+    if not text:
+        return ""
+
+    out = str(text)
+    out = out.replace("→", " se ").replace("•", ",")
+    out = re.sub(r"₹\s*([0-9][0-9,]*)", r"\1 rupaye", out)
+
+    def _format_plate(match: re.Match[str]) -> str:
+        state = " ".join(match.group(1).upper())
+        rto = match.group(2)
+        series = " ".join(match.group(3).upper())
+        num = match.group(4)
+        num_spoken = f"{num[:2]} {num[2:]}" if len(num) == 4 else num
+        return f"{state} {rto}, {series} {num_spoken}"
+
+    out = _PLATE_PATTERN.sub(_format_plate, out)
+    out = re.sub(r"\s+,", ",", out)
+    out = re.sub(r"\s{2,}", " ", out)
+    return out.strip()
 
 
 def _build_headline(total_exceptions: int, total_inr_at_risk: float) -> str:
@@ -671,4 +706,124 @@ class MorningBriefingService:
             parts.append("Saath hi 1 driver bill approval ke liye pending hai.")
         elif pending > 1:
             parts.append(f"Saath hi {pending} driver bills approval ke liye pending hain.")
+        return " ".join(parts)
+
+    @staticmethod
+    def build_today_audio_script(
+        today_feed: TodayFeedResponse,
+        lang: Literal["hinglish", "en"] = "hinglish",
+    ) -> str:
+        """
+        Deterministically builds a ~30-35 second (<= ~90 words) spoken morning
+        briefing directly from `TodayFeedResponse` (`OwnerTodayService`):
+          1. Active vs. total trucks fleet pulse
+          2. Leaks caught MTD (if > 0)
+          3. Top 3 action cards (FUEL_LEAK, GPS_DROPOUT, SETTLEMENT_READY)
+          4. All-clear message when no pending cards exist
+        """
+        summary = today_feed.summary
+        active = max(0, int(summary.active_trucks or 0))
+        total = max(0, int(summary.total_trucks or 0))
+        leaks_mtd = max(0, int(summary.leaks_caught_mtd_inr or 0))
+
+        priority_order = {
+            "FUEL_LEAK": 0,
+            "GPS_DROPOUT": 1,
+            "SETTLEMENT_READY": 2,
+        }
+        top_cards = sorted(
+            list(today_feed.action_cards or []),
+            key=lambda c: (-int(c.rupee_impact or 0), priority_order.get(c.card_type, 9)),
+        )[:3]
+
+        def _extract_plate(title: str) -> str:
+            head = (title or "").split("•", 1)[0].strip()
+            return head or "Ek gaadi"
+
+        parts: List[str] = []
+        if lang == "en":
+            if total > 0:
+                parts.append(
+                    f"Good morning. {active} of your {total} trucks are running today."
+                )
+            else:
+                parts.append("Good morning.")
+
+            if leaks_mtd > 0:
+                parts.append(
+                    f"You have stopped ₹{leaks_mtd:,} in cash leaks this month."
+                )
+
+            if not top_cards:
+                parts.append(
+                    "There are no pending bills or leak alerts today. All trucks are running normally."
+                )
+                return " ".join(parts)
+
+            for card in top_cards:
+                plate = _extract_plate(card.title)
+                if card.card_type == "FUEL_LEAK":
+                    if card.rupee_impact > 0:
+                        parts.append(
+                            f"{plate} has a ₹{card.rupee_impact:,} fuel bill flagged to hold."
+                        )
+                    else:
+                        parts.append(f"{plate} has a diesel bill awaiting review.")
+                elif card.card_type == "GPS_DROPOUT":
+                    parts.append(f"{plate} GPS signal is offline or truck is stopped.")
+                else:
+                    if card.rupee_impact > 0:
+                        parts.append(
+                            f"{plate} trip is complete with ₹{card.rupee_impact:,} ready for khata settlement."
+                        )
+                    else:
+                        parts.append(f"{plate} trip is ready for khata settlement.")
+            return " ".join(parts)
+
+        # Default: Hinglish
+        if total > 0:
+            parts.append(
+                f"Namaste! Aaj aapki {total} mein se {active} gaadiyaan chal rahi hain."
+            )
+        else:
+            parts.append("Namaste!")
+
+        if leaks_mtd > 0:
+            parts.append(
+                f"Is mahine ab tak ₹{leaks_mtd:,} ka leakage roka gaya hai."
+            )
+
+        if not top_cards:
+            parts.append(
+                "Aaj koi pending bill ya cash leak alert nahi hai. Sab gaadiyaan normal chal rahi hain."
+            )
+            return " ".join(parts)
+
+        for card in top_cards:
+            plate = _extract_plate(card.title)
+            if card.card_type == "FUEL_LEAK":
+                if card.rupee_impact > 0:
+                    parts.append(
+                        f"{plate} par ₹{card.rupee_impact:,} ka extra diesel bill hold ke liye ready hai."
+                    )
+                else:
+                    parts.append(
+                        f"{plate} par ek diesel bill review ke liye ready hai."
+                    )
+            elif card.card_type == "GPS_DROPOUT":
+                title_lower = (card.title or "").lower()
+                exp_lower = (card.explanation or "").lower()
+                if "stopped" in title_lower or "not moved" in exp_lower:
+                    parts.append(f"{plate} kaafi der se ek jagah ruki hui hai.")
+                else:
+                    parts.append(f"{plate} ka GPS signal band hai ya gaadi ruki hui hai.")
+            else:
+                if card.rupee_impact > 0:
+                    parts.append(
+                        f"{plate} ka ₹{card.rupee_impact:,} ka trip khata settlement approval ke liye ready hai."
+                    )
+                else:
+                    parts.append(
+                        f"{plate} ka trip khata settlement approval ke liye ready hai."
+                    )
         return " ".join(parts)

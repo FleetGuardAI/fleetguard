@@ -14,10 +14,12 @@ import logging
 import os
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import HTTPException, UploadFile
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -277,6 +279,10 @@ class ReceiptExtractionService:
             rate_per_liter=extraction.rate_per_liter,
             occurred_at=extraction.occurred_at,
             pump_name=extraction.pump_name,
+            bill_number=extraction.bill_number,
+            pump_city=extraction.pump_city,
+            pump_lat=extraction.pump_lat,
+            pump_lng=extraction.pump_lng,
             odometer_km=extraction.odometer_km,
             low_confidence_fields=list(extraction.low_confidence_fields),
             matched_vehicle_id=matched_vehicle_id,
@@ -390,3 +396,122 @@ class ReceiptExtractionService:
         )
 
         return dup_warnings
+
+
+class OdometerOcrExtractionSchema(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    odometer_km: Optional[int] = Field(None, ge=0, le=9999999)
+    raw_text: Optional[str] = Field(None, max_length=255)
+    confidence: str = "UNREADABLE"
+
+
+@dataclass(frozen=True)
+class OdometerOcrResult:
+    odometer_km: Optional[int]
+    raw_text: Optional[str]
+    confidence: str
+    status: str = "UNREADABLE"
+
+
+def _parse_total_km_digits(raw_text: Optional[str]) -> Optional[int]:
+    """Extract a 4-7 digit cumulative odometer integer while ignoring trip-meter decimals."""
+    if not raw_text:
+        return None
+    cleaned = re.sub(r"\b\d+[.,]\d+\b", " ", str(raw_text))
+    cleaned_no_commas = re.sub(r"(?<=\d),(?=\d)", "", cleaned)
+    matches = re.findall(r"\b\d{4,7}\b", cleaned_no_commas)
+    if not matches:
+        return None
+    try:
+        val = int(matches[0])
+        return val if val >= 100 else None
+    except ValueError:
+        return None
+
+
+async def extract_odometer_km(
+    image_bytes: bytes,
+    *,
+    llm_provider: Optional[LLMProvider] = None,
+) -> OdometerOcrResult:
+    """
+    Run isolated Vision OCR against a dashboard odometer photo using the existing
+    LLM provider. Never raises on blurry images or transient provider failures;
+    returns `status="UNREADABLE"` cleanly so drivers are never blocked.
+    """
+    if not image_bytes:
+        return OdometerOcrResult(
+            odometer_km=None,
+            raw_text=None,
+            confidence="UNREADABLE",
+            status="UNREADABLE",
+        )
+
+    try:
+        sanitized_bytes, detected_mime = validate_and_sanitize_image(image_bytes)
+        if detected_mime not in ALLOWED_RECEIPT_MIMES:
+            return OdometerOcrResult(
+                odometer_km=None,
+                raw_text=None,
+                confidence="UNREADABLE",
+                status="UNREADABLE",
+            )
+    except Exception as exc:
+        logger.debug("Odometer image sanitization fallback: %s", exc)
+        return OdometerOcrResult(
+            odometer_km=None,
+            raw_text=None,
+            confidence="UNREADABLE",
+            status="UNREADABLE",
+        )
+
+    provider = llm_provider or OpenAIProvider()
+    try:
+        extracted = await provider.extract_structured_from_image(
+            sanitized_bytes,
+            detected_mime,
+            OdometerOcrExtractionSchema,
+        )
+        raw_text = getattr(extracted, "raw_text", None)
+        odo_km = getattr(extracted, "odometer_km", None)
+        conf_raw = str(getattr(extracted, "confidence", "") or "").strip().upper()
+
+        if odo_km is not None:
+            odo_int = int(odo_km)
+            if 0 <= odo_int <= 9_999_999:
+                conf = (
+                    conf_raw
+                    if conf_raw in ("HIGH", "MEDIUM", "LOW")
+                    else "MEDIUM"
+                )
+                return OdometerOcrResult(
+                    odometer_km=odo_int,
+                    raw_text=raw_text or str(odo_int),
+                    confidence=conf,
+                    status="READ",
+                )
+
+        parsed_fallback = _parse_total_km_digits(raw_text)
+        if parsed_fallback is not None:
+            return OdometerOcrResult(
+                odometer_km=parsed_fallback,
+                raw_text=raw_text,
+                confidence="LOW",
+                status="READ",
+            )
+
+        return OdometerOcrResult(
+            odometer_km=None,
+            raw_text=raw_text,
+            confidence="UNREADABLE",
+            status="UNREADABLE",
+        )
+    except Exception as exc:
+        logger.warning("Odometer OCR failed cleanly (falling back to UNREADABLE): %s", exc)
+        return OdometerOcrResult(
+            odometer_km=None,
+            raw_text=None,
+            confidence="UNREADABLE",
+            status="UNREADABLE",
+        )

@@ -92,7 +92,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       final data = Map<String, dynamic>.from(response.data as Map);
       await ref.read(authServiceProvider).persistLoginTokens(data);
       if (mounted) {
-        context.go('/dashboard');
+        context.go('/today');
       }
     } on AuthForbiddenDriverException catch (e) {
       setState(() => _error = e.message);
@@ -201,7 +201,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       final data = Map<String, dynamic>.from(res.data as Map);
       await ref.read(authServiceProvider).persistLoginTokens(data);
       if (mounted) {
-        context.go('/dashboard');
+        context.go('/today');
       }
     } on AuthForbiddenDriverException catch (e) {
       setState(() => _error = e.message);
@@ -261,7 +261,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           await ref
               .read(authServiceProvider)
               .persistLoginTokens(Map<String, dynamic>.from(verifyRes.data as Map));
-          if (mounted) context.go('/dashboard');
+          if (mounted) context.go('/today');
           return;
         }
       }
@@ -274,7 +274,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           .read(authServiceProvider)
           .persistLoginTokens(Map<String, dynamic>.from(response.data as Map));
       if (mounted) {
-        context.go('/dashboard');
+        context.go('/today');
       }
     } on AuthForbiddenDriverException catch (e) {
       setState(() {
