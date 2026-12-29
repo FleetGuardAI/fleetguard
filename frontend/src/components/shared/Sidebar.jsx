@@ -3,7 +3,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, Truck, Users, Route, Fuel, Receipt, Bell, Settings,
   LogOut, CreditCard, Wrench, FileText, AlertTriangle, BarChart3, User,
-  Cpu, MessageSquare, X, QrCode, Navigation, Shield
+  Cpu, MessageSquare, Sparkles, X, QrCode, Navigation, Shield
 } from 'lucide-react';
 import { useIsMobile } from '@/hooks/useMediaQuery';
 import { cn } from '@/utils/cn';
@@ -17,6 +17,7 @@ const SIDEBAR_WIDTH = 240;
 
 const iconMap = {
   LayoutDashboard: <LayoutDashboard className="h-[18px] w-[18px]" />,
+  Sparkles: <Sparkles className="h-[18px] w-[18px]" />,
   MessageSquare: <MessageSquare className="h-[18px] w-[18px]" />,
   BarChart3: <BarChart3 className="h-[18px] w-[18px]" />,
   Truck: <Truck className="h-[18px] w-[18px]" />,
@@ -42,6 +43,7 @@ const navSections = [
     section: 'OVERVIEW',
     items: [
       { label: 'Dashboard', path: '/dashboard', icon: 'LayoutDashboard', permissions: ['dashboard.view'], feature: 'owner_dashboard' },
+      { label: 'AI Co-Pilot', path: '/dashboard/chatbox', icon: 'Sparkles', permissions: ['dashboard.view'], feature: 'operational_intelligence' },
       { label: 'Reports & Analytics', path: '/dashboard/reports', icon: 'BarChart3', permissions: ['reports.view', 'reports.generate'], feature: 'basic_reports' },
     ],
   },

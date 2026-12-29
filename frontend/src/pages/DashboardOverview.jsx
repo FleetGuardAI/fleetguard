@@ -6,10 +6,13 @@ import {
   Truck, Package, CheckCircle2, Wrench, Route, Fuel,
   CreditCard, AlertTriangle, ShieldAlert, ChevronRight,
   ArrowRight, ChevronDown, ChevronUp, Sparkles, Clock, XCircle,
+  History, MessageSquare,
 } from 'lucide-react';
 import {
   AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer,
 } from 'recharts';
+import api from '@/api/client';
+import { isTrivialConversation } from '@/hooks/useCopilotConversation';
 import { useToast } from '@/components/ui/Toast';
 import { cn } from '@/utils/cn';
 import { classifyGpsFreshness, isValidCoord } from '@/utils/coords';
@@ -115,6 +118,9 @@ export default function DashboardOverview() {
   const [health, setHealth] = useState({});
   const [alerts, setAlerts] = useState([]);
   const [searchValue, setSearchValue] = useState('');
+  const [recentChats, setRecentChats] = useState([]);
+  const [copilotDropdownOpen, setCopilotDropdownOpen] = useState(false);
+  const copilotBarRef = useRef(null);
   const [trackingError, setTrackingError] = useState(null);
 
   // Real data state
@@ -300,6 +306,42 @@ export default function DashboardOverview() {
 
   useEffect(() => { loadData(); }, []);
 
+  useEffect(() => {
+    if (!canIntelligence || typeof api?.copilot?.getConversations !== 'function') return;
+    let cancelled = false;
+    api.copilot
+      .getConversations({ limit: 8, offset: 0 })
+      .then((data) => {
+        if (cancelled) return;
+        const list = (data?.conversations || [])
+          .filter((c) => !isTrivialConversation(c))
+          .slice(0, 3);
+        setRecentChats(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [canIntelligence]);
+
+  useEffect(() => {
+    if (!copilotDropdownOpen) return undefined;
+    const handleClickOutside = (e) => {
+      if (copilotBarRef.current && !copilotBarRef.current.contains(e.target)) {
+        setCopilotDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setCopilotDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [copilotDropdownOpen]);
+
   const [mapRefreshing, setMapRefreshing] = useState(false);
   const refreshMap = async () => {
     setMapRefreshing(true);
@@ -385,14 +427,125 @@ export default function DashboardOverview() {
           </div>
 
           {canIntelligence && (
-            <div className="relative group w-full max-w-5xl space-y-2.5">
-              <div className="flex items-center gap-3 bg-white border border-border rounded-2xl px-5 py-3.5 hover:border-brand-300 focus-within:border-[#16A34A] focus-within:ring-2 focus-within:ring-[#16A34A]/15 transition-all duration-300">
+            <div ref={copilotBarRef} className="relative group w-full max-w-5xl space-y-2.5">
+              <div className="flex items-center gap-2.5 bg-white border border-border rounded-2xl pl-5 pr-2.5 py-2.5 hover:border-brand-300 focus-within:border-[#16A34A] focus-within:ring-2 focus-within:ring-[#16A34A]/15 transition-all duration-300">
                 <Search className="w-5 h-5 text-content-muted flex-shrink-0" />
-                <input type="text" value={searchValue} onChange={(e) => setSearchValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSearchSubmit()} placeholder={`Ask something, ${userName}...`} className="flex-1 bg-transparent border-none outline-none text-sm text-content placeholder:text-content-muted font-light" />
-                <button onClick={handleSearchSubmit} className="p-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white transition-colors shadow-sm cursor-pointer">
+                <input
+                  type="text"
+                  value={searchValue}
+                  onFocus={() => setCopilotDropdownOpen(true)}
+                  onClick={() => setCopilotDropdownOpen(true)}
+                  onChange={(e) => setSearchValue(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleSearchSubmit()}
+                  placeholder={`Ask something, ${userName}...`}
+                  className="flex-1 bg-transparent border-none outline-none text-sm text-content placeholder:text-content-muted font-light min-w-0"
+                />
+                <button
+                  type="button"
+                  onClick={() => navigate('/dashboard/chatbox')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/80 hover:bg-emerald-50 hover:border-[#16A34A]/40 hover:text-[#16A34A] text-xs font-medium text-slate-600 transition-colors flex-shrink-0 cursor-pointer"
+                  title="Open AI Co-Pilot & Past Conversations"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Recent Chats</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSearchSubmit}
+                  aria-label="Ask Co-Pilot"
+                  className="p-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white transition-colors shadow-sm cursor-pointer flex-shrink-0"
+                >
                   <Send className="w-4 h-4" />
                 </button>
               </div>
+
+              {copilotDropdownOpen && (
+                <div
+                  data-testid="dashboard-copilot-dropdown"
+                  className="absolute left-0 right-0 top-[54px] z-30 bg-white border border-slate-200 rounded-2xl shadow-lg p-3 space-y-3"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between px-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        Recent Conversations
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCopilotDropdownOpen(false);
+                          navigate('/dashboard/chatbox');
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#16A34A] hover:text-[#15803D] cursor-pointer"
+                      >
+                        <span>Open Co-Pilot</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                    {recentChats.length > 0 ? (
+                      <div className="space-y-1">
+                        {recentChats.map((chat) => (
+                          <button
+                            key={chat.id}
+                            type="button"
+                            onClick={() => {
+                              setCopilotDropdownOpen(false);
+                              navigate('/dashboard/chatbox', { state: { conversationId: chat.id } });
+                            }}
+                            className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-emerald-50/70 text-left transition-colors group/item cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <MessageSquare className="w-3.5 h-3.5 text-[#16A34A] flex-shrink-0" />
+                              <span className="text-sm text-slate-700 group-hover/item:text-slate-900 truncate font-medium">
+                                {chat.title || 'Untitled Conversation'}
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-slate-400 flex-shrink-0">
+                              {chat.updated_at ? new Date(chat.updated_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : ''}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="px-2.5 py-2 text-xs text-slate-400 flex items-center justify-between">
+                        <span>No recent conversations yet.</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCopilotDropdownOpen(false);
+                            navigate('/dashboard/chatbox');
+                          }}
+                          className="text-[#16A34A] font-medium hover:underline cursor-pointer"
+                        >
+                          Start a chat
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="border-t border-slate-100 pt-2.5 space-y-1.5">
+                    <span className="px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 block">
+                      Quick Fleet Prompts
+                    </span>
+                    <div className="flex flex-wrap gap-1.5 px-1">
+                      {quickActionChips.map((chip) => (
+                        <button
+                          key={`dd-${chip.label}`}
+                          type="button"
+                          onClick={() => {
+                            setCopilotDropdownOpen(false);
+                            navigate('/dashboard/chatbox', { state: { initialMessage: chip.prompt } });
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-slate-200 bg-slate-50/70 hover:bg-emerald-50 hover:border-[#16A34A]/40 text-xs font-medium text-slate-600 hover:text-[#16A34A] transition-colors cursor-pointer"
+                        >
+                          <Sparkles className="w-3 h-3 text-[#16A34A]" />
+                          <span>{chip.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-2 pl-1">
                 {quickActionChips.map((chip) => (
                   <button

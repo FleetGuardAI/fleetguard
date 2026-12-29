@@ -2,6 +2,12 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import api from '@/api/client';
 
 const TRIVIAL_GREETING_RE = /^(?:hi+|hey+|hello+|namaste|hola|yo+|hlo+|good\s*(?:morning|afternoon|evening))[\s!?.]*$/i;
+const INTERNAL_PREFIX_RE = /\[(?:Context|Vehicle Verified|Trip Verified|Driver Verified):[^\]]*\]\s*/gi;
+
+export function stripInternalContextPrefixes(text) {
+  if (typeof text !== 'string') return '';
+  return text.replace(INTERNAL_PREFIX_RE, '').replace(/^\s*\n+/, '').trim();
+}
 
 export function isTrivialConversation(conv) {
   if (!conv) return true;
@@ -60,7 +66,7 @@ export function useCopilotConversation() {
   const loadConversations = useCallback(async (limit = 30, offset = 0) => {
     setIsLoadingHistory(true);
     try {
-      const data = await api.copilot.getConversations(limit, offset);
+      const data = await api.copilot.getConversations({ limit, offset });
       const filtered = (data?.conversations || []).filter((c) => !isTrivialConversation(c));
       setConversations(filtered);
       setTotalConversations(filtered.length);
@@ -154,9 +160,10 @@ export function useCopilotConversation() {
   }, [getStorageKey, loadConversations, selectConversation]);
 
   // Send message (prefers SSE streaming; falls back to synchronous chat when unavailable)
-  const sendMessage = useCallback(async (messageText, context = null) => {
+  const sendMessage = useCallback(async (messageText, context = null, options = {}) => {
     if (!messageText || !messageText.trim()) return;
 
+    const { skipUserBubble = false, replaceErrorId = null } = options || {};
     const trimmed = messageText.trim();
     const tempUserId = `user-${Date.now()}`;
     const userMsg = {
@@ -166,7 +173,10 @@ export function useCopilotConversation() {
       timestamp: new Date(),
     };
 
-    setMessages((prev) => [...prev, userMsg]);
+    setMessages((prev) => {
+      const base = replaceErrorId ? prev.filter((m) => m.id !== replaceErrorId) : prev;
+      return skipUserBubble ? base : [...base, userMsg];
+    });
     setIsTyping(true);
     setStreamStatus(null);
     setError(null);
@@ -285,7 +295,9 @@ export function useCopilotConversation() {
         const errorBubble = {
           id: `err-${Date.now()}`,
           role: 'assistant',
+          isError: true,
           content: { text: errMsg },
+          retryPayload: { messageText: trimmed, context },
           timestamp: new Date(),
         };
         setMessages((prev) => [...prev, errorBubble]);
@@ -335,7 +347,9 @@ export function useCopilotConversation() {
       const errorBubble = {
         id: `err-${Date.now()}`,
         role: 'assistant',
+        isError: true,
         content: { text: errMsg },
+        retryPayload: { messageText: trimmed, context },
         timestamp: new Date(),
       };
       setMessages((prev) => [...prev, errorBubble]);
@@ -344,6 +358,47 @@ export function useCopilotConversation() {
       setIsTyping(false);
     }
   }, [activeConversationId, getStorageKey, loadConversations]);
+
+  // Rename an individual conversation
+  const renameConversation = useCallback(async (convId, newTitle) => {
+    const cleanTitle = (newTitle || '').trim();
+    if (!convId || !cleanTitle || typeof api?.copilot?.updateConversationTitle !== 'function') return null;
+    try {
+      const res = await api.copilot.updateConversationTitle(convId, { title: cleanTitle });
+      setConversations((prev) =>
+        prev.map((c) => (c.id === convId ? { ...c, title: res?.title || cleanTitle } : c))
+      );
+      return res;
+    } catch (err) {
+      console.error('Failed to rename conversation:', err);
+      throw err;
+    }
+  }, []);
+
+  // Retry a failed response or regenerate an assistant response
+  const retryMessage = useCallback(async (targetMsg, fallbackContext = null) => {
+    if (!targetMsg) return null;
+    if (targetMsg.retryPayload?.messageText) {
+      return sendMessage(targetMsg.retryPayload.messageText, targetMsg.retryPayload.context ?? fallbackContext, {
+        skipUserBubble: true,
+        replaceErrorId: targetMsg.id,
+      });
+    }
+    const idx = messages.findIndex((m) => m.id === targetMsg.id);
+    if (idx <= 0) return null;
+    let promptText = null;
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === 'user') {
+        promptText = typeof messages[i].content === 'object' ? messages[i].content?.text : messages[i].content;
+        break;
+      }
+    }
+    if (!promptText) return null;
+    return sendMessage(promptText, fallbackContext, {
+      skipUserBubble: true,
+      replaceErrorId: targetMsg.id,
+    });
+  }, [messages, sendMessage]);
 
   // Delete an individual conversation
   const deleteConversation = useCallback(async (convId) => {
@@ -422,6 +477,7 @@ export function useCopilotConversation() {
         {
           id: `err-receipt-${Date.now()}`,
           role: 'assistant',
+          isError: true,
           content: { text: `Error: ${errMsg}` },
           timestamp: new Date(),
         },
@@ -449,6 +505,8 @@ export function useCopilotConversation() {
     selectConversation,
     startNewChat,
     sendMessage,
+    retryMessage,
+    renameConversation,
     uploadReceipt,
     stopStreaming,
     deleteConversation,
