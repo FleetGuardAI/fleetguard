@@ -51,6 +51,7 @@ class LLMToolCall(BaseModel):
     id: str = Field(..., min_length=1, max_length=128)
     type: Literal["function"] = "function"
     function: LLMToolCallFunction
+    extra_content: Optional[Dict[str, Any]] = None
 
 
 class LLMChatOutput(BaseModel):

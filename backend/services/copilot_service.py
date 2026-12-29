@@ -1501,7 +1501,17 @@ class CopilotService:
                 logger.warning(f"Structured LLM output validation failed: {ve}")
                 raise LLMValidationError("The AI provider returned a malformed tool-call response.") from ve
 
-            llm_messages.append(ai_msg)
+            llm_messages.append(
+                LLMMessage(
+                    role="assistant",
+                    content=validated_ai_msg.content,
+                    tool_calls=(
+                        [tc.model_dump(exclude_none=True) for tc in validated_ai_msg.tool_calls]
+                        if validated_ai_msg.tool_calls
+                        else None
+                    ),
+                )
+            )
 
             if not validated_ai_msg.tool_calls:
                 break
@@ -1510,7 +1520,7 @@ class CopilotService:
                 conversation_id=conv_id,
                 role="assistant",
                 content=validated_ai_msg.content,
-                tool_calls=[tc.model_dump() for tc in validated_ai_msg.tool_calls]
+                tool_calls=[tc.model_dump(exclude_none=True) for tc in validated_ai_msg.tool_calls],
             )
 
             t0 = time.perf_counter()
@@ -1655,11 +1665,16 @@ class CopilotService:
                     logger.warning(f"Structured LLM stream output validation failed: {ve}")
                     raise LLMValidationError("The AI provider returned a malformed tool-call response.") from ve
 
+                serialized_tool_calls = (
+                    [tc.model_dump(exclude_none=True) for tc in validated_ai_msg.tool_calls]
+                    if validated_ai_msg.tool_calls
+                    else None
+                )
                 llm_messages.append(
                     LLMMessage(
                         role="assistant",
                         content=validated_ai_msg.content,
-                        tool_calls=turn_tool_calls,
+                        tool_calls=serialized_tool_calls,
                     )
                 )
 
@@ -1676,7 +1691,7 @@ class CopilotService:
                     conversation_id=conv_id,
                     role="assistant",
                     content=validated_ai_msg.content,
-                    tool_calls=[tc.model_dump() for tc in validated_ai_msg.tool_calls],
+                    tool_calls=serialized_tool_calls,
                 )
 
                 for tc in validated_ai_msg.tool_calls:

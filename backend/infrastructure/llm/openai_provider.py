@@ -102,6 +102,18 @@ class OpenAIProvider(LLMProvider):
             return fallback
         return candidate
 
+    @staticmethod
+    def _extract_tool_call_extra_content(tc: Any) -> Optional[Dict[str, Any]]:
+        """Extract Gemini OpenAI-compat `extra_content` (e.g. thought_signature) if present."""
+        extra = getattr(tc, "extra_content", None)
+        if extra is None:
+            model_extra = getattr(tc, "model_extra", None)
+            if isinstance(model_extra, dict):
+                extra = model_extra.get("extra_content")
+        if extra is None and isinstance(tc, dict):
+            extra = tc.get("extra_content")
+        return dict(extra) if isinstance(extra, dict) else (extra if extra is not None else None)
+
     def _build_completion_kwargs(
         self,
         messages: List[LLMMessage],
@@ -120,7 +132,18 @@ class OpenAIProvider(LLMProvider):
             if msg.tool_call_id:
                 m["tool_call_id"] = msg.tool_call_id
             if msg.tool_calls:
-                m["tool_calls"] = msg.tool_calls
+                normalized_calls = []
+                for tc in msg.tool_calls:
+                    if hasattr(tc, "model_dump"):
+                        normalized_calls.append(tc.model_dump(exclude_none=True))
+                    elif isinstance(tc, dict):
+                        tc_copy = dict(tc)
+                        if tc_copy.get("extra_content") is None:
+                            tc_copy.pop("extra_content", None)
+                        normalized_calls.append(tc_copy)
+                    else:
+                        normalized_calls.append(tc)
+                m["tool_calls"] = normalized_calls
             oai_messages.append(m)
 
         kwargs: Dict[str, Any] = {
@@ -180,8 +203,9 @@ class OpenAIProvider(LLMProvider):
             tool_calls_raw = choice.message.tool_calls
             tool_calls = None
             if tool_calls_raw:
-                tool_calls = [
-                    {
+                tool_calls = []
+                for tc in tool_calls_raw:
+                    tc_dict: Dict[str, Any] = {
                         "id": tc.id,
                         "type": tc.type,
                         "function": {
@@ -189,8 +213,10 @@ class OpenAIProvider(LLMProvider):
                             "arguments": tc.function.arguments,
                         },
                     }
-                    for tc in tool_calls_raw
-                ]
+                    extra_content = self._extract_tool_call_extra_content(tc)
+                    if extra_content is not None:
+                        tc_dict["extra_content"] = extra_content
+                    tool_calls.append(tc_dict)
 
             llm_message = LLMMessage(
                 role=choice.message.role,
@@ -511,6 +537,9 @@ class OpenAIProvider(LLMProvider):
                             fn_args = getattr(fn_delta, "arguments", None)
                             if fn_args:
                                 entry["function"]["arguments"] += fn_args
+                        extra_content = self._extract_tool_call_extra_content(tc_delta)
+                        if extra_content is not None:
+                            entry["extra_content"] = extra_content
 
             if tool_calls_by_index:
                 assembled: List[Dict[str, Any]] = []

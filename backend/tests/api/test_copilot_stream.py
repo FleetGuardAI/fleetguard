@@ -324,3 +324,130 @@ async def test_copilot_chat_stream_sse_csrf_and_persistence():
         assert "[E1]" in saved.content
         assert "[E99]" not in saved.content
         assert saved.message_metadata["citations"][0]["cited_in_prose"] is True
+
+
+@pytest.mark.asyncio
+async def test_gemini_thought_signature_extra_content_preserved_across_stream_turns(monkeypatch):
+    """
+    Verify streamed Gemini tool-call chunks carrying `extra_content: {"google": {"thought_signature": "sig_123"}}`
+    (via `extra_content` or `model_extra`) are preserved by `OpenAIProvider.chat_stream()` and
+    replayed verbatim inside the follow-up assistant message's `tool_calls` payload (without
+    injecting `extra_content: None` on normal non-Gemini tool calls).
+    """
+    from types import SimpleNamespace
+    from infrastructure.llm.openai_provider import OpenAIProvider
+    from infrastructure.llm.provider import LLMMessage
+    from schemas.copilot import LLMChatOutput
+
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
+    monkeypatch.setattr(settings, "LLM_BASE_URL", None)
+
+    provider = OpenAIProvider()
+    captured_requests: list[dict] = []
+
+    class _FakeStream:
+        def __init__(self, chunks):
+            self._chunks = list(chunks)
+
+        def __aiter__(self):
+            self._idx = 0
+            return self
+
+        async def __anext__(self):
+            if self._idx >= len(self._chunks):
+                raise StopAsyncIteration
+            ch = self._chunks[self._idx]
+            self._idx += 1
+            return ch
+
+    async def _fake_create(**kwargs):
+        captured_requests.append(kwargs)
+        if len(captured_requests) == 1:
+            tc_gemini = SimpleNamespace(
+                index=0,
+                id="call_gem_1",
+                type="function",
+                function=SimpleNamespace(name="list_drivers", arguments="{}"),
+                model_extra={"extra_content": {"google": {"thought_signature": "sig_123"}}},
+            )
+            tc_plain = SimpleNamespace(
+                index=1,
+                id="call_plain_2",
+                type="function",
+                function=SimpleNamespace(name="get_vehicle_summary", arguments='{"vehicle_identifier": "HR55"}'),
+            )
+            return _FakeStream([
+                SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason=None,
+                            delta=SimpleNamespace(content=None, tool_calls=[tc_gemini, tc_plain]),
+                        )
+                    ]
+                ),
+                SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason="tool_calls",
+                            delta=SimpleNamespace(content=None, tool_calls=None),
+                        )
+                    ]
+                ),
+            ])
+        return _FakeStream([
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="stop",
+                        delta=SimpleNamespace(content="Done checking.", tool_calls=None),
+                    )
+                ]
+            )
+        ])
+
+    monkeypatch.setattr(provider.client.chat.completions, "create", _fake_create)
+
+    # Turn 1 stream: emit tool calls
+    events_1 = [
+        ev
+        async for ev in provider.chat_stream(
+            [LLMMessage(role="user", content="List drivers")],
+            tools=[],
+        )
+    ]
+    tool_ev = next(ev for ev in events_1 if ev["type"] == "tool_calls")
+    turn_tool_calls = tool_ev["tool_calls"]
+    assert turn_tool_calls[0]["extra_content"] == {"google": {"thought_signature": "sig_123"}}
+    assert "extra_content" not in turn_tool_calls[1]
+
+    # Validate through CopilotService's Pydantic schema + dump with exclude_none=True
+    validated = LLMChatOutput.model_validate({
+        "role": "assistant",
+        "content": "",
+        "tool_calls": turn_tool_calls,
+    })
+    serialized_calls = [tc.model_dump(exclude_none=True) for tc in validated.tool_calls]
+    assert serialized_calls[0]["extra_content"] == {"google": {"thought_signature": "sig_123"}}
+    assert "extra_content" not in serialized_calls[1]
+
+    # Turn 2 stream: replay assistant message + tool response into OpenAIProvider
+    events_2 = [
+        ev
+        async for ev in provider.chat_stream(
+            [
+                LLMMessage(role="user", content="List drivers"),
+                LLMMessage(role="assistant", content="", tool_calls=serialized_calls),
+                LLMMessage(role="tool", name="list_drivers", tool_call_id="call_gem_1", content="[]"),
+                LLMMessage(role="tool", name="get_vehicle_summary", tool_call_id="call_plain_2", content="{}"),
+            ],
+            tools=[],
+        )
+    ]
+    assert any(ev["type"] == "token" and ev["delta"] == "Done checking." for ev in events_2)
+    replayed_assistant = captured_requests[1]["messages"][1]
+    assert replayed_assistant["role"] == "assistant"
+    assert replayed_assistant["tool_calls"][0]["extra_content"] == {
+        "google": {"thought_signature": "sig_123"}
+    }
+    assert "extra_content" not in replayed_assistant["tool_calls"][1]
