@@ -1333,11 +1333,7 @@ class OwnerTodayService:
             )
 
         pending_count = len(action_cards)
-        briefing_audio_url = (
-            "/api/v1/copilot/morning-briefing/audio?lang=hinglish"
-            if bool(settings.OPENAI_API_KEY)
-            else None
-        )
+        briefing_audio_url = "/api/v1/copilot/morning-briefing/audio?lang=hinglish"
         if active_trucks == 0 and pending_count == 0:
             preview_text = "Aaj sab clear hai — koi pending bill ya cash leak nahi mila."
         else:

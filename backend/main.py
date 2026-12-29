@@ -164,11 +164,11 @@ class UnconfiguredOCRProvider(OCRProvider):
         raise RuntimeError("AI service temporarily unavailable")
 
 if settings.OCR_PROVIDER.lower() == "openai":
-    if not settings.OPENAI_API_KEY:
-        logger.warning("⚠️ OPENAI_API_KEY is not set. OCR will return 503 errors.")
+    if not (settings.GEMINI_API_KEY or settings.OPENAI_API_KEY):
+        logger.warning("⚠️ Neither GEMINI_API_KEY nor OPENAI_API_KEY is set. OCR will return 503 errors.")
         ocr_base_provider = UnconfiguredOCRProvider()
     else:
-        ocr_base_provider = OpenAIOCRProvider(api_key=settings.OPENAI_API_KEY)
+        ocr_base_provider = OpenAIOCRProvider()
 elif settings.OCR_PROVIDER.lower() == "mock":
     ocr_base_provider = MockOCRProvider()
 elif settings.OCR_PROVIDER.lower() == "google":
@@ -328,7 +328,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from services.otp_service import get_otp_fingerprint_key
     get_otp_fingerprint_key()
     logger.info(f"   Database: {settings.DATABASE_URL.split('@')[-1] if '@' in settings.DATABASE_URL else settings.DATABASE_URL}")
-    logger.info(f"   OpenAI configured: {bool(settings.OPENAI_API_KEY)}")
+    logger.info(
+        f"   LLM configured: Gemini={bool(settings.GEMINI_API_KEY)}, OpenAI={bool(settings.OPENAI_API_KEY)}"
+    )
     if (settings.MAPS_PROVIDER or "").strip().lower() == "google" and not (
         settings.GOOGLE_MAPS_API_KEY and str(settings.GOOGLE_MAPS_API_KEY).strip()
     ):

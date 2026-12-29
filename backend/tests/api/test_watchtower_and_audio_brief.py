@@ -662,8 +662,18 @@ async def test_morning_briefing_audio_deterministic_hinglish_caching_and_rbac():
                 )
             await session.commit()
 
-        synth_mock = AsyncMock(return_value=b"ID3_SYNTH_MP3_BYTES")
-        with patch.object(OpenAIProvider, "synthesize_speech", new=synth_mock):
+        synth_calls = []
+
+        class _FakeCommunicate:
+            def __init__(self, text, voice, *, rate="+0%"):
+                synth_calls.append({"text": text, "voice": voice, "rate": rate})
+
+            async def stream(self):
+                yield {"type": "audio", "data": b"ID3_EDGE_"}
+                yield {"type": "WordBoundary", "text": "skip"}
+                yield {"type": "audio", "data": b"MP3_BYTES"}
+
+        with patch("edge_tts.Communicate", _FakeCommunicate):
             transport = ASGITransport(app=app)
             async with AsyncClient(transport=transport, base_url="http://test") as client:
                 # DRIVER -> 403 Forbidden
@@ -673,18 +683,25 @@ async def test_morning_briefing_audio_deterministic_hinglish_caching_and_rbac():
                 )
                 assert drv_res.status_code == 403
 
-                # Tenant A 1st call -> MISS
-                res1 = await client.get(
-                    "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
-                    headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
-                )
+                # Tenant A 1st call -> MISS (verify OPENAI_API_KEY="" still succeeds via edge-tts)
+                orig_openai_key = settings.OPENAI_API_KEY
+                settings.OPENAI_API_KEY = ""
+                try:
+                    res1 = await client.get(
+                        "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
+                        headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
+                    )
+                finally:
+                    settings.OPENAI_API_KEY = orig_openai_key
+
                 assert res1.status_code == 200, res1.text
                 assert res1.headers["content-type"].startswith("audio/mpeg")
                 assert res1.headers.get("X-Audio-Cache") == "MISS"
-                assert res1.content == b"ID3_SYNTH_MP3_BYTES"
-                assert synth_mock.await_count == 1
+                assert res1.content == b"ID3_EDGE_MP3_BYTES"
+                assert len(synth_calls) == 1
+                assert synth_calls[0]["voice"] == "hi-IN-MadhurNeural"
 
-                spoken_script = synth_mock.await_args_list[0].args[0]
+                spoken_script = synth_calls[0]["text"]
                 assert "Namaste!" in spoken_script
                 assert "2,501 rupaye" in spoken_script or "2,500 rupaye" in spoken_script
                 assert "hold ke liye ready hai" in spoken_script
@@ -699,15 +716,15 @@ async def test_morning_briefing_audio_deterministic_hinglish_caching_and_rbac():
                 assert text_body.get("today_script")
                 assert "hold ke liye ready hai" in text_body["today_script"]
 
-                # Tenant A 2nd call -> HIT (TTS NOT called again)
+                # Tenant A 2nd call -> HIT (edge-tts NOT called again)
                 res2 = await client.get(
                     "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
                     headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
                 )
                 assert res2.status_code == 200
                 assert res2.headers.get("X-Audio-Cache") == "HIT"
-                assert res2.content == b"ID3_SYNTH_MP3_BYTES"
-                assert synth_mock.await_count == 1
+                assert res2.content == b"ID3_EDGE_MP3_BYTES"
+                assert len(synth_calls) == 1
 
                 # Cookie auth on Tenant A also hits cache cleanly
                 res_cookie = await client.get(
@@ -716,7 +733,7 @@ async def test_morning_briefing_audio_deterministic_hinglish_caching_and_rbac():
                 )
                 assert res_cookie.status_code == 200
                 assert res_cookie.headers.get("X-Audio-Cache") == "HIT"
-                assert synth_mock.await_count == 1
+                assert len(synth_calls) == 1
 
                 # Tenant B (0 exceptions, 0 pending approvals) -> separate tenant cache key & all-clear Hinglish
                 res_b = await client.get(
@@ -725,11 +742,21 @@ async def test_morning_briefing_audio_deterministic_hinglish_caching_and_rbac():
                 )
                 assert res_b.status_code == 200
                 assert res_b.headers.get("X-Audio-Cache") == "MISS"
-                assert synth_mock.await_count == 2
+                assert len(synth_calls) == 2
 
-                script_b = synth_mock.await_args_list[1].args[0]
+                script_b = synth_calls[1]["text"]
                 assert "Namaste!" in script_b
                 assert "koi pending bill ya cash leak alert nahi hai" in script_b
+
+                # English language routes to en-IN-PrabhatNeural
+                res_en = await client.get(
+                    "/api/v1/copilot/morning-briefing/audio?lang=en",
+                    headers={"Authorization": f"Bearer {data['tok_mgr_b']}"},
+                )
+                assert res_en.status_code == 200
+                assert res_en.headers.get("X-Audio-Cache") == "MISS"
+                assert len(synth_calls) == 3
+                assert synth_calls[2]["voice"] == "en-IN-PrabhatNeural"
 
         yyyy_mm_dd = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         keys_a = [
@@ -841,33 +868,62 @@ def test_build_today_audio_script_all_card_types_and_empty():
 
 
 @pytest.mark.asyncio
-async def test_openai_provider_tts_client_isolated_from_gemini_base_url(monkeypatch):
+async def test_edge_tts_failure_returns_503_and_gemini_default_when_openai_unset(monkeypatch):
     """
-    When GEMINI_API_KEY is set alongside OPENAI_API_KEY, OpenAIProvider.synthesize_speech
-    must still use a dedicated AsyncOpenAI client pointing to OpenAI's default endpoint,
-    not Gemini's base_url.
+    Verify:
+      1) edge-tts failure cleanly surfaces HTTP 503 so owner_app triggers transcript fallback.
+      2) GEMINI_API_KEY powers OpenAIProvider & AIExtractionService cleanly when OPENAI_API_KEY="".
+      3) today-feed still advertises briefing_audio_url when OPENAI_API_KEY="".
     """
+    from services.ai_extraction_service import AIExtractionService
+
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-real-openai-tts-key")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
     monkeypatch.setattr(settings, "LLM_BASE_URL", None)
+    monkeypatch.setattr(settings, "OPENAI_MODEL", "gpt-4o")
 
     provider = OpenAIProvider()
+    assert provider.client is not None
     assert "generativelanguage.googleapis.com" in str(provider.client.base_url)
+    assert provider.model == "gemini-3.6-flash"
 
-    captured = {}
+    extractor = AIExtractionService()
+    assert extractor.is_available is True
+    assert "generativelanguage.googleapis.com" in str(extractor.client.base_url)
 
-    class _FakeSpeechResp:
-        content = b"MP3_OK"
+    data = await _seed_watchtower_tenants()
+    company_ids = [data["comp_a_id"], data["comp_b_id"]]
+    fake_redis = FakeAsyncRedis()
+    orig_redis = cache_service.redis_client
 
-    async def _fake_create(**kwargs):
-        captured["kwargs"] = kwargs
-        return _FakeSpeechResp()
+    class _FailingCommunicate:
+        def __init__(self, text, voice, *, rate="+0%"):
+            pass
 
-    tts_client = provider._get_tts_client()
-    assert "generativelanguage.googleapis.com" not in str(tts_client.base_url)
-    assert "api.openai.com" in str(tts_client.base_url)
+        async def stream(self):
+            raise RuntimeError("Simulated edge-tts network outage")
+            yield  # pragma: no cover
 
-    monkeypatch.setattr(tts_client.audio.speech, "create", _fake_create)
-    audio_bytes = await provider.synthesize_speech("Namaste fleet update")
-    assert audio_bytes == b"MP3_OK"
-    assert captured["kwargs"]["model"] == settings.OPENAI_TTS_MODEL
+    try:
+        cache_service.redis_client = fake_redis
+        with patch("edge_tts.Communicate", _FailingCommunicate):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                feed_res = await client.get(
+                    "/api/v1/owner/today-feed",
+                    headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
+                )
+                assert feed_res.status_code == 200
+                assert (
+                    feed_res.json()["summary"]["briefing_audio_url"]
+                    == "/api/v1/copilot/morning-briefing/audio?lang=hinglish"
+                )
+
+                err_res = await client.get(
+                    "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
+                    headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
+                )
+                assert err_res.status_code == 503
+    finally:
+        cache_service.redis_client = orig_redis
+        await _cleanup_tenants(company_ids)

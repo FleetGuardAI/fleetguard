@@ -53,7 +53,6 @@ class OpenAIProvider(LLMProvider):
         )
         self.model = model
         self.vision_model = getattr(settings, "OPENAI_VISION_MODEL", None) or model
-        self._tts_client: Optional[AsyncOpenAI] = None
 
     def _build_completion_kwargs(
         self,
@@ -346,63 +345,56 @@ class OpenAIProvider(LLMProvider):
             "duration_sec": float(duration) if duration is not None else None,
         }
 
-    def _get_tts_client(self) -> AsyncOpenAI:
-        """
-        Return a dedicated AsyncOpenAI client pinned to OpenAI's default endpoint
-        so setting GEMINI_API_KEY for chat/vision never diverts `/audio/speech` calls.
-        """
-        openai_key = (settings.OPENAI_API_KEY or "").strip()
-        if not openai_key:
-            raise LLMServiceUnavailableError(
-                "OPENAI_API_KEY is not configured for audio briefing TTS."
-            )
-        if self._tts_client is None:
-            self._tts_client = AsyncOpenAI(api_key=openai_key, timeout=30.0)
-        return self._tts_client
+    _EDGE_TTS_VOICES: Dict[str, str] = {
+        "hinglish": "hi-IN-MadhurNeural",
+        "hi": "hi-IN-MadhurNeural",
+        "en": "en-IN-PrabhatNeural",
+    }
 
     async def synthesize_speech(
         self,
         text: str,
-        voice: str = "alloy",
+        voice: Optional[str] = None,
         response_format: str = "mp3",
+        *,
+        lang: str = "hinglish",
+        rate: str = "+5%",
     ) -> bytes:
-        tts_client = self._get_tts_client()
-        kwargs: Dict[str, Any] = {
-            "model": settings.OPENAI_TTS_MODEL,
-            "voice": voice,
-            "input": text,
-            "response_format": response_format,
-        }
-        if "gpt-4o-mini-tts" in str(settings.OPENAI_TTS_MODEL or "").lower():
-            kwargs["instructions"] = (
-                "Speak in a clear, calm, natural North Indian Hinglish tone "
-                "like a trusted fleet manager giving a quick morning update."
-            )
-
+        """
+        Synthesize spoken audio in memory as MP3 bytes using free `edge-tts`
+        (`hi-IN-MadhurNeural` for Hinglish/Hindi, `en-IN-PrabhatNeural` for English).
+        Zero API key required; raises `LLMServiceUnavailableError` on network/stream errors.
+        """
         try:
-            try:
-                response = await tts_client.audio.speech.create(**kwargs)
-            except (TypeError, openai.BadRequestError):
-                if "instructions" not in kwargs:
-                    raise
-                kwargs.pop("instructions", None)
-                response = await tts_client.audio.speech.create(**kwargs)
-        except Exception as e:
-            raise self._map_openai_error(e) from e
+            import edge_tts
+        except ImportError as exc:
+            raise LLMServiceUnavailableError(
+                "edge-tts package is not installed on the server."
+            ) from exc
 
-        if isinstance(response, (bytes, bytearray)):
-            return bytes(response)
-        if hasattr(response, "aread"):
-            data = await response.aread()
-            return bytes(data)
-        if hasattr(response, "read"):
-            data = response.read()
-            if inspect.isawaitable(data):
-                data = await data
-            return bytes(data)
-        if hasattr(response, "content"):
-            return bytes(response.content)
-        raise LLMServiceUnavailableError("Audio synthesis returned an unexpected response format.")
+        norm_lang = (lang or "hinglish").strip().lower()
+        selected_voice = voice or self._EDGE_TTS_VOICES.get(
+            norm_lang, "en-IN-PrabhatNeural"
+        )
+        try:
+            communicate = edge_tts.Communicate(text, selected_voice, rate=rate)
+            chunks = bytearray()
+            async for chunk in communicate.stream():
+                if isinstance(chunk, dict) and chunk.get("type") == "audio":
+                    data = chunk.get("data")
+                    if data:
+                        chunks.extend(data)
+            audio_bytes = bytes(chunks)
+            if not audio_bytes:
+                raise RuntimeError("edge-tts returned empty audio stream.")
+            return audio_bytes
+        except LLMServiceUnavailableError:
+            raise
+        except Exception as exc:
+            logger.warning("edge-tts speech synthesis failed cleanly: %s", exc)
+            raise LLMServiceUnavailableError(
+                "Morning audio briefing TTS service is temporarily unavailable."
+            ) from exc
 
     async def chat_stream(
         self,

@@ -15,8 +15,9 @@ alembic==1.14.1
 greenlet==3.1.1
 # --- HTTP Client ---
 httpx==0.28.1
-# --- OpenAI (Vision API for OCR) ---
+# --- OpenAI-compatible SDK (Gemini / Vision OCR) & Free Neural TTS ---
 openai==1.59.7
+edge-tts>=7.0.0
 # --- WhatsApp / Webhooks ---
 python-dotenv==1.2.4
 # --- Utilities ---

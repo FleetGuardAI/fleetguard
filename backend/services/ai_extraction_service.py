@@ -13,12 +13,19 @@ logger = logging.getLogger("fleetguard.ai_extraction")
 class AIExtractionService:
     def __init__(self):
         self.client = None
-        if AsyncOpenAI and settings.OPENAI_API_KEY:
+        api_key = settings.GEMINI_API_KEY or settings.OPENAI_API_KEY
+        if AsyncOpenAI and api_key:
+            base_url = settings.LLM_BASE_URL
+            model = settings.OPENAI_MODEL
+            if settings.GEMINI_API_KEY and not base_url:
+                base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+                if not model or model == "gpt-4o":
+                    model = "gemini-3.6-flash"
             self.client = AsyncOpenAI(
-                api_key=settings.OPENAI_API_KEY,
-                base_url=settings.LLM_BASE_URL if settings.LLM_BASE_URL else None
+                api_key=api_key,
+                base_url=base_url if base_url else None,
             )
-            self.model = settings.OPENAI_MODEL or "gpt-4o-mini"
+            self.model = model or "gpt-4o-mini"
 
     @property
     def is_available(self) -> bool:

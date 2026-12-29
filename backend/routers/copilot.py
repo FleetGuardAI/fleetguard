@@ -199,7 +199,13 @@ async def get_morning_briefing_audio(
             headers={"X-Audio-Cache": "HIT"},
         )
 
-    audio_bytes = await OpenAIProvider().synthesize_speech(script)
+    try:
+        audio_bytes = await OpenAIProvider().synthesize_speech(script, lang=lang)
+    except LLMServiceUnavailableError as se:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(se) or "Morning audio briefing TTS service is temporarily unavailable.",
+        )
     await _set_cached_brief_audio(cache_key, audio_bytes)
     return Response(
         content=audio_bytes,
