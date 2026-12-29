@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -125,7 +124,7 @@ class OwnerRealtimeService with WidgetsBindingObserver {
 
   Future<String?> _refreshAccessToken() async {
     if (_refreshTokenFn != null) {
-      return await _refreshTokenFn!();
+      return await _refreshTokenFn();
     }
     try {
       final refreshToken = await SecureStorage.getRefreshToken();
@@ -179,7 +178,7 @@ class OwnerRealtimeService with WidgetsBindingObserver {
           return;
         }
       }
-      if (token == null || token.isEmpty) return;
+      if (token.isEmpty) return;
 
       String? companyId = (await SecureStorage.getCompanyId())?.toString();
       if (companyId == null || companyId.isEmpty) {
@@ -201,7 +200,7 @@ class OwnerRealtimeService with WidgetsBindingObserver {
       await _sub?.cancel();
       await _channel?.sink.close();
       _channel = _channelBuilder != null
-          ? _channelBuilder!(uri)
+          ? _channelBuilder(uri)
           : WebSocketChannel.connect(uri);
 
       _pingTimer = Timer.periodic(const Duration(seconds: 30), (_) {
