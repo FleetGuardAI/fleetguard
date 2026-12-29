@@ -237,9 +237,11 @@ def test_signed_url_resource_type_policies(monkeypatch):
     captured_options = {}
 
     class DummyBucket:
-        def create_signed_url(self, path, expires_in, **kwargs):
-            captured_options[path] = kwargs
-            dl_flag = kwargs.get("download")
+        def create_signed_url(self, path, expires_in, options=None, **kwargs):
+            opts = dict(options or {})
+            opts.update(kwargs)
+            captured_options[path] = opts
+            dl_flag = opts.get("download")
             dl_query = f"?download={dl_flag}" if dl_flag else ""
             return {"signedURL": f"https://storage.fleetguard.com/{path}{dl_query}"}
 

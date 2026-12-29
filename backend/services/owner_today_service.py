@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import enum
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -621,16 +622,17 @@ class OwnerTodayService:
         total += float(exp_sum or 0.0)
 
         # 3. Reconciled ghost tolls (ULIP FASTag vs GPS mismatch) caught this month
-        ghost_sum = (
-            await self.session.execute(
-                select(func.coalesce(func.sum(FastagTollTransaction.toll_amount_inr), 0.0)).where(
-                    FastagTollTransaction.company_id == self.company_id,
-                    FastagTollTransaction.reconciliation_status == "GHOST_TOLL",
-                    FastagTollTransaction.crossed_at >= month_start,
+        if settings.FASTAG_ENABLED:
+            ghost_sum = (
+                await self.session.execute(
+                    select(func.coalesce(func.sum(FastagTollTransaction.toll_amount_inr), 0.0)).where(
+                        FastagTollTransaction.company_id == self.company_id,
+                        FastagTollTransaction.reconciliation_status == "GHOST_TOLL",
+                        FastagTollTransaction.crossed_at >= month_start,
+                    )
                 )
-            )
-        ).scalar_one()
-        total += float(ghost_sum or 0.0)
+            ).scalar_one()
+            total += float(ghost_sum or 0.0)
 
         # 4. Tenant-scoped fuel financial impacts (strictly bound to this company's vehicles/drivers)
         veh_ids = [
@@ -757,7 +759,10 @@ class OwnerTodayService:
             return None
 
     async def get_today_feed(self) -> TodayFeedResponse:
+        t_start = time.perf_counter()
         await self._ensure_rls()
+        t_rls = time.perf_counter()
+
         now = datetime.now(timezone.utc)
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
@@ -786,8 +791,10 @@ class OwnerTodayService:
             ).scalar_one()
             or 0
         )
+        t_counts = time.perf_counter()
 
         leaks_caught_mtd_inr = await self._compute_leaks_caught_mtd_inr(month_start)
+        t_leaks = time.perf_counter()
 
         # --- 1. Pending Copilot Approval Queue Items ---
         queue_rows = (
@@ -860,6 +867,23 @@ class OwnerTodayService:
                 )
             ).scalars().all()
             docs_by_id = {str(doc.id): doc for doc in doc_rows}
+        t_queue_db = time.perf_counter()
+
+        # Batch-sign all queue attachment evidence URLs in one cached/batched call
+        signed_evidence_by_path: Dict[str, Optional[str]] = {}
+        unique_evidence_paths = list(
+            {
+                doc.storage_path
+                for doc in docs_by_id.values()
+                if doc.storage_path
+            }
+        )
+        if unique_evidence_paths:
+            signed_evidence_by_path = await storage_service.create_preview_signed_urls_batch_async(
+                unique_evidence_paths,
+                expected_company_id=self.company_id,
+            )
+        t_sign = time.perf_counter()
 
         # Track sortable (rupee_impact, timestamp, TodayActionCard)
         sortable_cards: List[Tuple[int, float, TodayActionCard]] = []
@@ -904,7 +928,11 @@ class OwnerTodayService:
                 trip=trp,
                 rupee_impact=rupee_impact,
             )
-            evidence_url = await self._resolve_evidence_url(docs_by_id, row.attachment_document_id)
+            evidence_url: Optional[str] = None
+            if row.attachment_document_id:
+                doc = docs_by_id.get(str(row.attachment_document_id))
+                if doc and doc.storage_path:
+                    evidence_url = signed_evidence_by_path.get(doc.storage_path) or doc.storage_path
             created_ts = (_to_utc(row.created_at) or now).timestamp()
 
             sortable_cards.append(
@@ -945,6 +973,7 @@ class OwnerTodayService:
             trips=all_active_trips,
             now=now,
         )
+        t_gps = time.perf_counter()
 
         seen_gps_vehicle_ids: set[int] = set(queued_vehicle_ids)
         trip_by_id_map = {t.id: t for t in all_active_trips}
@@ -1027,9 +1056,11 @@ class OwnerTodayService:
             )
 
         # Watchtower SILENT_GPS alerts (excluding suppressed Operational Memory keys)
+        t_alerts = time.perf_counter()
         silent_alerts = await WatchtowerService(self.session, self.company_id).evaluate_all(
             rules=["SILENT_GPS"]
         )
+        t_watchtower = time.perf_counter()
         if silent_alerts:
             res_map = await fetch_resolutions_by_keys(
                 session=self.session,
@@ -1095,6 +1126,7 @@ class OwnerTodayService:
                 )
 
         # --- 3. Completed Trips with POD Ready for Settlement ---
+        t_pre_settle = time.perf_counter()
         completed_pod_trips = (
             await self.session.execute(
                 select(Trip, ProofOfDelivery)
@@ -1343,6 +1375,33 @@ class OwnerTodayService:
                 f"Aaj {active_trucks} gaadiyaan chal rahi hain, "
                 f"{pending_count} {bill_word} action par {verb}."
             )
+
+        t_end = time.perf_counter()
+        total_ms = round((t_end - t_start) * 1000, 1)
+        timing_msg = (
+            "[today-feed] company=%s total_ms=%s rls_ms=%s counts_ms=%s leaks_ms=%s "
+            "queue_db_ms=%s sign_ms=%s gps_ms=%s alerts_ms=%s watchtower_ms=%s "
+            "settlement_ms=%s cards=%d trips=%d"
+        )
+        timing_args = (
+            self.company_id,
+            total_ms,
+            round((t_rls - t_start) * 1000, 1),
+            round((t_counts - t_rls) * 1000, 1),
+            round((t_leaks - t_counts) * 1000, 1),
+            round((t_queue_db - t_leaks) * 1000, 1),
+            round((t_sign - t_queue_db) * 1000, 1),
+            round((t_gps - t_sign) * 1000, 1),
+            round((t_alerts - t_gps) * 1000, 1),
+            round((t_watchtower - t_alerts) * 1000, 1),
+            round((t_end - t_pre_settle) * 1000, 1),
+            pending_count,
+            len(active_trips_preview),
+        )
+        if total_ms > 1500:
+            logger.warning(timing_msg, *timing_args)
+        else:
+            logger.info(timing_msg, *timing_args)
 
         return TodayFeedResponse(
             summary=TodaySummary(

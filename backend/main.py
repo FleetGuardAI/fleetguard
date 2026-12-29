@@ -502,6 +502,9 @@ _CORS_ALLOWED_HEADERS = [
     "X-Client-App",
     "X-CSRF-Token",
     "X-Client-Type",
+    "Idempotency-Key",
+    "Cache-Control",
+    "Pragma",
 ]
 _CORS_EXPOSED_HEADERS = ["X-Total-Count", "Content-Disposition", "X-Request-Id", "X-CSRF-Token"]
 app.add_middleware(
@@ -509,7 +512,7 @@ app.add_middleware(
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=_CORS_ALLOWED_HEADERS,
+    allow_headers=["*"],
     expose_headers=_CORS_EXPOSED_HEADERS,
     max_age=86400,
 )

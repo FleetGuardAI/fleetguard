@@ -7,11 +7,13 @@ decompression bomb prevention, and server-controlled storage paths.
 import io
 import os
 import re
+import time
 import uuid
 import hashlib
 import logging
+import threading
 import urllib.parse
-from typing import Optional, Tuple, Union, Any
+from typing import Dict, Iterable, List, Optional, Tuple, Union, Any
 from fastapi import UploadFile, HTTPException, status
 try:
     from PIL import Image, UnidentifiedImageError
@@ -461,6 +463,16 @@ class MockSupabaseStorage:
         def create_signed_url(self, path, expires_in, **kwargs):
             return {"signedURL": f"https://mock-supabase.com/storage/v1/object/sign/{path}?token=mock"}
 
+        def create_signed_urls(self, paths, expires_in, options=None, **kwargs):
+            return [
+                {
+                    "path": p,
+                    "signedURL": f"https://mock-supabase.com/storage/v1/object/sign/{p}?token=mock",
+                    "error": None,
+                }
+                for p in (paths or [])
+            ]
+
         def remove(self, paths):
             for p in paths or []:
                 self._store.pop((self._bucket, p), None)
@@ -482,6 +494,10 @@ class StorageService:
     Secures uploads with deep structural verification, metadata stripping,
     server-controlled filenames, and signed URLs.
     """
+
+    _SIGN_SEMAPHORE = threading.Semaphore(6)
+    _SIGNED_URL_CACHE_LOCK = threading.Lock()
+    _SIGNED_URL_CACHE: Dict[Tuple[int, str, str, str], Tuple[str, float]] = {}
 
     def __init__(self):
         self._supabase = None
@@ -789,36 +805,192 @@ class StorageService:
 
         # FG-SEC-027: Cap maximum lifetime to 3,600s (1 hour) to eliminate prolonged exposure risk
         expires_in = min(max(1, int(expires_in)), 3600)
+        options = self._resolve_sign_options(object_path, download)
+        cache_key = self._make_signed_cache_key(object_path, options)
 
-        clean_path = object_path.split("?")[0].strip().lower()
-        ext = clean_path.rsplit(".", 1)[-1] if "." in clean_path else ""
+        cached_url = self._get_cached_signed_url(cache_key)
+        if cached_url:
+            return cached_url
 
         try:
-            options = {}
-            if ext in UNTRUSTED_DOCUMENT_EXTENSIONS or not self.is_safe_raster_image(object_path):
-                # Sensitive documents or unknown formats ALWAYS forced as attachment
-                if isinstance(download, str) and download.strip():
-                    safe_name = os.path.basename(download.strip())
-                    options["download"] = safe_name if safe_name else True
-                else:
-                    options["download"] = True
-            else:
-                # Safe raster image preview
-                if download is True:
-                    options["download"] = True
-                elif isinstance(download, str) and download.strip():
-                    options["download"] = os.path.basename(download.strip())
-                # If download is False or None -> delivered inline (no download query option)
-
-            res = self.supabase.storage.from_(self.bucket).create_signed_url(
-                path=object_path,
-                expires_in=expires_in,
-                **options
-            )
-            return res.get("signedURL") or res.get("signedUrl")
+            with self._SIGN_SEMAPHORE:
+                res = self.supabase.storage.from_(self.bucket).create_signed_url(
+                    path=object_path,
+                    expires_in=expires_in,
+                    options=options,
+                )
+            signed = res.get("signedURL") or res.get("signedUrl") if isinstance(res, dict) else None
+            if signed:
+                self._put_cached_signed_url(cache_key, signed, expires_in)
+            return signed
         except Exception as e:
             logger.error(f"Failed to generate signed URL for {object_path}: {e}")
             return None
+
+    def _resolve_sign_options(
+        self,
+        object_path: str,
+        download: Optional[Union[bool, str]],
+    ) -> dict:
+        clean_path = object_path.split("?")[0].strip().lower()
+        ext = clean_path.rsplit(".", 1)[-1] if "." in clean_path else ""
+        options: dict = {}
+        if ext in UNTRUSTED_DOCUMENT_EXTENSIONS or not self.is_safe_raster_image(object_path):
+            if isinstance(download, str) and download.strip():
+                safe_name = os.path.basename(download.strip())
+                options["download"] = safe_name if safe_name else True
+            else:
+                options["download"] = True
+        else:
+            if download is True:
+                options["download"] = True
+            elif isinstance(download, str) and download.strip():
+                options["download"] = os.path.basename(download.strip())
+        return options
+
+    def _make_signed_cache_key(
+        self,
+        object_path: str,
+        options: dict,
+    ) -> Tuple[int, str, str, str]:
+        dl_val = options.get("download")
+        dl_key = f"dl:{dl_val}" if dl_val is not None else "inline"
+        return (id(self.supabase), self.bucket, object_path, dl_key)
+
+    def _get_cached_signed_url(
+        self,
+        cache_key: Tuple[int, str, str, str],
+    ) -> Optional[str]:
+        now_mono = time.monotonic()
+        with self._SIGNED_URL_CACHE_LOCK:
+            entry = self._SIGNED_URL_CACHE.get(cache_key)
+            if not entry:
+                return None
+            url, expires_at = entry
+            if now_mono < expires_at:
+                return url
+            self._SIGNED_URL_CACHE.pop(cache_key, None)
+            return None
+
+    def _put_cached_signed_url(
+        self,
+        cache_key: Tuple[int, str, str, str],
+        signed_url: str,
+        expires_in: int,
+    ) -> None:
+        ttl = min(max(expires_in - 30, 30), 300)
+        if expires_in <= 30:
+            ttl = max(1, expires_in // 2)
+        expires_at = time.monotonic() + ttl
+        with self._SIGNED_URL_CACHE_LOCK:
+            if len(self._SIGNED_URL_CACHE) > 2500:
+                now_mono = time.monotonic()
+                expired = [k for k, (_, exp) in self._SIGNED_URL_CACHE.items() if exp <= now_mono]
+                for k in expired:
+                    self._SIGNED_URL_CACHE.pop(k, None)
+                if len(self._SIGNED_URL_CACHE) > 2500:
+                    self._SIGNED_URL_CACHE.clear()
+            self._SIGNED_URL_CACHE[cache_key] = (signed_url, expires_at)
+
+    def create_signed_urls_batch(
+        self,
+        object_paths: Iterable[str],
+        expires_in: int = 3600,
+        download: Optional[Union[bool, str]] = None,
+        expected_company_id: Optional[int] = None,
+    ) -> Dict[str, Optional[str]]:
+        """
+        Batch-sign storage paths using in-memory TTL cache + Supabase create_signed_urls,
+        preventing unbounded HTTP socket storms under high list volume.
+        """
+        expires_in = min(max(1, int(expires_in)), 3600)
+        results: Dict[str, Optional[str]] = {}
+        grouped_misses: Dict[str, Tuple[dict, List[str]]] = {}
+
+        for raw_path in object_paths:
+            if not raw_path or raw_path in results:
+                if raw_path == "":
+                    results[raw_path] = None
+                continue
+            if not self._is_valid_storage_path(raw_path, expected_company_id=expected_company_id):
+                logger.warning(
+                    "Blocked unsafe or cross-tenant batch signed URL request (expected_company_id=%s)",
+                    expected_company_id,
+                )
+                results[raw_path] = None
+                continue
+
+            options = self._resolve_sign_options(raw_path, download)
+            cache_key = self._make_signed_cache_key(raw_path, options)
+            cached = self._get_cached_signed_url(cache_key)
+            if cached:
+                results[raw_path] = cached
+                continue
+
+            group_key = f"dl:{options.get('download')}" if "download" in options else "inline"
+            if group_key not in grouped_misses:
+                grouped_misses[group_key] = (options, [])
+            grouped_misses[group_key][1].append(raw_path)
+
+        if not grouped_misses:
+            return results
+
+        try:
+            bucket_client = self.supabase.storage.from_(self.bucket)
+        except Exception as exc:
+            logger.error("Failed to acquire Supabase storage client for batch signing: %s", exc)
+            for _, miss_paths in grouped_misses.values():
+                for p in miss_paths:
+                    results[p] = None
+            return results
+
+        has_batch_api = callable(getattr(bucket_client, "create_signed_urls", None))
+        chunk_size = 50
+
+        for options, miss_paths in grouped_misses.values():
+            for i in range(0, len(miss_paths), chunk_size):
+                chunk = miss_paths[i : i + chunk_size]
+                batch_succeeded = False
+                if has_batch_api:
+                    try:
+                        with self._SIGN_SEMAPHORE:
+                            batch_res = bucket_client.create_signed_urls(
+                                paths=chunk,
+                                expires_in=expires_in,
+                                options=options,
+                            )
+                        if isinstance(batch_res, list):
+                            for idx, item in enumerate(batch_res):
+                                if not isinstance(item, dict):
+                                    continue
+                                item_path = item.get("path") or (chunk[idx] if idx < len(chunk) else None)
+                                signed = item.get("signedURL") or item.get("signedUrl")
+                                if item_path and signed:
+                                    results[item_path] = signed
+                                    self._put_cached_signed_url(
+                                        self._make_signed_cache_key(item_path, options),
+                                        signed,
+                                        expires_in,
+                                    )
+                            batch_succeeded = all(p in results for p in chunk)
+                    except Exception as exc:
+                        logger.warning(
+                            "Supabase batch create_signed_urls failed (%d paths), falling back to bounded single calls: %s",
+                            len(chunk),
+                            exc,
+                        )
+
+                if not batch_succeeded:
+                    for p in chunk:
+                        if p not in results:
+                            results[p] = self.create_signed_url(
+                                p,
+                                expires_in=expires_in,
+                                download=download,
+                                expected_company_id=expected_company_id,
+                            )
+
+        return results
 
     def create_preview_signed_url(
         self,
@@ -872,6 +1044,50 @@ class StorageService:
         import asyncio
         return await asyncio.to_thread(
             self.create_preview_signed_url, object_path, expires_in, expected_company_id
+        )
+
+    async def create_signed_urls_batch_async(
+        self,
+        object_paths: Iterable[str],
+        expires_in: int = 3600,
+        download: Optional[Union[bool, str]] = None,
+        expected_company_id: Optional[int] = None,
+        timeout_seconds: float = 8.0,
+    ) -> Dict[str, Optional[str]]:
+        """Async bounded wrapper for create_signed_urls_batch."""
+        import asyncio
+        paths_list = list(object_paths)
+        if not paths_list:
+            return {}
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(
+                    self.create_signed_urls_batch,
+                    paths_list,
+                    expires_in,
+                    download,
+                    expected_company_id,
+                ),
+                timeout=timeout_seconds,
+            )
+        except Exception as exc:
+            logger.warning("Async batch signed URL generation failed/timed out: %s", exc)
+            return {}
+
+    async def create_preview_signed_urls_batch_async(
+        self,
+        object_paths: Iterable[str],
+        expires_in: int = 900,
+        expected_company_id: Optional[int] = None,
+        timeout_seconds: float = 8.0,
+    ) -> Dict[str, Optional[str]]:
+        """Async bounded batch wrapper for inline image preview signed URLs."""
+        return await self.create_signed_urls_batch_async(
+            object_paths,
+            expires_in=min(expires_in, 900),
+            download=False,
+            expected_company_id=expected_company_id,
+            timeout_seconds=timeout_seconds,
         )
 
     async def create_attachment_signed_url_async(

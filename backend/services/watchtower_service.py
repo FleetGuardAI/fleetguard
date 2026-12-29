@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Seque
 from urllib.parse import quote_plus
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.approval_queue import CopilotApprovalQueueItem
@@ -638,12 +638,15 @@ class WatchtowerService:
         if missing_vids:
             hist_locs = (
                 await self.session.execute(
-                    select(VehicleLocation.vehicle_id, VehicleLocation.timestamp)
+                    select(
+                        VehicleLocation.vehicle_id,
+                        func.max(VehicleLocation.timestamp),
+                    )
                     .where(
                         VehicleLocation.company_id == self.company_id,
                         VehicleLocation.vehicle_id.in_(missing_vids),
                     )
-                    .order_by(VehicleLocation.timestamp.desc())
+                    .group_by(VehicleLocation.vehicle_id)
                 )
             ).all()
             for vid, ts in hist_locs:

@@ -120,6 +120,22 @@ def test_cors_preflight_handling():
     assert resp_evil.headers.get("Access-Control-Allow-Origin") is None
 
 
+def test_cors_preflight_fuel_transactions_with_idempotency_key():
+    """Verify OPTIONS preflight for fuel receipt draft POST with Idempotency-Key returns 200."""
+    client = TestClient(app)
+    for path in ("/api/fuel/transactions", "/api/v1/fuel/transactions"):
+        resp = client.options(
+            path,
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type,idempotency-key,x-request-id",
+            },
+        )
+        assert resp.status_code == 200, f"{path} preflight failed: {resp.status_code} {resp.text}"
+        assert resp.headers.get("Access-Control-Allow-Origin") == "http://localhost:5173"
+
+
 # ==============================================================================
 # FG-SEC-046: GitHub Actions Workflow Permissions Verification
 # ==============================================================================

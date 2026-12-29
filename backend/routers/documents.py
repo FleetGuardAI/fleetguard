@@ -972,6 +972,8 @@ async def list_documents(
                 ("permit_url", "National Permit", "Road Permit", "permit_expiry"),
             ]
 
+            vehicle_paths_to_sign = []
+            vehicle_candidates = []
             for veh in vehicles:
                 for attr, cat, label, exp_attr in vehicle_doc_map:
                     url = getattr(veh, attr, None)
@@ -982,34 +984,46 @@ async def list_documents(
                     if key in seen_keys or url in seen_keys:
                         continue
 
-                    expiry_val = str(getattr(veh, exp_attr, None)) if exp_attr else None
-                    det_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"v_{veh.id}_{cat}")
-                    signed_url = storage_service.create_signed_url(url, expected_company_id=veh.company_id) or url
-                    days_rem, exp_st = compute_expiry_status(expiry_val)
-
-                    doc_item = DocumentResponse(
-                        id=det_uuid,
-                        original_filename=f"{veh.registration_number}_{cat.replace(' ', '_')}.pdf" if url.endswith(".pdf") else f"{veh.registration_number}_{cat.replace(' ', '_')}.jpg",
-                        mime_type="application/pdf" if url.endswith(".pdf") else "image/jpeg",
-                        storage_path=signed_url,
-                        raw_storage_path=url,
-                        status=DocumentStorageStatus.AVAILABLE,
-                        verification_status=DocumentVerificationStatus.APPROVED,
-                        uploaded_by=f"system_vehicle_{veh.id}",
-                        company_id=veh.company_id,
-                        name=f"{veh.registration_number} - {label}",
-                        category=cat,
-                        expiry_date=expiry_val,
-                        expiry_status=exp_st,
-                        days_remaining=days_rem,
-                        target_id=str(veh.id),
-                        target_type="VEHICLE",
-                        created_at=datetime.now(timezone.utc),
-                        updated_at=datetime.now(timezone.utc)
-                    )
-                    docs.append(doc_item)
+                    vehicle_candidates.append((veh, attr, cat, label, exp_attr, url, key))
+                    vehicle_paths_to_sign.append(url)
                     seen_keys.add(key)
                     seen_keys.add(url)
+
+            vehicle_signed_map = (
+                await storage_service.create_signed_urls_batch_async(
+                    vehicle_paths_to_sign, expected_company_id=company_id
+                )
+                if vehicle_paths_to_sign
+                else {}
+            )
+
+            for veh, attr, cat, label, exp_attr, url, _ in vehicle_candidates:
+                expiry_val = str(getattr(veh, exp_attr, None)) if exp_attr else None
+                det_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"v_{veh.id}_{cat}")
+                signed_url = vehicle_signed_map.get(url) or url
+                days_rem, exp_st = compute_expiry_status(expiry_val)
+
+                doc_item = DocumentResponse(
+                    id=det_uuid,
+                    original_filename=f"{veh.registration_number}_{cat.replace(' ', '_')}.pdf" if url.endswith(".pdf") else f"{veh.registration_number}_{cat.replace(' ', '_')}.jpg",
+                    mime_type="application/pdf" if url.endswith(".pdf") else "image/jpeg",
+                    storage_path=signed_url,
+                    raw_storage_path=url,
+                    status=DocumentStorageStatus.AVAILABLE,
+                    verification_status=DocumentVerificationStatus.APPROVED,
+                    uploaded_by=f"system_vehicle_{veh.id}",
+                    company_id=veh.company_id,
+                    name=f"{veh.registration_number} - {label}",
+                    category=cat,
+                    expiry_date=expiry_val,
+                    expiry_status=exp_st,
+                    days_remaining=days_rem,
+                    target_id=str(veh.id),
+                    target_type="VEHICLE",
+                    created_at=datetime.now(timezone.utc),
+                    updated_at=datetime.now(timezone.utc)
+                )
+                docs.append(doc_item)
 
         # Reconcile Drivers
         if not norm_type or norm_type in ("driver", "drivers"):
@@ -1033,6 +1047,8 @@ async def list_documents(
                 ("selfie_url", "Driver Selfie", "Driver Profile Selfie", None),
             ]
 
+            driver_paths_to_sign = []
+            driver_candidates = []
             for drv in drivers:
                 for attr, cat, label, exp_attr in driver_doc_map:
                     url = getattr(drv, attr, None)
@@ -1043,34 +1059,46 @@ async def list_documents(
                     if key in seen_keys or url in seen_keys:
                         continue
 
-                    expiry_val = str(getattr(drv, exp_attr, None)) if exp_attr else None
-                    det_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"d_{drv.id}_{attr}")
-                    signed_url = storage_service.create_signed_url(url, expected_company_id=drv.company_id) or url
-                    days_rem, exp_st = compute_expiry_status(expiry_val)
-
-                    doc_item = DocumentResponse(
-                        id=det_uuid,
-                        original_filename=f"{drv.name.replace(' ', '_')}_{attr}.jpg",
-                        mime_type="image/jpeg",
-                        storage_path=signed_url,
-                        raw_storage_path=url,
-                        status=DocumentStorageStatus.AVAILABLE,
-                        verification_status=DocumentVerificationStatus.APPROVED,
-                        uploaded_by=f"driver_{drv.id}",
-                        company_id=drv.company_id,
-                        name=f"{drv.name} - {label}",
-                        category=cat,
-                        expiry_date=expiry_val,
-                        expiry_status=exp_st,
-                        days_remaining=days_rem,
-                        target_id=str(drv.id),
-                        target_type="DRIVER",
-                        created_at=datetime.now(timezone.utc),
-                        updated_at=datetime.now(timezone.utc)
-                    )
-                    docs.append(doc_item)
+                    driver_candidates.append((drv, attr, cat, label, exp_attr, url, key))
+                    driver_paths_to_sign.append(url)
                     seen_keys.add(key)
                     seen_keys.add(url)
+
+            driver_signed_map = (
+                await storage_service.create_signed_urls_batch_async(
+                    driver_paths_to_sign, expected_company_id=company_id
+                )
+                if driver_paths_to_sign
+                else {}
+            )
+
+            for drv, attr, cat, label, exp_attr, url, _ in driver_candidates:
+                expiry_val = str(getattr(drv, exp_attr, None)) if exp_attr else None
+                det_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"d_{drv.id}_{attr}")
+                signed_url = driver_signed_map.get(url) or url
+                days_rem, exp_st = compute_expiry_status(expiry_val)
+
+                doc_item = DocumentResponse(
+                    id=det_uuid,
+                    original_filename=f"{drv.name.replace(' ', '_')}_{attr}.jpg",
+                    mime_type="image/jpeg",
+                    storage_path=signed_url,
+                    raw_storage_path=url,
+                    status=DocumentStorageStatus.AVAILABLE,
+                    verification_status=DocumentVerificationStatus.APPROVED,
+                    uploaded_by=f"driver_{drv.id}",
+                    company_id=drv.company_id,
+                    name=f"{drv.name} - {label}",
+                    category=cat,
+                    expiry_date=expiry_val,
+                    expiry_status=exp_st,
+                    days_remaining=days_rem,
+                    target_id=str(drv.id),
+                    target_type="DRIVER",
+                    created_at=datetime.now(timezone.utc),
+                    updated_at=datetime.now(timezone.utc)
+                )
+                docs.append(doc_item)
 
     if category and category.upper() != "ALL":
         cat_u = category.strip().upper()

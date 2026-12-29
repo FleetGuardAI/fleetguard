@@ -461,24 +461,30 @@ class DocumentService:
         if not include_signed_urls or not docs:
             return [enrich_document_response(doc, None) for doc in docs]
 
-        import asyncio
         from services.file_upload_service import storage_service
 
-        async def _safe_sign(doc: Document) -> Optional[str]:
-            try:
-                return await asyncio.wait_for(
-                    storage_service.create_signed_url_async(
-                        doc.storage_path, expected_company_id=doc.company_id
-                    ),
-                    timeout=3.0,
-                )
-            except Exception:
-                return None
+        paths_by_company: dict[Optional[int], list[str]] = {}
+        for doc in docs:
+            if doc.storage_path:
+                paths_by_company.setdefault(doc.company_id, []).append(doc.storage_path)
 
-        signed_urls = await asyncio.gather(*(_safe_sign(doc) for doc in docs))
+        signed_by_path: dict[tuple[Optional[int], str], Optional[str]] = {}
+        for cid, paths in paths_by_company.items():
+            batch_res = await storage_service.create_signed_urls_batch_async(
+                paths,
+                expected_company_id=cid,
+            )
+            for p, url in batch_res.items():
+                signed_by_path[(cid, p)] = url
+
         return [
-            enrich_document_response(doc, signed_url)
-            for doc, signed_url in zip(docs, signed_urls)
+            enrich_document_response(
+                doc,
+                signed_by_path.get((doc.company_id, doc.storage_path))
+                if doc.storage_path
+                else None,
+            )
+            for doc in docs
         ]
 
     async def update_document_status(

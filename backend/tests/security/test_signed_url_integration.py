@@ -117,13 +117,20 @@ class MockSupabaseStorageBucket:
     def __init__(self, base_url: str):
         self.base_url = base_url
 
-    def create_signed_url(self, path: str, expires_in: int, **options):
+    def create_signed_url(
+        self,
+        path: str,
+        expires_in: int,
+        options: Optional[Dict[str, Any]] = None,
+        **extra_kwargs,
+    ):
         # Generate token with expiration timestamp
         exp = int(time.time()) + expires_in
         token = f"tok_{exp}_mockhash"
         query_parts = [f"token={token}"]
-        if "download" in options:
-            dl_val = options["download"]
+        merged_options = {**(options or {}), **extra_kwargs}
+        if "download" in merged_options:
+            dl_val = merged_options["download"]
             if dl_val is True:
                 query_parts.append("download=")
             elif isinstance(dl_val, str):
@@ -264,3 +271,57 @@ def test_signed_url_private_object_access_and_expiry():
     res_expired = client.get(f"http://testserver/storage/v1/object/sign/fleetguard-storage/documents/annual_audit.pdf?token={expired_token}")
     assert res_expired.status_code == 403
     assert "Signed URL has expired" in res_expired.text
+
+
+def test_signed_url_strict_storage3_options_and_batch_cache():
+    """
+    Verifies StorageService passes `options={'download': ...}` (never `download=` kwarg)
+    matching real storage3, uses `create_signed_urls` in batch, and serves cache hits.
+    """
+    calls = {"single": 0, "batch": 0}
+
+    class StrictStorage3Bucket:
+        def create_signed_url(self, path: str, expires_in: int, options: Optional[Dict[str, Any]] = None):
+            calls["single"] += 1
+            dl = (options or {}).get("download")
+            suffix = f"&download={dl}" if dl is not None else ""
+            return {"signedURL": f"https://sb.test/{path}?token=tok{suffix}"}
+
+        def create_signed_urls(self, paths: list[str], expires_in: int, options: Optional[Dict[str, Any]] = None):
+            calls["batch"] += 1
+            dl = (options or {}).get("download")
+            suffix = f"&download={dl}" if dl is not None else ""
+            return [{"path": p, "signedURL": f"https://sb.test/{p}?token=tok{suffix}", "error": None} for p in paths]
+
+    service = StorageService()
+    mock_sb = type("MockClient", (), {})()
+    mock_sb.storage = type("MockStorage", (), {})()
+    mock_sb.storage.from_ = lambda bucket: StrictStorage3Bucket()
+    service._supabase = mock_sb
+
+    # 1. PDF signed URL must pass options={'download': True} without TypeError
+    pdf_url = service.create_signed_url("company_10/trips/trip_1.pdf", expected_company_id=10)
+    assert pdf_url is not None and "&download=True" in pdf_url
+    assert calls["single"] == 1
+
+    # 2. Repeat single call served from in-memory TTL cache
+    pdf_url_cached = service.create_signed_url("company_10/trips/trip_1.pdf", expected_company_id=10)
+    assert pdf_url_cached == pdf_url
+    assert calls["single"] == 1
+
+    # 3. Batch signing groups misses into single batch call and hits cache on repeat
+    batch1 = service.create_signed_urls_batch(
+        ["company_10/receipts/r1.jpg", "company_10/receipts/r2.png", "company_10/trips/trip_1.pdf"],
+        expected_company_id=10,
+    )
+    assert batch1["company_10/receipts/r1.jpg"].startswith("https://sb.test/company_10/receipts/r1.jpg")
+    assert batch1["company_10/receipts/r2.png"].startswith("https://sb.test/company_10/receipts/r2.png")
+    assert batch1["company_10/trips/trip_1.pdf"] == pdf_url
+    assert calls["batch"] == 1
+
+    batch2 = service.create_signed_urls_batch(
+        ["company_10/receipts/r1.jpg", "company_10/receipts/r2.png"],
+        expected_company_id=10,
+    )
+    assert batch2 == {k: batch1[k] for k in ("company_10/receipts/r1.jpg", "company_10/receipts/r2.png")}
+    assert calls["batch"] == 1

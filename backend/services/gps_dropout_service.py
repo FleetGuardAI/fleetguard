@@ -331,32 +331,60 @@ async def _is_in_cooldown_or_queued(
     return False
 
 
-async def evaluate_trip_gps_dropout(
-    db: Any,
-    company_id: int,
-    trip_id: int,
+def _dedupe_sorted_pings(pings: List[_GpsPing]) -> List[_GpsPing]:
+    pings.sort(key=lambda p: p.ts)
+    deduped: List[_GpsPing] = []
+    for p in pings:
+        if (
+            deduped
+            and deduped[-1].ts == p.ts
+            and abs(deduped[-1].lat - p.lat) < 1e-6
+            and abs(deduped[-1].lng - p.lng) < 1e-6
+        ):
+            continue
+        deduped.append(p)
+    return deduped
+
+
+def _is_suppressed_prefetched(
+    pending_rows: Sequence[CopilotApprovalQueueItem],
+    res_map: Dict[str, FindingResolution],
     *,
-    now: Optional[datetime] = None,
+    trip_id: int,
+    trigger_reason: TriggerReason,
+    now_utc: datetime,
+) -> bool:
+    for pq in pending_rows:
+        payload = pq.draft_payload or {}
+        if str(payload.get("card_type") or "").upper() == "GPS_DROPOUT":
+            return True
+        if str((pq.audit_metadata or {}).get("trigger_reason") or "").upper() == trigger_reason:
+            return True
+
+    for k in (f"gps_dropout:{trip_id}:{trigger_reason}", f"gps_dropout:{trip_id}"):
+        res = res_map.get(k)
+        if res is None:
+            continue
+        ev = evaluate_resolution_state(res, now=now_utc, wrap_for_llm=False)
+        if ev["state"] == "suppressed":
+            return True
+        snooze_dt = _to_utc(res.snooze_until)
+        if res.status == "ACKNOWLEDGED" and snooze_dt is not None and snooze_dt > now_utc:
+            return True
+    return False
+
+
+async def _evaluate_trip_core(
+    session: AsyncSession,
+    *,
+    cid: int,
+    trip: Trip,
+    pings: List[_GpsPing],
+    tolls: List[FastagTollTransaction],
+    ref_now: datetime,
+    pending_rows: Optional[Sequence[CopilotApprovalQueueItem]] = None,
+    res_map: Optional[Dict[str, FindingResolution]] = None,
 ) -> GpsDropoutEvaluation:
-    """
-    Evaluate an active trip for Conditions A, B, C, and D in strict priority order.
-    """
-    session = _unwrap_session(db)
-    cid = int(company_id)
-    await bind_session_tenant(session, cid)
-    ref_now = _to_utc(now) or datetime.now(timezone.utc)
-
-    trip = (
-        await session.execute(
-            select(Trip)
-            .options(selectinload(Trip.vehicle), selectinload(Trip.driver))
-            .where(Trip.id == trip_id, Trip.company_id == cid)
-        )
-    ).scalar_one_or_none()
-
-    if trip is None or trip.status not in _ACTIVE_TRIP_STATUSES:
-        return GpsDropoutEvaluation(is_flagged=False, trip_id=trip_id)
-
     veh_reg = (
         trip.vehicle.registration_number
         if trip.vehicle and trip.vehicle.registration_number
@@ -364,27 +392,22 @@ async def evaluate_trip_gps_dropout(
     )
     drv_name = trip.driver.name if trip.driver and trip.driver.name else "Driver"
     drv_phone = trip.driver.phone_number if trip.driver else None
-
     trip_start = _to_utc(trip.actual_start_time or trip.planned_start_time)
-    since_utc = min(
-        trip_start or (ref_now - timedelta(hours=24)),
-        ref_now - timedelta(hours=12),
-    )
 
-    pings = await _fetch_valid_trip_pings(
-        session,
-        company_id=cid,
-        trip=trip,
-        since_utc=since_utc,
-        now_utc=ref_now,
-    )
-    tolls: List[FastagTollTransaction] = []
-    if settings.FASTAG_ENABLED:
-        tolls = await _fetch_trip_tolls(
+    async def _check_suppressed(reason: TriggerReason) -> bool:
+        if pending_rows is not None and res_map is not None:
+            return _is_suppressed_prefetched(
+                pending_rows,
+                res_map,
+                trip_id=trip.id,
+                trigger_reason=reason,
+                now_utc=ref_now,
+            )
+        return await _is_in_cooldown_or_queued(
             session,
             company_id=cid,
-            trip=trip,
-            since_utc=since_utc,
+            trip_id=trip.id,
+            trigger_reason=reason,
             now_utc=ref_now,
         )
 
@@ -412,13 +435,7 @@ async def evaluate_trip_gps_dropout(
             if tolls_during_silence:
                 latest_toll = tolls_during_silence[-1]
                 reason: TriggerReason = "SILENT_WITH_TOLL"
-                suppressed = await _is_in_cooldown_or_queued(
-                    session,
-                    company_id=cid,
-                    trip_id=trip.id,
-                    trigger_reason=reason,
-                    now_utc=ref_now,
-                )
+                suppressed = await _check_suppressed(reason)
                 dur_str = _format_duration(silence_minutes)
                 return GpsDropoutEvaluation(
                     is_flagged=not suppressed,
@@ -463,13 +480,7 @@ async def evaluate_trip_gps_dropout(
             )
             if min_dist_km > float(settings.GPS_LOCATION_JUMP_KM):
                 reason = "LOCATION_JUMP"
-                suppressed = await _is_in_cooldown_or_queued(
-                    session,
-                    company_id=cid,
-                    trip_id=trip.id,
-                    trigger_reason=reason,
-                    now_utc=ref_now,
-                )
+                suppressed = await _check_suppressed(reason)
                 return GpsDropoutEvaluation(
                     is_flagged=not suppressed,
                     trip_id=trip.id,
@@ -495,7 +506,6 @@ async def evaluate_trip_gps_dropout(
     # ------------------------------------------------------------------
     if latest_ping is not None and (ref_now - latest_ping.ts) <= timedelta(minutes=60):
         radius_m = float(settings.GPS_STAGNANT_RADIUS_METERS)
-        # Walk backwards from latest_ping to find contiguous stationary cluster
         cluster_reversed: List[_GpsPing] = []
         for p in reversed(pings):
             dist_from_latest = haversine_distance_meters(
@@ -533,13 +543,7 @@ async def evaluate_trip_gps_dropout(
                 and not tolls_in_halt
             ):
                 reason = "STAGNANT_HALT"
-                suppressed = await _is_in_cooldown_or_queued(
-                    session,
-                    company_id=cid,
-                    trip_id=trip.id,
-                    trigger_reason=reason,
-                    now_utc=ref_now,
-                )
+                suppressed = await _check_suppressed(reason)
                 dur_str = _format_duration(halt_minutes)
                 area = await _resolve_area_label(session, latest_ping.lat, latest_ping.lng)
                 return GpsDropoutEvaluation(
@@ -577,13 +581,7 @@ async def evaluate_trip_gps_dropout(
             )
             if silence_minutes >= no_fastag_threshold:
                 reason = "SILENT_NO_PING"
-                suppressed = await _is_in_cooldown_or_queued(
-                    session,
-                    company_id=cid,
-                    trip_id=trip.id,
-                    trigger_reason=reason,
-                    now_utc=ref_now,
-                )
+                suppressed = await _check_suppressed(reason)
                 dur_str = _format_duration(silence_minutes)
                 return GpsDropoutEvaluation(
                     is_flagged=not suppressed,
@@ -619,13 +617,7 @@ async def evaluate_trip_gps_dropout(
             ]
             if silence_minutes >= dark_threshold and not tolls_during_silence:
                 reason = "DARK_TRUCK"
-                suppressed = await _is_in_cooldown_or_queued(
-                    session,
-                    company_id=cid,
-                    trip_id=trip.id,
-                    trigger_reason=reason,
-                    now_utc=ref_now,
-                )
+                suppressed = await _check_suppressed(reason)
                 dur_str = _format_duration(silence_minutes)
                 return GpsDropoutEvaluation(
                     is_flagged=not suppressed,
@@ -652,6 +644,65 @@ async def evaluate_trip_gps_dropout(
     return GpsDropoutEvaluation(is_flagged=False, trip_id=trip.id)
 
 
+async def evaluate_trip_gps_dropout(
+    db: Any,
+    company_id: int,
+    trip_id: int,
+    *,
+    now: Optional[datetime] = None,
+) -> GpsDropoutEvaluation:
+    """
+    Evaluate an active trip for Conditions A, B, C, and D in strict priority order.
+    """
+    session = _unwrap_session(db)
+    cid = int(company_id)
+    await bind_session_tenant(session, cid)
+    ref_now = _to_utc(now) or datetime.now(timezone.utc)
+
+    trip = (
+        await session.execute(
+            select(Trip)
+            .options(selectinload(Trip.vehicle), selectinload(Trip.driver))
+            .where(Trip.id == trip_id, Trip.company_id == cid)
+        )
+    ).scalar_one_or_none()
+
+    if trip is None or trip.status not in _ACTIVE_TRIP_STATUSES:
+        return GpsDropoutEvaluation(is_flagged=False, trip_id=trip_id)
+
+    trip_start = _to_utc(trip.actual_start_time or trip.planned_start_time)
+    since_utc = min(
+        trip_start or (ref_now - timedelta(hours=24)),
+        ref_now - timedelta(hours=12),
+    )
+
+    pings = await _fetch_valid_trip_pings(
+        session,
+        company_id=cid,
+        trip=trip,
+        since_utc=since_utc,
+        now_utc=ref_now,
+    )
+    tolls: List[FastagTollTransaction] = []
+    if settings.FASTAG_ENABLED:
+        tolls = await _fetch_trip_tolls(
+            session,
+            company_id=cid,
+            trip=trip,
+            since_utc=since_utc,
+            now_utc=ref_now,
+        )
+
+    return await _evaluate_trip_core(
+        session,
+        cid=cid,
+        trip=trip,
+        pings=pings,
+        tolls=tolls,
+        ref_now=ref_now,
+    )
+
+
 async def evaluate_company_gps_dropouts(
     db: Any,
     company_id: int,
@@ -659,15 +710,20 @@ async def evaluate_company_gps_dropouts(
     trips: Optional[Sequence[Trip]] = None,
     now: Optional[datetime] = None,
 ) -> Dict[int, GpsDropoutEvaluation]:
-    """Evaluate all active trips for `company_id` and return `{trip_id: evaluation}`."""
+    """
+    Batch-evaluate all active trips for `company_id` in O(1) DB round-trips
+    and return `{trip_id: evaluation}`.
+    """
     session = _unwrap_session(db)
     cid = int(company_id)
     await bind_session_tenant(session, cid)
+    ref_now = _to_utc(now) or datetime.now(timezone.utc)
 
     if trips is None:
         trips = (
             await session.execute(
                 select(Trip)
+                .options(selectinload(Trip.vehicle), selectinload(Trip.driver))
                 .where(
                     Trip.company_id == cid,
                     Trip.status.in_(_ACTIVE_TRIP_STATUSES),
@@ -676,9 +732,205 @@ async def evaluate_company_gps_dropouts(
             )
         ).scalars().all()
 
+    if not trips:
+        return {}
+
+    trip_ids = [t.id for t in trips]
+    vehicle_ids = list({int(t.vehicle_id) for t in trips if t.vehicle_id is not None})
+    driver_ids = list({int(t.driver_id) for t in trips if t.driver_id is not None})
+
+    trip_starts = [
+        _to_utc(t.actual_start_time or t.planned_start_time)
+        for t in trips
+        if (t.actual_start_time or t.planned_start_time) is not None
+    ]
+    earliest_trip_start = min(trip_starts) if trip_starts else (ref_now - timedelta(hours=24))
+    # Bound bulk telemetry lookback to max 48h while still reading VehicleCurrentLocation for older pings
+    bulk_since = max(
+        min(earliest_trip_start, ref_now - timedelta(hours=12)),
+        ref_now - timedelta(hours=48),
+    )
+    upper = ref_now + timedelta(minutes=2)
+
+    v_pings_by_vid: Dict[int, List[_GpsPing]] = {}
+    vcl_pings_by_vid: Dict[int, List[_GpsPing]] = {}
+    if vehicle_ids:
+        v_locs = (
+            await session.execute(
+                select(VehicleLocation)
+                .where(
+                    VehicleLocation.company_id == cid,
+                    VehicleLocation.vehicle_id.in_(vehicle_ids),
+                    VehicleLocation.timestamp >= bulk_since,
+                    VehicleLocation.timestamp <= upper,
+                )
+                .order_by(VehicleLocation.timestamp.asc())
+            )
+        ).scalars().all()
+        for loc in v_locs:
+            c = _is_valid_coord(loc.latitude, loc.longitude)
+            ts = _to_utc(loc.timestamp)
+            if c and ts and loc.vehicle_id is not None:
+                v_pings_by_vid.setdefault(int(loc.vehicle_id), []).append(
+                    _GpsPing(ts=ts, lat=c[0], lng=c[1], source="VEHICLE_GPS")
+                )
+
+        vcls = (
+            await session.execute(
+                select(VehicleCurrentLocation)
+                .join(Vehicle, Vehicle.id == VehicleCurrentLocation.vehicle_id)
+                .where(
+                    Vehicle.company_id == cid,
+                    VehicleCurrentLocation.vehicle_id.in_(vehicle_ids),
+                )
+            )
+        ).scalars().all()
+        for vcl in vcls:
+            c = _is_valid_coord(vcl.latitude, vcl.longitude)
+            ts = _to_utc(vcl.last_timestamp)
+            if c and ts and vcl.vehicle_id is not None:
+                vcl_pings_by_vid.setdefault(int(vcl.vehicle_id), []).append(
+                    _GpsPing(ts=ts, lat=c[0], lng=c[1], source="CURRENT_GPS")
+                )
+
+    d_pings_by_vid: Dict[int, List[_GpsPing]] = {}
+    d_pings_by_did: Dict[int, List[_GpsPing]] = {}
+    if vehicle_ids or driver_ids:
+        from sqlalchemy import or_
+
+        d_stmt = select(DriverLocation).where(
+            DriverLocation.company_id == cid,
+            DriverLocation.timestamp >= bulk_since,
+            DriverLocation.timestamp <= upper,
+        )
+        if vehicle_ids and driver_ids:
+            d_stmt = d_stmt.where(
+                or_(
+                    DriverLocation.vehicle_id.in_(vehicle_ids),
+                    DriverLocation.driver_id.in_(driver_ids),
+                )
+            )
+        elif driver_ids:
+            d_stmt = d_stmt.where(DriverLocation.driver_id.in_(driver_ids))
+        else:
+            d_stmt = d_stmt.where(DriverLocation.vehicle_id.in_(vehicle_ids))
+
+        d_locs = (await session.execute(d_stmt.order_by(DriverLocation.timestamp.asc()))).scalars().all()
+        for loc in d_locs:
+            c = _is_valid_coord(loc.latitude, loc.longitude)
+            ts = _to_utc(loc.timestamp)
+            if c and ts:
+                ping = _GpsPing(ts=ts, lat=c[0], lng=c[1], source="DRIVER_GPS")
+                if loc.vehicle_id is not None:
+                    d_pings_by_vid.setdefault(int(loc.vehicle_id), []).append(ping)
+                if loc.driver_id is not None:
+                    d_pings_by_did.setdefault(int(loc.driver_id), []).append(ping)
+
+    tolls_by_tid: Dict[int, List[FastagTollTransaction]] = {}
+    tolls_by_vid: Dict[int, List[FastagTollTransaction]] = {}
+    if settings.FASTAG_ENABLED:
+        from sqlalchemy import or_
+
+        if vehicle_ids:
+            t_cond = or_(
+                FastagTollTransaction.trip_id.in_(trip_ids),
+                FastagTollTransaction.vehicle_id.in_(vehicle_ids),
+            )
+        else:
+            t_cond = FastagTollTransaction.trip_id.in_(trip_ids)
+        all_tolls = (
+            await session.execute(
+                select(FastagTollTransaction)
+                .where(
+                    FastagTollTransaction.company_id == cid,
+                    t_cond,
+                    FastagTollTransaction.crossed_at >= bulk_since,
+                    FastagTollTransaction.crossed_at <= upper,
+                )
+                .order_by(FastagTollTransaction.crossed_at.asc())
+            )
+        ).scalars().all()
+        for toll in all_tolls:
+            if toll.trip_id is not None:
+                tolls_by_tid.setdefault(int(toll.trip_id), []).append(toll)
+            if toll.vehicle_id is not None:
+                tolls_by_vid.setdefault(int(toll.vehicle_id), []).append(toll)
+
+    # Batch-fetch pending queue items & cooldown resolutions
+    pending_by_tid: Dict[int, List[CopilotApprovalQueueItem]] = {}
+    pending_rows = (
+        await session.execute(
+            select(CopilotApprovalQueueItem).where(
+                CopilotApprovalQueueItem.company_id == cid,
+                CopilotApprovalQueueItem.trip_id.in_(trip_ids),
+                CopilotApprovalQueueItem.status == "PENDING",
+            )
+        )
+    ).scalars().all()
+    for pq in pending_rows:
+        if pq.trip_id is not None:
+            pending_by_tid.setdefault(int(pq.trip_id), []).append(pq)
+
+    candidate_keys: List[str] = []
+    for tid in trip_ids:
+        candidate_keys.append(f"gps_dropout:{tid}")
+        for r in ("SILENT_WITH_TOLL", "LOCATION_JUMP", "STAGNANT_HALT", "DARK_TRUCK", "SILENT_NO_PING"):
+            candidate_keys.append(f"gps_dropout:{tid}:{r}")
+    res_map = await fetch_resolutions_by_keys(
+        session=session,
+        company_id=cid,
+        finding_keys=candidate_keys,
+    )
+
     results: Dict[int, GpsDropoutEvaluation] = {}
     for trip in trips:
-        results[trip.id] = await evaluate_trip_gps_dropout(
-            session, cid, trip.id, now=now
+        if trip.status not in _ACTIVE_TRIP_STATUSES:
+            results[trip.id] = GpsDropoutEvaluation(is_flagged=False, trip_id=trip.id)
+            continue
+
+        trip_start = _to_utc(trip.actual_start_time or trip.planned_start_time)
+        since_utc = min(
+            trip_start or (ref_now - timedelta(hours=24)),
+            ref_now - timedelta(hours=12),
         )
+
+        raw_pings: List[_GpsPing] = []
+        if trip.vehicle_id is not None:
+            vid = int(trip.vehicle_id)
+            raw_pings.extend(p for p in v_pings_by_vid.get(vid, []) if p.ts >= since_utc)
+            raw_pings.extend(
+                p for p in vcl_pings_by_vid.get(vid, []) if since_utc <= p.ts <= upper
+            )
+            raw_pings.extend(p for p in d_pings_by_vid.get(vid, []) if p.ts >= since_utc)
+        if trip.driver_id is not None:
+            did = int(trip.driver_id)
+            raw_pings.extend(p for p in d_pings_by_did.get(did, []) if p.ts >= since_utc)
+
+        trip_pings = _dedupe_sorted_pings(raw_pings)
+
+        trip_tolls: List[FastagTollTransaction] = []
+        if settings.FASTAG_ENABLED:
+            seen_toll_ids: set[int] = set()
+            for t in tolls_by_tid.get(trip.id, []):
+                if (_to_utc(t.crossed_at) or ref_now) >= since_utc and t.id not in seen_toll_ids:
+                    seen_toll_ids.add(t.id)
+                    trip_tolls.append(t)
+            if trip.vehicle_id is not None:
+                for t in tolls_by_vid.get(int(trip.vehicle_id), []):
+                    if (_to_utc(t.crossed_at) or ref_now) >= since_utc and t.id not in seen_toll_ids:
+                        seen_toll_ids.add(t.id)
+                        trip_tolls.append(t)
+            trip_tolls.sort(key=lambda t: _to_utc(t.crossed_at) or ref_now)
+
+        results[trip.id] = await _evaluate_trip_core(
+            session,
+            cid=cid,
+            trip=trip,
+            pings=trip_pings,
+            tolls=trip_tolls,
+            ref_now=ref_now,
+            pending_rows=pending_by_tid.get(trip.id, ()),
+            res_map=res_map,
+        )
+
     return results

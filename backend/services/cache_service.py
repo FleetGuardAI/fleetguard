@@ -11,7 +11,13 @@ class CacheService:
         self.redis_client = None
         if settings.REDIS_URL:
             try:
-                self.redis_client = redis.from_url(settings.REDIS_URL, decode_responses=True)
+                self.redis_client = redis.from_url(
+                    settings.REDIS_URL,
+                    decode_responses=True,
+                    socket_connect_timeout=1.5,
+                    socket_timeout=1.5,
+                    retry_on_timeout=False,
+                )
             except Exception as e:
                 logger.error(f"Failed to connect to Redis: {e}")
 

@@ -630,36 +630,36 @@ const api = {
     },
     getAnalytics: (params = {}) => {
       const query = new URLSearchParams(params).toString();
-      return request(`/fuel/analytics${query ? `?${query}` : ''}`);
+      return request(`/v1/fuel/analytics${query ? `?${query}` : ''}`);
     },
-    getVehicles: () => request('/fuel/vehicles'),
-    getVehicleDetail: (truckId) => request(`/fuel/vehicles/${truckId}`),
-    getSensors: () => request('/fuel/sensors'),
-    registerSensor: (data) => request('/fuel/sensors', { method: 'POST', body: JSON.stringify(data) }),
-    calibrateSensor: (sensorId, data) => request(`/fuel/sensors/${sensorId}/calibrate`, { method: 'POST', body: JSON.stringify(data) }),
-    testSensor: (sensorId) => request(`/fuel/sensors/${sensorId}/test`, { method: 'POST' }),
-    getLogs: (truckId, hours = 24) => request(`/fuel/logs/${truckId}?hours=${hours}`),
+    getVehicles: () => request('/v1/fuel/vehicles'),
+    getVehicleDetail: (truckId) => request(`/v1/fuel/vehicles/${truckId}`),
+    getSensors: () => request('/v1/fuel/sensors'),
+    registerSensor: (data) => request('/v1/fuel/sensors', { method: 'POST', body: JSON.stringify(data) }),
+    calibrateSensor: (sensorId, data) => request(`/v1/fuel/sensors/${sensorId}/calibrate`, { method: 'POST', body: JSON.stringify(data) }),
+    testSensor: (sensorId) => request(`/v1/fuel/sensors/${sensorId}/test`, { method: 'POST' }),
+    getLogs: (truckId, hours = 24) => request(`/v1/fuel/logs/${truckId}?hours=${hours}`),
     getTransactions: (params = {}) => {
       const query = new URLSearchParams(params).toString();
-      return request(`/fuel/transactions${query ? `?${query}` : ''}`);
+      return request(`/v1/fuel/transactions${query ? `?${query}` : ''}`);
     },
     createTransaction: (data, options = {}) =>
-      request('/fuel/transactions', {
+      request('/v1/fuel/transactions', {
         method: 'POST',
         body: JSON.stringify(data),
         ...options,
       }),
-    getChartData: (truckId, hours = 24) => request(`/fuel/chart/${truckId}?hours=${hours}`),
+    getChartData: (truckId, hours = 24) => request(`/v1/fuel/chart/${truckId}?hours=${hours}`),
     getAlerts: (params = {}) => {
       const query = new URLSearchParams(params).toString();
-      return request(`/fuel/alerts${query ? `?${query}` : ''}`);
+      return request(`/v1/fuel/alerts${query ? `?${query}` : ''}`);
     },
-    acknowledgeAlert: (alertId) => request(`/fuel/alerts/${alertId}/acknowledge`, { method: 'POST' }),
-    resolveAlert: (alertId, data = {}) => request(`/fuel/alerts/${alertId}/resolve`, { method: 'POST', body: JSON.stringify(data) }),
-    ingest: (data) => request('/fuel/ingest', { method: 'POST', body: JSON.stringify(data) }),
+    acknowledgeAlert: (alertId) => request(`/v1/fuel/alerts/${alertId}/acknowledge`, { method: 'POST' }),
+    resolveAlert: (alertId, data = {}) => request(`/v1/fuel/alerts/${alertId}/resolve`, { method: 'POST', body: JSON.stringify(data) }),
+    ingest: (data) => request('/v1/fuel/ingest', { method: 'POST', body: JSON.stringify(data) }),
     exportReport: (params = {}) => {
       const query = new URLSearchParams(params).toString();
-      return `/fuel/reports/export${query ? `?${query}` : ''}`;
+      return `/v1/fuel/reports/export${query ? `?${query}` : ''}`;
     },
   },
 

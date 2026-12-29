@@ -57,11 +57,20 @@ def get_client_ip(request: Request) -> str:
     return get_remote_address(request)
 
 
-limiter = Limiter(
-    key_func=get_client_ip,
-    default_limits=["300/minute"],
-    headers_enabled=False,
-    storage_uri=resolve_rate_limit_storage_uri(),
-    in_memory_fallback_enabled=True,
-    enabled=getattr(settings, "RATE_LIMIT_ENABLED", True),
-)
+_rate_limit_storage_uri = resolve_rate_limit_storage_uri()
+_limiter_kwargs = {
+    "key_func": get_client_ip,
+    "default_limits": ["300/minute"],
+    "headers_enabled": False,
+    "storage_uri": _rate_limit_storage_uri,
+    "in_memory_fallback_enabled": True,
+    "enabled": getattr(settings, "RATE_LIMIT_ENABLED", True),
+}
+if _rate_limit_storage_uri != "memory://":
+    _limiter_kwargs["storage_options"] = {
+        "socket_connect_timeout": 1.5,
+        "socket_timeout": 1.5,
+        "retry_on_timeout": False,
+    }
+
+limiter = Limiter(**_limiter_kwargs)
