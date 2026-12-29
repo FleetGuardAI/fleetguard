@@ -180,7 +180,38 @@ class TripService:
             trip.company_id = company_id
             
         trip.origin_location = payload.get("origin_location", trip.origin_location)
+        if payload.get("origin_lat") is not None:
+            trip.origin_lat = payload.get("origin_lat")
+        if payload.get("origin_lng") is not None:
+            trip.origin_lng = payload.get("origin_lng")
+        if payload.get("origin_place_id") is not None:
+            trip.origin_place_id = payload.get("origin_place_id")
+        if payload.get("origin_address") is not None:
+            trip.origin_address = payload.get("origin_address")
+
         trip.destination_location = payload.get("destination_location", trip.destination_location)
+        if payload.get("destination_lat") is not None:
+            trip.destination_lat = payload.get("destination_lat")
+        if payload.get("destination_lng") is not None:
+            trip.destination_lng = payload.get("destination_lng")
+        if payload.get("destination_place_id") is not None:
+            trip.destination_place_id = payload.get("destination_place_id")
+        if payload.get("destination_address") is not None:
+            trip.destination_address = payload.get("destination_address")
+
+        if payload.get("route_distance_km") is not None:
+            trip.route_distance_km = payload.get("route_distance_km")
+        if payload.get("route_duration_hours") is not None:
+            trip.route_duration_hours = payload.get("route_duration_hours")
+        if payload.get("route_toll_estimate") is not None:
+            trip.route_toll_estimate = payload.get("route_toll_estimate")
+        if payload.get("route_provider") is not None:
+            trip.route_provider = payload.get("route_provider")
+        if payload.get("route_polyline") is not None:
+            trip.route_polyline = payload.get("route_polyline")
+        if payload.get("waypoints") is not None:
+            trip.waypoints = payload.get("waypoints")
+
         trip.planned_distance = payload.get("planned_distance", trip.planned_distance)
         
         if "planned_start_time" in payload:

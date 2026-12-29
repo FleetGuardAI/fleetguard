@@ -4,11 +4,12 @@ Fetches pending outbox events from the database and publishes them to Kafka.
 """
 
 import logging
-from typing import Callable
+from typing import Any, Callable, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
+from database import bind_session_tenant
 from infrastructure.events.bus import EventBus
 from infrastructure.uow import SqlAlchemyUnitOfWork
 
@@ -72,12 +73,31 @@ class OutboxPublisher:
 
         # 3. Publish each event
         for event in events:
+            event_company_id: Optional[int] = None
+            raw_payload = getattr(event, "payload", None)
+            if isinstance(raw_payload, dict) and raw_payload.get("company_id") is not None:
+                try:
+                    event_company_id = int(raw_payload["company_id"])
+                except (TypeError, ValueError):
+                    event_company_id = None
+
             # We process each event in its own transaction to ensure one failure doesn't halt the rest
             async with SqlAlchemyUnitOfWork(self.db_session_factory) as uow:
                 try:
+                    if event_company_id is not None:
+                        await bind_session_tenant(uow.session, event_company_id)
+
                     # Re-fetch event inside the loop's transaction
                     current_event = await uow.session.merge(event)
-                    
+                    if event_company_id is None and isinstance(current_event.payload, dict):
+                        cid_val = current_event.payload.get("company_id")
+                        if cid_val is not None:
+                            try:
+                                event_company_id = int(cid_val)
+                                await bind_session_tenant(uow.session, event_company_id)
+                            except (TypeError, ValueError):
+                                pass
+
                     # Attempt publish via event bus (in-process or Kafka)
                     await self.event_bus.publish(current_event.topic, current_event.payload)
                     
@@ -93,6 +113,8 @@ class OutboxPublisher:
                     
                     # Record the failure
                     async with SqlAlchemyUnitOfWork(self.db_session_factory) as failure_uow:
+                        if event_company_id is not None:
+                            await bind_session_tenant(failure_uow.session, event_company_id)
                         failure_event = await failure_uow.session.merge(event)
                         new_retry_count = (failure_event.retry_count or 0) + 1
                         if new_retry_count >= max_retries:

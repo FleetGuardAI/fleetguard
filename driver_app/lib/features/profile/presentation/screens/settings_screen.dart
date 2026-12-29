@@ -47,6 +47,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _syncNow() async {
     setState(() => _syncing = true);
     try {
+      await LocationService.flushPendingLocations();
       final sync = await SyncService.init();
       await sync.syncPendingRecords();
       await _loadState();

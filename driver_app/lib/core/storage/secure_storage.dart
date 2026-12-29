@@ -22,6 +22,8 @@ class SecureStorage {
   static const _keyCompanyName = 'company_name';
   static const _keyInviteToken = 'invite_token';
   static const _keyTrackingDeviceId = 'tracking_device_id';
+  static const _keyActiveTripId = 'active_trip_id';
+  static const _keyActiveVehicleId = 'active_vehicle_id';
 
   // --- Access Token ---
   static Future<void> setAccessToken(String token) async {
@@ -141,6 +143,32 @@ class SecureStorage {
 
   static Future<String?> getInviteToken() async {
     return await _storage.read(key: _keyInviteToken);
+  }
+
+  // --- Active Trip / Vehicle Telemetry Context ---
+  static Future<void> setActiveTripContext({
+    String? tripId,
+    int? vehicleId,
+  }) async {
+    if (tripId != null && tripId.isNotEmpty) {
+      await _storage.write(key: _keyActiveTripId, value: tripId);
+    } else {
+      await _storage.delete(key: _keyActiveTripId);
+    }
+    if (vehicleId != null && vehicleId > 0) {
+      await _storage.write(key: _keyActiveVehicleId, value: vehicleId.toString());
+    } else {
+      await _storage.delete(key: _keyActiveVehicleId);
+    }
+  }
+
+  static Future<({String? tripId, int? vehicleId})> getActiveTripContext() async {
+    final rawTrip = await _storage.read(key: _keyActiveTripId);
+    final rawVeh = await _storage.read(key: _keyActiveVehicleId);
+    return (
+      tripId: (rawTrip != null && rawTrip.isNotEmpty) ? rawTrip : null,
+      vehicleId: rawVeh != null ? int.tryParse(rawVeh) : null,
+    );
   }
 
   // --- Clear All ---

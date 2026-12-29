@@ -75,4 +75,14 @@ async def calculate_route(
 ) -> RouteCalculationResponse:
     """Calculate driving route distance, duration, polyline, and tolls."""
     provider = RoutingProvider()
-    return await provider.calculate_route(request)
+    try:
+        return await provider.calculate_route(request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LocationProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    except RuntimeError as exc:
+        msg = str(exc)
+        lower = msg.lower()
+        status_code = 503 if any(tok in lower for tok in ("quota", "unavailable", "timeout", "not configured")) else 502
+        raise HTTPException(status_code=status_code, detail=msg)

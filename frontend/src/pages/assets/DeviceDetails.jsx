@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { Map as GoogleMap, AdvancedMarker, InfoWindow } from '@vis.gl/react-google-maps';
 import { DEFAULT_INDIA_CENTER } from '@/config/maps';
+import { isValidCoord } from '@/utils/coords';
 import {
   GoogleBoundsFitter,
   GoogleMapPanFollower,
@@ -276,14 +277,19 @@ export default function DeviceDetails() {
 
   const isConnected = device.connection_status === 'CONNECTED';
   const isPending = device.connection_status === 'PENDING';
-  const hasCoordinates = device.last_known_lat !== null && device.last_known_lng !== null;
+  const hasCoordinates = isValidCoord(device.last_known_lat, device.last_known_lng);
   const currentCoord = hasCoordinates
-    ? [device.last_known_lat, device.last_known_lng]
-    : [28.6139, 77.2090]; // Default New Delhi fallback if no coordinate
+    ? [Number(device.last_known_lat), Number(device.last_known_lng)]
+    : [DEFAULT_INDIA_CENTER.lat, DEFAULT_INDIA_CENTER.lng];
 
-  // Polyline coordinates for history route
-  const routePolyline = locations.map(l => [l.latitude, l.longitude]);
-  const currentPlaybackPoint = locations[playbackIndex] || locations[locations.length - 1] || null;
+  // Polyline coordinates for history route (filtered against Null Island / invalid coords)
+  const routePolyline = locations
+    .filter((l) => isValidCoord(l?.latitude, l?.longitude))
+    .map((l) => [Number(l.latitude), Number(l.longitude)]);
+  const rawPlaybackPoint = locations[playbackIndex] || locations[locations.length - 1] || null;
+  const currentPlaybackPoint = isValidCoord(rawPlaybackPoint?.latitude, rawPlaybackPoint?.longitude)
+    ? rawPlaybackPoint
+    : null;
 
   return (
     <div className="space-y-6">

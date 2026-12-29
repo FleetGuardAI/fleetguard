@@ -3,6 +3,7 @@ import { useMapsLibrary } from '@vis.gl/react-google-maps';
 import { MapPin, X, Loader2, AlertCircle } from 'lucide-react';
 import { locationApi } from '@/api/locationApi';
 import { cn } from '@/utils/cn';
+import { isValidCoord } from '@/utils/coords';
 
 function extractText(val) {
   if (!val) return '';
@@ -86,7 +87,12 @@ export function LocationAutocomplete({
       return;
     }
 
-    if (value && trimmed === (value.description || value.address || '').trim()) {
+    if (
+      value &&
+      value.lat != null &&
+      value.lng != null &&
+      trimmed === (value.description || value.address || '').trim()
+    ) {
       return;
     }
 
@@ -213,16 +219,19 @@ export function LocationAutocomplete({
         };
       }
 
+      if (!isValidCoord(resolved?.lat, resolved?.lng)) {
+        setLookupError('Selected place is missing valid coordinates. Please choose another suggestion.');
+        onChange(null);
+        return;
+      }
+
       onChange(resolved);
       sdkTokenRef.current = null;
       setSessionToken(null);
     } catch (error) {
       console.error('Place details error:', error);
       setLookupError(error?.detail || error?.message || 'Failed to load place coordinates.');
-      onChange({
-        place_id: prediction.place_id,
-        description: prediction.description,
-      });
+      onChange(null);
     } finally {
       setIsLoading(false);
     }
@@ -240,7 +249,7 @@ export function LocationAutocomplete({
   };
 
   const showDropdown =
-    isOpen && (predictions.length > 0 || Boolean(lookupError) || (hasSearched && !isLoading));
+    isOpen && (predictions.length > 0 || (hasSearched && !isLoading && !lookupError));
 
   return (
     <div
@@ -255,8 +264,19 @@ export function LocationAutocomplete({
           placeholder={placeholder}
           value={query}
           onChange={(e) => {
+            const nextText = e.target.value;
             suppressNextSearchRef.current = false;
-            setQuery(e.target.value);
+            setQuery(nextText);
+            setLookupError(null);
+            if (value && (value.lat != null || value.lng != null || value.place_id != null)) {
+              onChange({
+                description: nextText,
+                address: nextText,
+                lat: null,
+                lng: null,
+                place_id: null,
+              });
+            }
           }}
           onFocus={() => {
             if (predictions.length > 0 || lookupError) setIsOpen(true);
@@ -276,17 +296,19 @@ export function LocationAutocomplete({
         ) : null}
       </div>
 
+      {lookupError && (
+        <div
+          role="alert"
+          className="mt-1.5 px-3 py-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg flex items-center gap-2"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+          <span>{lookupError}</span>
+        </div>
+      )}
+
       {showDropdown && (
         <div className="absolute z-[100] w-full mt-1 bg-white border border-border rounded-xl shadow-lg overflow-hidden">
-          {lookupError ? (
-            <div
-              role="alert"
-              className="px-4 py-3 text-xs text-rose-700 bg-rose-50 flex items-center gap-2"
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-              <span>{lookupError}</span>
-            </div>
-          ) : predictions.length > 0 ? (
+          {predictions.length > 0 ? (
             <ul className="max-h-60 overflow-y-auto py-1">
               {predictions.map((p) => (
                 <li

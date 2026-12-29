@@ -6,20 +6,33 @@ import 'package:sqflite/sqflite.dart';
 import 'package:workmanager/workmanager.dart';
 import 'package:fleetguard_driver/models/offline_record.dart';
 import '../core/config/app_config.dart';
+import '../core/services/location_service.dart';
 import '../core/storage/secure_storage.dart';
 import '../core/utils/logger.dart';
+
+/// Exposed for WorkManager tests to verify retryable failure signaling.
+Future<bool> runBackgroundSyncTask({
+  Future<void> Function()? syncRunner,
+}) async {
+  try {
+    if (syncRunner != null) {
+      await syncRunner();
+    } else {
+      await LocationService.flushPendingLocations();
+      final syncService = await SyncService.init();
+      await syncService.syncPendingRecords();
+    }
+    return true;
+  } catch (err) {
+    AppLogger.error('WorkManager background sync failed: $err');
+    return false;
+  }
+}
 
 @pragma('vm:entry-point')
 void callbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
-    try {
-      final syncService = await SyncService.init();
-      await syncService.syncPendingRecords();
-      return Future.value(true);
-    } catch (err) {
-      AppLogger.error('WorkManager background sync failed: $err');
-      return Future.value(false);
-    }
+    return await runBackgroundSyncTask();
   });
 }
 
@@ -145,17 +158,20 @@ class SyncService {
     await db.update('offline_expenses', {'isSynced': 1}, where: 'id = ?', whereArgs: [id]);
   }
 
-  // --- Locations ---
+  // --- Locations (Deprecated: use LocalDatabase + LocationService) ---
 
+  @Deprecated('Use LocalDatabase and LocationService instead')
   Future<void> saveLocation(OfflineLocation location) async {
     await db.insert('offline_locations', location.toMap());
   }
 
+  @Deprecated('Use LocalDatabase and LocationService instead')
   Future<List<OfflineLocation>> getPendingLocations() async {
     final rows = await db.query('offline_locations', where: 'isSynced = 0');
     return rows.map(OfflineLocation.fromMap).toList();
   }
 
+  @Deprecated('Use LocalDatabase and LocationService instead')
   Future<void> markLocationSynced(int id) async {
     await db.update('offline_locations', {'isSynced': 1}, where: 'id = ?', whereArgs: [id]);
   }
@@ -167,14 +183,17 @@ class SyncService {
     if (token == null || token.isEmpty) return;
     dio.options.headers['Authorization'] = 'Bearer $token';
 
-    await _syncLocations();
-    await _syncPODs();
-    await _syncExpenses();
+    final hadLocationFailure = await _syncLocations();
+    final hadPodFailure = await _syncPODs();
+    final hadExpenseFailure = await _syncExpenses();
+    if (hadLocationFailure || hadPodFailure || hadExpenseFailure) {
+      throw Exception('One or more offline sync batches failed');
+    }
   }
 
-  Future<void> _syncLocations() async {
+  Future<bool> _syncLocations() async {
     final pendingLocations = await getPendingLocations();
-    if (pendingLocations.isEmpty) return;
+    if (pendingLocations.isEmpty) return false;
 
     try {
       final batchPayload = pendingLocations
@@ -193,9 +212,12 @@ class SyncService {
         for (final loc in pendingLocations) {
           if (loc.id != null) await markLocationSynced(loc.id!);
         }
+        return false;
       }
+      return true;
     } catch (e) {
       AppLogger.warning('Failed to sync location batch: $e');
+      return true;
     }
   }
 

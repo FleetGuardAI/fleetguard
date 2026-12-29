@@ -31,6 +31,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
+from database import bind_session_tenant
 from models.asset_domain import (
     Asset,
     AssetInstallationStatus,
@@ -62,6 +63,8 @@ DEFAULT_MAX_AGE_DAYS = 30
 LATE_ARRIVAL_THRESHOLD = timedelta(minutes=15)
 MAX_IMPLIED_SPEED_KMH = 180.0
 ODOMETER_ROLLBACK_TOLERANCE_KM = 5.0
+ANCHOR_RECOVERY_STALENESS = timedelta(minutes=30)
+ANCHOR_CONSENSUS_WINDOW = timedelta(minutes=30)
 
 
 def to_utc(dt: Any) -> Optional[datetime]:
@@ -167,6 +170,8 @@ class TelemetryIngestionService:
     ) -> Optional[str]:
         if not create_dlq_row:
             return None
+        if company_id is not None:
+            await bind_session_tenant(db, company_id)
         safe_raw = json.loads(json.dumps(raw_payload, default=str))
         dlq = TelemetryDeadLetterItem(
             id=uuid.uuid4(),
@@ -182,9 +187,21 @@ class TelemetryIngestionService:
             occurred_at=occurred_at,
             received_at=received_at,
         )
-        db.add(dlq)
-        await db.flush()
-        return str(dlq.id)
+        # Use a savepoint so nullable company_id under strict PostgreSQL RLS
+        # fails gracefully without rolling back or breaking webhook HTTP 200.
+        try:
+            async with db.begin_nested():
+                db.add(dlq)
+                await db.flush()
+            return str(dlq.id)
+        except Exception as exc:
+            logger.warning(
+                "Skipped DLQ DB insert (company_id=%s, error_code=%s): %s",
+                company_id,
+                error_code,
+                exc,
+            )
+            return None
 
     @classmethod
     async def ingest_single_packet(
@@ -248,6 +265,8 @@ class TelemetryIngestionService:
             hint_company_id = int(raw_cid) if raw_cid is not None else None
         except (TypeError, ValueError):
             hint_company_id = None
+        if hint_company_id is not None:
+            await bind_session_tenant(db, hint_company_id)
 
         fallback_key = compute_external_event_key(
             company_id=hint_company_id,
@@ -338,6 +357,21 @@ class TelemetryIngestionService:
         # 2. Clock Skew Check (before heavy DB/vehicle lookups if obvious)
         # ------------------------------------------------------------------
         speed = _extract_optional_float(raw_dict, "speed")
+        raw_speed_unit = (
+            str(
+                raw_dict.get("speed_unit")
+                or (
+                    raw_dict.get("source_metadata", {}).get("speed_unit")
+                    if isinstance(raw_dict.get("source_metadata"), dict)
+                    else ""
+                )
+                or ""
+            )
+            .strip()
+            .lower()
+        )
+        if speed is not None and raw_speed_unit in ("km/h", "kmh", "kph"):
+            speed = round(speed / 3.6, 3)
         heading = _extract_optional_float(raw_dict, "heading", "course")
         accuracy = _extract_optional_float(raw_dict, "accuracy")
         odometer = _extract_optional_float(raw_dict, "odometer", "odometer_km")
@@ -412,6 +446,7 @@ class TelemetryIngestionService:
             if asset is not None:
                 device_db_id = asset.id
                 company_id = asset.company_id
+                await bind_session_tenant(db, company_id)
                 if asset.current_vehicle_id is not None:
                     vehicle = await db.get(Vehicle, asset.current_vehicle_id)
                     if vehicle is not None and (
@@ -447,6 +482,7 @@ class TelemetryIngestionService:
             vehicle = (await db.execute(select(Vehicle).where(and_(*v_filters)))).scalars().first()
             if vehicle is not None:
                 company_id = vehicle.company_id
+                await bind_session_tenant(db, company_id)
 
         # Check double-specified registration consistency
         if vehicle is not None and veh_reg and vehicle.registration_number != veh_reg:
@@ -497,6 +533,7 @@ class TelemetryIngestionService:
             }
 
         company_id = int(vehicle.company_id)
+        await bind_session_tenant(db, company_id)
         external_event_key = compute_external_event_key(
             company_id=company_id,
             device_id=device_ident or f"veh:{vehicle.id}",
@@ -660,37 +697,75 @@ class TelemetryIngestionService:
                 if p_ts is not None:
                     prev_coords = (float(prior_loc.latitude), float(prior_loc.longitude), p_ts)
 
+        anchor_recovered = False
         if prev_coords is not None:
             dt_sec = (occ_dt - prev_coords[2]).total_seconds()
             if dt_sec > 0:
                 dist_km = haversine_distance_meters(prev_coords[0], prev_coords[1], lat, lng) / 1000.0
                 implied_kmh = dist_km / (dt_sec / 3600.0)
                 if implied_kmh > MAX_IMPLIED_SPEED_KMH:
-                    dlq_id = await cls.quarantine_packet(
-                        db,
-                        company_id=company_id,
-                        device_id=device_ident or f"veh:{vehicle.id}",
-                        external_event_key=external_event_key,
-                        raw_payload=raw_dict,
-                        failure_stage="PHYSICS_SANITY",
-                        error_code="IMPOSSIBLE_TELEPORTATION",
-                        error_detail=(
-                            f"Implied speed {implied_kmh:.1f} km/h ({dist_km:.1f} km in "
-                            f"{dt_sec:.0f}s) exceeds {MAX_IMPLIED_SPEED_KMH:.0f} km/h."
-                        ),
-                        occurred_at=occ_dt,
-                        received_at=now,
-                        create_dlq_row=create_dlq_row,
-                    )
-                    return {
-                        "status": "quarantined",
-                        "reason": "impossible_teleportation",
-                        "failure_stage": "PHYSICS_SANITY",
-                        "error_code": "IMPOSSIBLE_TELEPORTATION",
-                        "dlq_id": dlq_id,
-                        "timestamp": occ_dt,
-                        "external_event_key": external_event_key,
-                    }
+                    # Poisoned anchor guard: if old anchor is stale and consecutive
+                    # quarantined pings agree physically with this ping, recover anchor.
+                    if (occ_dt - prev_coords[2]) >= ANCHOR_RECOVERY_STALENESS:
+                        dev_key = (device_ident or f"veh:{vehicle.id}")[:128]
+                        recent_q = (
+                            await db.execute(
+                                select(TelemetryDeadLetterItem)
+                                .where(
+                                    TelemetryDeadLetterItem.company_id == company_id,
+                                    TelemetryDeadLetterItem.device_id == dev_key,
+                                    TelemetryDeadLetterItem.error_code == "IMPOSSIBLE_TELEPORTATION",
+                                    TelemetryDeadLetterItem.status == "QUARANTINED",
+                                )
+                                .order_by(TelemetryDeadLetterItem.occurred_at.desc())
+                                .limit(3)
+                            )
+                        ).scalars().all()
+                        for q_item in recent_q:
+                            q_ts = to_utc(q_item.occurred_at)
+                            q_raw = q_item.raw_payload or {}
+                            q_lat_raw = q_raw.get("latitude") if q_raw.get("latitude") is not None else q_raw.get("lat")
+                            q_lng_raw = q_raw.get("longitude") if q_raw.get("longitude") is not None else q_raw.get("lng")
+                            if q_ts is None or q_lat_raw is None or q_lng_raw is None:
+                                continue
+                            q_dt_sec = (occ_dt - q_ts).total_seconds()
+                            if 0 < q_dt_sec <= ANCHOR_CONSENSUS_WINDOW.total_seconds():
+                                try:
+                                    q_dist_km = haversine_distance_meters(
+                                        float(q_lat_raw), float(q_lng_raw), lat, lng
+                                    ) / 1000.0
+                                    if (q_dist_km / (q_dt_sec / 3600.0)) <= MAX_IMPLIED_SPEED_KMH:
+                                        anchor_recovered = True
+                                        break
+                                except (TypeError, ValueError):
+                                    continue
+
+                    if not anchor_recovered:
+                        dlq_id = await cls.quarantine_packet(
+                            db,
+                            company_id=company_id,
+                            device_id=device_ident or f"veh:{vehicle.id}",
+                            external_event_key=external_event_key,
+                            raw_payload=raw_dict,
+                            failure_stage="PHYSICS_SANITY",
+                            error_code="IMPOSSIBLE_TELEPORTATION",
+                            error_detail=(
+                                f"Implied speed {implied_kmh:.1f} km/h ({dist_km:.1f} km in "
+                                f"{dt_sec:.0f}s) exceeds {MAX_IMPLIED_SPEED_KMH:.0f} km/h."
+                            ),
+                            occurred_at=occ_dt,
+                            received_at=now,
+                            create_dlq_row=create_dlq_row,
+                        )
+                        return {
+                            "status": "quarantined",
+                            "reason": "impossible_teleportation",
+                            "failure_stage": "PHYSICS_SANITY",
+                            "error_code": "IMPOSSIBLE_TELEPORTATION",
+                            "dlq_id": dlq_id,
+                            "timestamp": occ_dt,
+                            "external_event_key": external_event_key,
+                        }
 
         # ------------------------------------------------------------------
         # 5. Layer-2 DB Dedupe Pre-Check + Monotonic Projections
@@ -717,9 +792,11 @@ class TelemetryIngestionService:
 
         is_late_arrival = (now - occ_dt) > LATE_ARRIVAL_THRESHOLD
         identity = str(device_db_id) if device_db_id else f"reg:{vehicle.registration_number}"
-        utc_str = occ_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        utc_str = occ_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        seq_no = raw_dict.get("sequence_number")
+        seq_suffix = f":{seq_no}" if seq_no is not None else ""
         fp = hashlib.sha256(
-            f"{LocationSource.HARDWARE_GPS.value}:{identity}:{utc_str}:{lat:.6f}:{lng:.6f}".encode("utf-8")
+            f"{LocationSource.HARDWARE_GPS.value}:{identity}:{utc_str}:{lat:.6f}:{lng:.6f}{seq_suffix}".encode("utf-8")
         ).hexdigest()
 
         dup_fp = (
@@ -828,7 +905,7 @@ class TelemetryIngestionService:
                             source_metadata=source_meta or None,
                         )
                     )
-                elif to_utc(current_loc.last_event_at) is None or to_utc(current_loc.last_event_at) < occ_dt:
+                elif anchor_recovered or to_utc(current_loc.last_event_at) is None or to_utc(current_loc.last_event_at) <= occ_dt:
                     current_loc.latitude = lat
                     current_loc.longitude = lng
                     current_loc.speed = speed
@@ -840,6 +917,23 @@ class TelemetryIngestionService:
                     current_loc.source_metadata = source_meta or None
                 else:
                     current_loc.last_received_at = now
+
+                # Sync Vehicle cache monotonically when attributes exist
+                veh_ts_attr = (
+                    "last_known_at"
+                    if hasattr(vehicle, "last_known_at")
+                    else ("last_location_at" if hasattr(vehicle, "last_location_at") else None)
+                )
+                if veh_ts_attr is not None:
+                    existing_v_ts = to_utc(getattr(vehicle, veh_ts_attr))
+                    if anchor_recovered or existing_v_ts is None or existing_v_ts <= occ_dt:
+                        if hasattr(vehicle, "last_known_lat"):
+                            vehicle.last_known_lat = lat
+                        if hasattr(vehicle, "last_known_lng"):
+                            vehicle.last_known_lng = lng
+                        setattr(vehicle, veh_ts_attr, occ_dt)
+                        if hasattr(vehicle, "last_location_source"):
+                            vehicle.last_location_source = LocationSource.HARDWARE_GPS.value
 
                 # Monotonic Watermark 2: FuelState (if packet carried fuel_level)
                 if fuel_level is not None:
@@ -877,7 +971,7 @@ class TelemetryIngestionService:
 
                 if asset is not None:
                     asset_ts = to_utc(asset.last_communication_at)
-                    if asset_ts is None or asset_ts < occ_dt:
+                    if anchor_recovered or asset_ts is None or asset_ts <= occ_dt:
                         asset.last_communication_at = occ_dt
                         asset.last_known_lat = lat
                         asset.last_known_lng = lng

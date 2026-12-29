@@ -134,7 +134,11 @@ async def submit_pod(
         db.add(event)
 
         # Trigger canonical telemetry calculation in background
-        background_tasks.add_task(TripCompletionService.run_telemetry_finalization_task, trip.id)
+        background_tasks.add_task(
+            TripCompletionService.run_telemetry_finalization_task,
+            trip.id,
+            driver.company_id,
+        )
 
     await db.flush()
     await _link_pod_documents_to_trip(

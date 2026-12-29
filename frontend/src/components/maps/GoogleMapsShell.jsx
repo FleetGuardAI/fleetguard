@@ -15,6 +15,7 @@ import {
   MAP_PROVIDER,
 } from '@/config/maps';
 import { cn } from '@/utils/cn';
+import { toValidCoord } from '@/utils/coords';
 
 const MapsRuntimeContext = createContext({
   hasApiKey: false,
@@ -174,26 +175,32 @@ export function MapQuotaFallbackView({
         </div>
       </div>
 
-      {(origin || destination) && (
+      {(toValidCoord(origin) || toValidCoord(destination)) && (
         <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex flex-wrap gap-4 text-xs">
-          {origin?.lat != null && origin?.lng != null && (
-            <div className="flex items-center gap-1.5 text-slate-700">
-              <Navigation className="w-3.5 h-3.5 text-blue-600" />
-              <span className="font-medium">Origin:</span>
-              <span className="font-mono text-[11px]">
-                {Number(origin.lat).toFixed(4)}, {Number(origin.lng).toFixed(4)}
-              </span>
-            </div>
-          )}
-          {destination?.lat != null && destination?.lng != null && (
-            <div className="flex items-center gap-1.5 text-slate-700">
-              <MapPin className="w-3.5 h-3.5 text-rose-600" />
-              <span className="font-medium">Destination:</span>
-              <span className="font-mono text-[11px]">
-                {Number(destination.lat).toFixed(4)}, {Number(destination.lng).toFixed(4)}
-              </span>
-            </div>
-          )}
+          {toValidCoord(origin) && (() => {
+            const o = toValidCoord(origin);
+            return (
+              <div className="flex items-center gap-1.5 text-slate-700">
+                <Navigation className="w-3.5 h-3.5 text-blue-600" />
+                <span className="font-medium">Origin:</span>
+                <span className="font-mono text-[11px]">
+                  {o.lat.toFixed(4)}, {o.lng.toFixed(4)}
+                </span>
+              </div>
+            );
+          })()}
+          {toValidCoord(destination) && (() => {
+            const d = toValidCoord(destination);
+            return (
+              <div className="flex items-center gap-1.5 text-slate-700">
+                <MapPin className="w-3.5 h-3.5 text-rose-600" />
+                <span className="font-medium">Destination:</span>
+                <span className="font-mono text-[11px]">
+                  {d.lat.toFixed(4)}, {d.lng.toFixed(4)}
+                </span>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -213,19 +220,20 @@ export function MapQuotaFallbackView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map((row, idx) => (
-                <tr key={row.id || idx} className="hover:bg-white">
-                  <td className="py-2 px-2 font-medium text-slate-800">
-                    {row.label || `Unit #${idx + 1}`}
-                  </td>
-                  <td className="py-2 px-2 font-mono text-[11px] text-slate-600">
-                    {Number.isFinite(row.lat) && Number.isFinite(row.lng)
-                      ? `${row.lat.toFixed(5)}, ${row.lng.toFixed(5)}`
-                      : 'N/A'}
-                  </td>
-                  <td className="py-2 px-2 text-slate-700">{row.status || 'Active'}</td>
-                </tr>
-              ))}
+              {rows.map((row, idx) => {
+                const coord = toValidCoord(row);
+                return (
+                  <tr key={row.id || idx} className="hover:bg-white">
+                    <td className="py-2 px-2 font-medium text-slate-800">
+                      {row.label || `Unit #${idx + 1}`}
+                    </td>
+                    <td className="py-2 px-2 font-mono text-[11px] text-slate-600">
+                      {coord ? `${coord.lat.toFixed(5)}, ${coord.lng.toFixed(5)}` : 'N/A'}
+                    </td>
+                    <td className="py-2 px-2 text-slate-700">{row.status || 'Active'}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -273,12 +281,8 @@ export function GooglePolyline({
     }
 
     const normalizedPath = (path || [])
-      .map((pt) =>
-        Array.isArray(pt)
-          ? { lat: Number(pt[0]), lng: Number(pt[1]) }
-          : { lat: Number(pt?.lat), lng: Number(pt?.lng) }
-      )
-      .filter((pt) => Number.isFinite(pt.lat) && Number.isFinite(pt.lng));
+      .map(toValidCoord)
+      .filter(Boolean);
 
     if (normalizedPath.length < 2) {
       if (polyRef.current) {
@@ -351,20 +355,8 @@ export function GoogleBoundsFitter({ points = [], trigger = 0, maxZoom = 15 }) {
       return;
     }
     const valid = (points || [])
-      .map((pt) =>
-        Array.isArray(pt)
-          ? { lat: Number(pt[0]), lng: Number(pt[1]) }
-          : { lat: Number(pt?.lat), lng: Number(pt?.lng) }
-      )
-      .filter(
-        (pt) =>
-          Number.isFinite(pt.lat) &&
-          Number.isFinite(pt.lng) &&
-          pt.lat >= -90 &&
-          pt.lat <= 90 &&
-          pt.lng >= -180 &&
-          pt.lng <= 180
-      );
+      .map(toValidCoord)
+      .filter(Boolean);
 
     if (valid.length === 0) return;
     if (valid.length === 1) {
@@ -399,11 +391,10 @@ export function GoogleMapPanFollower({ center, zoom = null, enabled = true }) {
 
   useEffect(() => {
     if (!enabled || !map || !center) return;
-    const lat = Array.isArray(center) ? Number(center[0]) : Number(center.lat);
-    const lng = Array.isArray(center) ? Number(center[1]) : Number(center.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const validCenter = toValidCoord(center);
+    if (!validCenter) return;
 
-    map.panTo({ lat, lng });
+    map.panTo(validCenter);
     if (zoom != null) {
       map.setZoom(zoom);
     }

@@ -1,7 +1,10 @@
 import asyncio
 import logging
+from datetime import datetime, timezone
+from typing import Any, List, Optional
 from sqlalchemy import select, and_, or_, asc
 from sqlalchemy.ext.asyncio import AsyncSession
+from database import bind_session_tenant
 from models.trip_domain import Trip
 from models.location_tracking import DriverLocation, VehicleLocation
 from models.fuel_log import FuelLog
@@ -10,30 +13,46 @@ from infrastructure.intelligence.route_domain.checks.deviation import haversine_
 
 logger = logging.getLogger(__name__)
 
+
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 class TripCompletionService:
     def __init__(self, db: AsyncSession):
         self.db = db
+        self.last_signal_gaps: List[dict[str, Any]] = []
 
     @classmethod
-    async def run_telemetry_finalization_task(cls, trip_id: int):
+    async def run_telemetry_finalization_task(cls, trip_id: int, company_id: Optional[int] = None):
         """Safe wrapper for BackgroundTasks to manage its own DB session."""
         from database import async_session_factory
         async with async_session_factory() as session:
+            if company_id is not None:
+                await bind_session_tenant(session, company_id)
             svc = cls(session)
             try:
-                await svc.finalize_trip_telemetry(trip_id)
+                await svc.finalize_trip_telemetry(trip_id, company_id=company_id)
             except Exception as e:
                 logger.exception(f"Unexpected crash in run_telemetry_finalization_task for trip {trip_id}: {e}")
 
-    async def finalize_trip_telemetry(self, trip_id: int):
+    async def finalize_trip_telemetry(self, trip_id: int, company_id: Optional[int] = None):
         """
         Calculates canonical GPS distance and fuel consumption for a completed trip.
         Must be called during the trip completion lifecycle.
         Locks/freezes telemetry once established to prevent backdated GPS poisoning (FG-SEC-035).
         """
+        if company_id is not None:
+            await bind_session_tenant(self.db, company_id)
         trip = await self.db.get(Trip, trip_id)
         if not trip:
             return
+        if trip.company_id is not None:
+            await bind_session_tenant(self.db, trip.company_id)
 
         # FG-SEC-035: Lock/freeze trip telemetry once finalized against retroactive injection
         if trip.actual_distance is not None and trip.actual_fuel_liters is not None:
@@ -63,67 +82,106 @@ class TripCompletionService:
                         .order_by(asc(DriverLocation.timestamp))
                     )
                     loc_result = await self.db.execute(stmt_loc)
-                    locations = loc_result.scalars().all()
+                    phone_locs = loc_result.scalars().all()
 
-                    # Fallback to hardware VehicleLocation GPS telemetry when phone GPS is sparse
-                    if len(locations) <= 1 and trip.vehicle_id:
+                    hw_locs = []
+                    if trip.vehicle_id:
                         stmt_hw = (
                             select(VehicleLocation)
                             .where(
                                 and_(
                                     VehicleLocation.company_id == trip.company_id,
                                     VehicleLocation.vehicle_id == trip.vehicle_id,
-                                    VehicleLocation.recorded_at >= trip.actual_start_time,
-                                    VehicleLocation.recorded_at <= trip.actual_end_time,
+                                    VehicleLocation.timestamp >= trip.actual_start_time,
+                                    VehicleLocation.timestamp <= trip.actual_end_time,
                                 )
                             )
-                            .order_by(asc(VehicleLocation.recorded_at))
+                            .order_by(asc(VehicleLocation.timestamp))
                         )
                         hw_locs = (await self.db.execute(stmt_hw)).scalars().all()
-                        if len(hw_locs) > len(locations):
-                            class _HwPt:
-                                def __init__(self, row):
-                                    self.latitude = row.latitude
-                                    self.longitude = row.longitude
-                                    self.accuracy = getattr(row, "accuracy", None)
-                                    self.timestamp = row.recorded_at
-                            locations = [_HwPt(r) for r in hw_locs]
 
+                    class _TelemetryPt:
+                        def __init__(self, lat: float, lng: float, acc: Optional[float], ts: datetime, priority: int):
+                            self.latitude = lat
+                            self.longitude = lng
+                            self.accuracy = acc
+                            self.timestamp = ts
+                            self.priority = priority  # 0 = hardware, 1 = phone
+
+                    merged_raw: List[_TelemetryPt] = []
+                    for r in hw_locs:
+                        r_ts = _as_utc(r.timestamp)
+                        if r_ts is not None:
+                            merged_raw.append(
+                                _TelemetryPt(float(r.latitude), float(r.longitude), getattr(r, "accuracy", None), r_ts, 0)
+                            )
+                    for r in phone_locs:
+                        r_ts = _as_utc(r.timestamp)
+                        if r_ts is not None:
+                            merged_raw.append(
+                                _TelemetryPt(float(r.latitude), float(r.longitude), getattr(r, "accuracy", None), r_ts, 1)
+                            )
+
+                    # Sort chronologically, preferring hardware over phone at equal timestamps
+                    merged_raw.sort(key=lambda pt: (pt.timestamp, pt.priority))
+
+                    locations: List[_TelemetryPt] = []
+                    for pt in merged_raw:
+                        if abs(pt.latitude) < 0.001 and abs(pt.longitude) < 0.001:
+                            continue
+                        if pt.accuracy is not None and pt.accuracy > 200:
+                            continue
+                        if locations and abs((pt.timestamp - locations[-1].timestamp).total_seconds()) <= 15.0:
+                            # Prefer hardware point over phone point inside same 15s window without double-counting
+                            if pt.priority < locations[-1].priority:
+                                locations[-1] = pt
+                            continue
+                        locations.append(pt)
+
+                    self.last_signal_gaps = []
                     if locations and len(locations) > 1:
                         total_distance_km = 0.0
                         prev_loc = None
-                        
+
                         for loc in locations:
-                            # Filter invalid GPS
-                            if abs(loc.latitude) < 0.1 and abs(loc.longitude) < 0.1:
-                                continue
-                            if loc.accuracy and loc.accuracy > 200: # Ignore low accuracy
-                                continue
-                            
-                            if prev_loc:
-                                # Haversine distance is in meters -> convert to km
+                            if prev_loc is not None:
+                                dt_sec = (loc.timestamp - prev_loc.timestamp).total_seconds()
+                                if dt_sec <= 0:
+                                    continue
                                 dist_m = haversine_distance(
                                     prev_loc.latitude, prev_loc.longitude,
                                     loc.latitude, loc.longitude
                                 )
                                 dist_km = dist_m / 1000.0
-                                # Filter duplicates and extreme jumps (e.g. > 160 km/h)
-                                time_diff_hours = (loc.timestamp - prev_loc.timestamp).total_seconds() / 3600.0
-                                if time_diff_hours > 0:
-                                    speed_kmh = dist_km / time_diff_hours
-                                    if 0 < dist_km < 1000 and speed_kmh < 160: # Max 160 km/h
-                                        total_distance_km += dist_km
-                                        prev_loc = loc
-                                    elif dist_km == 0:
-                                        prev_loc = loc
+                                time_diff_hours = dt_sec / 3600.0
+                                speed_kmh = dist_km / time_diff_hours
+
+                                if dt_sec >= 900 and dist_km >= 10.0 and speed_kmh < 160.0:
+                                    gap_info = {
+                                        "from_ts": prev_loc.timestamp.isoformat(),
+                                        "to_ts": loc.timestamp.isoformat(),
+                                        "duration_minutes": round(dt_sec / 60.0, 1),
+                                        "distance_km": round(dist_km, 2),
+                                    }
+                                    self.last_signal_gaps.append(gap_info)
+                                    logger.info(
+                                        "Trip %s GPS signal gap recorded: %.2f km over %.1f min",
+                                        trip_id,
+                                        dist_km,
+                                        dt_sec / 60.0,
+                                    )
+
+                                if 0 < dist_km < 1000 and speed_kmh < 160:
+                                    total_distance_km += dist_km
+                                    prev_loc = loc
+                                elif dist_km == 0:
+                                    prev_loc = loc
                             else:
                                 prev_loc = loc
 
-                        # Only update if we successfully calculated a distance
                         if total_distance_km > 0:
                             trip.actual_distance = total_distance_km
                     elif not locations:
-                        # If no telemetry, distance cannot be grounded
                         if trip.actual_distance is None:
                             trip.actual_distance = None
                 except Exception as e:

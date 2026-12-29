@@ -4,6 +4,7 @@ Abstracts interaction with Places APIs (e.g. Google Places API).
 """
 
 from contextlib import asynccontextmanager
+import math
 import httpx
 from typing import List, Optional, Any
 from config import settings
@@ -20,6 +21,23 @@ class LocationProviderError(RuntimeError):
         super().__init__(detail)
         self.detail = detail
         self.status_code = status_code
+
+
+def _is_valid_coord(lat: Any, lng: Any) -> Optional[tuple[float, float]]:
+    if lat is None or lng is None:
+        return None
+    try:
+        la = float(lat)
+        lo = float(lng)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(la) and math.isfinite(lo)):
+        return None
+    if not (-90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0):
+        return None
+    if abs(la) < 1e-6 and abs(lo) < 1e-6:
+        return None
+    return la, lo
 
 
 def sanitize_log_message(msg: Any, *secrets: Optional[str]) -> str:
@@ -192,11 +210,14 @@ class LocationProvider:
                     return None
                     
                 props = features[0].get("properties", {})
+                coords = _is_valid_coord(props.get("lat"), props.get("lon"))
+                if not coords:
+                    return None
                 return PlaceDetails(
                     place_id=place_id,
                     formatted_address=props.get("formatted", ""),
-                    lat=props.get("lat", 0.0),
-                    lng=props.get("lon", 0.0)
+                    lat=coords[0],
+                    lng=coords[1],
                 )
 
             # Google Places API (New) Details
@@ -213,15 +234,17 @@ class LocationProvider:
                 response = await client.get(url, headers=headers, params=params)
             response.raise_for_status()
             data = response.json()
-            
-            location = data.get("location", {})
+
+            location = data.get("location") or {}
+            coords = _is_valid_coord(location.get("latitude"), location.get("longitude"))
+            if not coords:
+                return None
             return PlaceDetails(
                 place_id=data.get("id", place_id),
                 formatted_address=data.get("formattedAddress", ""),
-                lat=location.get("latitude", 0.0),
-                lng=location.get("longitude", 0.0)
+                lat=coords[0],
+                lng=coords[1],
             )
-            return None
         except LocationProviderError:
             raise
         except httpx.HTTPStatusError as e:
@@ -274,4 +297,56 @@ class LocationProvider:
             return None
         except Exception as e:
             logger.error(f"Error in reverse geocoding: {sanitize_log_message(e, self.api_key)}")
+            return None
+
+    async def forward_geocode(self, address: str) -> Optional[PlaceDetails]:
+        """Resolve address text to validated coordinates using configured geocoding provider."""
+        query = (address or "").strip()
+        if len(query) < 2 or self.provider not in ["google", "geoapify"] or not self.api_key:
+            return None
+        try:
+            if self.provider == "geoapify":
+                url = "https://api.geoapify.com/v1/geocode/search"
+                params = {"text": query, "apiKey": self.api_key, "filter": "countrycode:in", "limit": 1}
+                async with self._client_ctx() as client:
+                    response = await client.get(url, params=params)
+                response.raise_for_status()
+                features = (response.json() or {}).get("features") or []
+                if not features:
+                    return None
+                props = features[0].get("properties") or {}
+                coords = _is_valid_coord(props.get("lat"), props.get("lon"))
+                if not coords:
+                    return None
+                return PlaceDetails(
+                    place_id=str(props.get("place_id") or query),
+                    formatted_address=str(props.get("formatted") or query),
+                    lat=coords[0],
+                    lng=coords[1],
+                )
+
+            url = "https://maps.googleapis.com/maps/api/geocode/json"
+            params = {"address": query, "region": "in", "key": self.api_key}
+            async with self._client_ctx() as client:
+                response = await client.get(url, params=params)
+            response.raise_for_status()
+            data = response.json() or {}
+            if str(data.get("status") or "").upper() != "OK":
+                return None
+            results = data.get("results") or []
+            if not results:
+                return None
+            first = results[0]
+            loc = (first.get("geometry") or {}).get("location") or {}
+            coords = _is_valid_coord(loc.get("lat"), loc.get("lng"))
+            if not coords:
+                return None
+            return PlaceDetails(
+                place_id=str(first.get("place_id") or query),
+                formatted_address=str(first.get("formatted_address") or query),
+                lat=coords[0],
+                lng=coords[1],
+            )
+        except Exception as e:
+            logger.warning("Forward geocode failed for '%s': %s", query, sanitize_log_message(e, self.api_key))
             return None

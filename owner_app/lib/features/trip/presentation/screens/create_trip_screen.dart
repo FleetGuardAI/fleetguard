@@ -31,10 +31,18 @@ class _CreateTripScreenState extends ConsumerState<CreateTripScreen> {
 
   double? _originLat;
   double? _originLng;
+  String? _originPlaceId;
+  String? _originAddress;
   double? _destLat;
   double? _destLng;
+  String? _destPlaceId;
+  String? _destAddress;
   List<Map<String, dynamic>> _originSuggestions = [];
   List<Map<String, dynamic>> _destSuggestions = [];
+  String? _originLookupError;
+  String? _destLookupError;
+  bool _suppressOriginSearch = false;
+  bool _suppressDestSearch = false;
   Timer? _debounce;
 
   int? _vehicleId;
@@ -61,19 +69,84 @@ class _CreateTripScreenState extends ConsumerState<CreateTripScreen> {
     super.dispose();
   }
 
+  bool _hasValidCoord(double? lat, double? lng) {
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite) {
+      return false;
+    }
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+    if (lat.abs() < 1e-6 && lng.abs() < 1e-6) return false;
+    return true;
+  }
+
+  void _onLocationTextChanged(String query, bool isOrigin) {
+    if (isOrigin && _suppressOriginSearch) {
+      _suppressOriginSearch = false;
+      return;
+    }
+    if (!isOrigin && _suppressDestSearch) {
+      _suppressDestSearch = false;
+      return;
+    }
+
+    setState(() {
+      if (isOrigin) {
+        _originLat = null;
+        _originLng = null;
+        _originPlaceId = null;
+        _originAddress = null;
+        _originLookupError = null;
+      } else {
+        _destLat = null;
+        _destLng = null;
+        _destPlaceId = null;
+        _destAddress = null;
+        _destLookupError = null;
+      }
+    });
+    _searchPlaces(query, isOrigin);
+  }
+
   void _searchPlaces(String query, bool isOrigin) {
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 350), () async {
-      final items =
-          await ref.read(ownerTripRepositoryProvider).autocompleteLocation(query);
-      if (!mounted) return;
+    if (query.trim().length < 2) {
       setState(() {
         if (isOrigin) {
-          _originSuggestions = items;
+          _originSuggestions = [];
+          _originLookupError = null;
         } else {
-          _destSuggestions = items;
+          _destSuggestions = [];
+          _destLookupError = null;
         }
       });
+      return;
+    }
+    _debounce = Timer(const Duration(milliseconds: 350), () async {
+      try {
+        final items =
+            await ref.read(ownerTripRepositoryProvider).autocompleteLocation(query);
+        if (!mounted) return;
+        setState(() {
+          if (isOrigin) {
+            _originSuggestions = items;
+            _originLookupError = null;
+          } else {
+            _destSuggestions = items;
+            _destLookupError = null;
+          }
+        });
+      } catch (e) {
+        if (!mounted) return;
+        final msg = e is ApiException ? e.message : ApiException.fromDio(e).message;
+        setState(() {
+          if (isOrigin) {
+            _originSuggestions = [];
+            _originLookupError = msg;
+          } else {
+            _destSuggestions = [];
+            _destLookupError = msg;
+          }
+        });
+      }
     });
   }
 
@@ -81,23 +154,84 @@ class _CreateTripScreenState extends ConsumerState<CreateTripScreen> {
     final placeId = place['place_id']?.toString();
     final desc = place['description']?.toString() ?? '';
     if (isOrigin) {
+      _suppressOriginSearch = true;
       _originCtrl.text = desc;
-      setState(() => _originSuggestions = []);
+      setState(() {
+        _originSuggestions = [];
+        _originLookupError = null;
+        _originLat = null;
+        _originLng = null;
+        _originPlaceId = null;
+        _originAddress = null;
+      });
     } else {
+      _suppressDestSearch = true;
       _destCtrl.text = desc;
-      setState(() => _destSuggestions = []);
+      setState(() {
+        _destSuggestions = [];
+        _destLookupError = null;
+        _destLat = null;
+        _destLng = null;
+        _destPlaceId = null;
+        _destAddress = null;
+      });
     }
-    if (placeId != null && placeId.isNotEmpty) {
-      final det =
-          await ref.read(ownerTripRepositoryProvider).getLocationDetails(placeId);
-      if (!mounted || det == null) return;
+
+    if (placeId == null || placeId.isEmpty) {
       setState(() {
         if (isOrigin) {
-          _originLat = (det['lat'] as num?)?.toDouble();
-          _originLng = (det['lng'] as num?)?.toDouble();
+          _originLookupError = 'Selected suggestion has no valid Place ID.';
         } else {
-          _destLat = (det['lat'] as num?)?.toDouble();
-          _destLng = (det['lng'] as num?)?.toDouble();
+          _destLookupError = 'Selected suggestion has no valid Place ID.';
+        }
+      });
+      return;
+    }
+
+    try {
+      final det =
+          await ref.read(ownerTripRepositoryProvider).getLocationDetails(placeId);
+      if (!mounted) return;
+      final lat = (det?['lat'] as num?)?.toDouble();
+      final lng = (det?['lng'] as num?)?.toDouble();
+      if (det == null || !_hasValidCoord(lat, lng)) {
+        setState(() {
+          if (isOrigin) {
+            _originLookupError = 'Could not resolve valid coordinates for origin.';
+          } else {
+            _destLookupError = 'Could not resolve valid coordinates for destination.';
+          }
+        });
+        return;
+      }
+
+      setState(() {
+        if (isOrigin) {
+          _originLat = lat;
+          _originLng = lng;
+          _originPlaceId = det['place_id']?.toString() ?? placeId;
+          _originAddress = det['formatted_address']?.toString() ?? desc;
+          _originLookupError = null;
+        } else {
+          _destLat = lat;
+          _destLng = lng;
+          _destPlaceId = det['place_id']?.toString() ?? placeId;
+          _destAddress = det['formatted_address']?.toString() ?? desc;
+          _destLookupError = null;
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e is ApiException ? e.message : ApiException.fromDio(e).message;
+      setState(() {
+        if (isOrigin) {
+          _originLat = null;
+          _originLng = null;
+          _originLookupError = msg;
+        } else {
+          _destLat = null;
+          _destLng = null;
+          _destLookupError = msg;
         }
       });
     }
@@ -110,12 +244,25 @@ class _CreateTripScreenState extends ConsumerState<CreateTripScreen> {
       );
       return;
     }
+    if (!_hasValidCoord(_originLat, _originLng) ||
+        !_hasValidCoord(_destLat, _destLng)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Pick valid origin and destination suggestions from the dropdown.'),
+        ),
+      );
+      return;
+    }
     setState(() => _evaluating = true);
     try {
       final resp =
           await ref.read(tripIntelligenceRepositoryProvider).evaluateTripIntelligence({
         'origin_location': _originCtrl.text.trim(),
         'destination_location': _destCtrl.text.trim(),
+        'origin_lat': _originLat,
+        'origin_lng': _originLng,
+        'destination_lat': _destLat,
+        'destination_lng': _destLng,
         if (_vehicleId != null) 'vehicle_id': _vehicleId,
         if (_driverId != null) 'driver_id': _driverId,
         if (double.tryParse(_revenueCtrl.text.trim()) != null)
@@ -140,6 +287,16 @@ class _CreateTripScreenState extends ConsumerState<CreateTripScreen> {
 
   Future<void> _submitTrip() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (!_hasValidCoord(_originLat, _originLng) ||
+        !_hasValidCoord(_destLat, _destLng)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select valid Origin and Destination suggestions so GPS coordinates are set.'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+      return;
+    }
     if (_submitting) return;
 
     setState(() => _submitting = true);
@@ -147,10 +304,14 @@ class _CreateTripScreenState extends ConsumerState<CreateTripScreen> {
       final payload = <String, dynamic>{
         'origin_location': _originCtrl.text.trim(),
         'destination_location': _destCtrl.text.trim(),
-        if (_originLat != null) 'origin_lat': _originLat,
-        if (_originLng != null) 'origin_lng': _originLng,
-        if (_destLat != null) 'destination_lat': _destLat,
-        if (_destLng != null) 'destination_lng': _destLng,
+        'origin_lat': _originLat,
+        'origin_lng': _originLng,
+        if (_originPlaceId != null) 'origin_place_id': _originPlaceId,
+        if (_originAddress != null) 'origin_address': _originAddress,
+        'destination_lat': _destLat,
+        'destination_lng': _destLng,
+        if (_destPlaceId != null) 'destination_place_id': _destPlaceId,
+        if (_destAddress != null) 'destination_address': _destAddress,
         if (_vehicleId != null) 'vehicle_id': _vehicleId,
         if (_driverId != null) 'driver_id': _driverId,
         if (_customerNameCtrl.text.trim().isNotEmpty)
@@ -219,11 +380,25 @@ class _CreateTripScreenState extends ConsumerState<CreateTripScreen> {
                       labelText: 'Origin City / Loading Point *',
                       prefixIcon: Icon(Icons.my_location_rounded),
                     ),
-                    onChanged: (v) => _searchPlaces(v, true),
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Origin location required'
-                        : null,
+                    onChanged: (v) => _onLocationTextChanged(v, true),
+                    validator: (v) {
+                      if (v == null || v.trim().isEmpty) {
+                        return 'Origin location required';
+                      }
+                      if (!_hasValidCoord(_originLat, _originLng)) {
+                        return 'Select an origin suggestion to resolve coordinates';
+                      }
+                      return null;
+                    },
                   ),
+                  if (_originLookupError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        _originLookupError!,
+                        style: const TextStyle(color: AppColors.error, fontSize: 12),
+                      ),
+                    ),
                   if (_originSuggestions.isNotEmpty)
                     _SuggestionsBox(
                       items: _originSuggestions,
@@ -236,11 +411,25 @@ class _CreateTripScreenState extends ConsumerState<CreateTripScreen> {
                       labelText: 'Destination City / Unloading Point *',
                       prefixIcon: Icon(Icons.location_on_outlined),
                     ),
-                    onChanged: (v) => _searchPlaces(v, false),
-                    validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Destination location required'
-                        : null,
+                    onChanged: (v) => _onLocationTextChanged(v, false),
+                    validator: (v) {
+                      if (v == null || v.trim().isEmpty) {
+                        return 'Destination location required';
+                      }
+                      if (!_hasValidCoord(_destLat, _destLng)) {
+                        return 'Select a destination suggestion to resolve coordinates';
+                      }
+                      return null;
+                    },
                   ),
+                  if (_destLookupError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        _destLookupError!,
+                        style: const TextStyle(color: AppColors.error, fontSize: 12),
+                      ),
+                    ),
                   if (_destSuggestions.isNotEmpty)
                     _SuggestionsBox(
                       items: _destSuggestions,

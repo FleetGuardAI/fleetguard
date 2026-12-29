@@ -177,7 +177,8 @@ class TraccarService:
         else:
             dt = datetime.now(timezone.utc)
 
-        # Speed: Traccar sends knots -> convert to km/h
+        # Speed: Traccar sends knots -> parse_forward_payload exposes km/h with speed_unit='km/h'
+        # so ingestion converts to canonical m/s before persistence.
         speed_val = pos.get("speed")
         speed_kmh = float(speed_val) * 1.852 if speed_val is not None else None
 
@@ -209,7 +210,8 @@ class TraccarService:
                 "protocol": pos.get("protocol"),
                 "attributes": attrs,
                 "altitude": pos.get("altitude"),
-                "raw_speed_knots": speed_val
+                "raw_speed_knots": speed_val,
+                "speed_unit": "km/h",
             }
         )
 
@@ -266,7 +268,7 @@ class TraccarService:
                     
                     sp = pos.get("speed")
                     if sp is not None:
-                        asset.last_known_speed = round(float(sp) * 1.852, 2)
+                        asset.last_known_speed = round(float(sp) * 1.852 / 3.6, 3)
                         
                     course = pos.get("course")
                     if course is not None:

@@ -146,4 +146,107 @@ describe('LocationAutocomplete', () => {
 
     expect(input.value).toBe('');
   });
+
+  it('rejects coordinate-less place details, keeps lookupError visible outside dropdown, and clears coords on manual edit', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchFields = vi.fn().mockRejectedValue(new Error('Places details 403'));
+    const validFetchFields = vi.fn().mockResolvedValue({});
+
+    mockPlacesLib = {
+      AutocompleteSessionToken: class MockToken {},
+      AutocompleteSuggestion: {
+        fetchAutocompleteSuggestions: vi.fn().mockResolvedValue({
+          suggestions: [
+            {
+              placePrediction: {
+                placeId: 'pid-bad',
+                text: { toString: () => 'Broken Place, India' },
+                mainText: { toString: () => 'Broken Place' },
+                secondaryText: { toString: () => 'India' },
+                toPlace: () => ({ fetchFields }),
+              },
+            },
+            {
+              placePrediction: {
+                placeId: 'pid-good',
+                text: { toString: () => 'Jaipur, Rajasthan, India' },
+                mainText: { toString: () => 'Jaipur' },
+                secondaryText: { toString: () => 'Rajasthan, India' },
+                toPlace: () => ({
+                  id: 'pid-good',
+                  formattedAddress: 'Jaipur, Rajasthan, India',
+                  location: { lat: () => 26.9124, lng: () => 75.7873 },
+                  fetchFields: validFetchFields,
+                }),
+              },
+            },
+          ],
+        }),
+      },
+    };
+
+    const handleChange = vi.fn();
+    render(
+      <LocationAutocomplete
+        value={null}
+        onChange={handleChange}
+        placeholder="Search origin..."
+      />
+    );
+
+    const input = screen.getByPlaceholderText('Search origin...');
+    fireEvent.change(input, { target: { value: 'ja' } });
+
+    await waitFor(() => {
+      expect(screen.getByText('Broken Place')).toBeInTheDocument();
+    });
+
+    // Clicking failed place closes dropdown, calls onChange(null) (NOT without coords), and shows visible alert
+    fireEvent.click(screen.getByText('Broken Place'));
+    await waitFor(() => {
+      expect(handleChange).toHaveBeenCalledWith(null);
+      expect(screen.getByRole('alert')).toHaveTextContent('Places details 403');
+    });
+    expect(handleChange).not.toHaveBeenCalledWith(
+      expect.objectContaining({ place_id: 'pid-bad' })
+    );
+
+    // Selecting valid place succeeds, then manual text edit clears lat/lng/place_id
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'jaip' } });
+    await waitFor(() => {
+      expect(screen.getByText('Jaipur')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Jaipur'));
+    await waitFor(() => {
+      expect(handleChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ place_id: 'pid-good', lat: 26.9124, lng: 75.7873 })
+      );
+    });
+
+    // Simulate parent passing selected value and user typing a manual edit -> clears coords
+    const { rerender } = render(
+      <LocationAutocomplete
+        value={{
+          place_id: 'pid-good',
+          description: 'Jaipur, Rajasthan, India',
+          lat: 26.9124,
+          lng: 75.7873,
+        }}
+        onChange={handleChange}
+        placeholder="Edit origin..."
+      />
+    );
+    const editInput = screen.getByPlaceholderText('Edit origin...');
+    fireEvent.change(editInput, { target: { value: 'Jaipur Custom' } });
+    expect(handleChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        description: 'Jaipur Custom',
+        lat: null,
+        lng: null,
+        place_id: null,
+      })
+    );
+    consoleSpy.mockRestore();
+  });
 });

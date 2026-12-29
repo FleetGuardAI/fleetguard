@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import { useToast } from '@/components/ui/Toast';
 import { cn } from '@/utils/cn';
+import { classifyGpsFreshness, isValidCoord } from '@/utils/coords';
 import { useLanguage } from '@/i18n/LanguageContext';
 import { getDashboardData, getFleetHealth, getUpcomingAlerts } from '@/api/dashboardApi';
 import { getLiveTracking } from '@/api/telematicsApi';
@@ -179,48 +180,79 @@ export default function DashboardOverview() {
     if (
       message?.type !== 'location_update' ||
       message.driver_id == null ||
-      message.latitude == null ||
-      message.longitude == null ||
       !Number.isFinite(Number(message.driver_id)) ||
-      !Number.isFinite(Number(message.latitude)) ||
-      !Number.isFinite(Number(message.longitude)) ||
-      Number(message.latitude) < -90 ||
-      Number(message.latitude) > 90 ||
-      Number(message.longitude) < -180 ||
-      Number(message.longitude) > 180
+      !isValidCoord(message.latitude, message.longitude)
     ) {
       return;
     }
 
     const timestamp = message.last_updated || message.received_at;
     const updateTime = Date.parse(timestamp);
-    if (!Number.isFinite(updateTime)) return;
+    if (!Number.isFinite(updateTime) || updateTime > Date.now() + 2 * 60 * 1000) return;
 
-    setLiveTrucks((current) =>
-      current.map((truck) => {
+    const speed =
+      message.speed != null && Number.isFinite(Number(message.speed))
+        ? Number(message.speed)
+        : null;
+    const speedKmh =
+      message.speed_kmh != null && Number.isFinite(Number(message.speed_kmh))
+        ? Number(message.speed_kmh)
+        : speed === null
+        ? null
+        : Math.round(speed * 36) / 10;
+
+    setLiveTrucks((current) => {
+      let found = false;
+      const updated = current.map((truck) => {
         if (String(truck.id) !== String(message.driver_id)) return truck;
+        found = true;
         const currentTime = Date.parse(truck.lastUpdate || '');
         if (Number.isFinite(currentTime) && currentTime > updateTime) return truck;
-        const speed =
-          message.speed != null && Number.isFinite(Number(message.speed))
-            ? Number(message.speed)
-            : null;
         const dutyStatus = message.duty_status ?? truck.duty_status;
         return {
           ...truck,
+          driver_name: message.driver_name ?? truck.driver_name,
+          vehicle_id: message.vehicle_id ?? truck.vehicle_id,
+          vehicle_registration: message.vehicle_registration ?? truck.vehicle_registration,
           lat: Number(message.latitude),
           lng: Number(message.longitude),
           speed,
-          speed_kmh: speed === null ? null : Math.round(speed * 36) / 10,
+          speed_kmh: speedKmh,
           heading: message.heading ?? truck.heading,
           battery: message.battery_percent ?? truck.battery,
           trip_id: message.trip_id ?? truck.trip_id,
           duty_status: dutyStatus,
           status: dutyStatus === 'ON_DUTY' ? 'active' : dutyStatus ? 'idle' : truck.status,
           lastUpdate: timestamp,
+          freshness_status: message.freshness_status || classifyGpsFreshness(timestamp),
         };
-      }),
-    );
+      });
+
+      if (!found) {
+        const dutyStatus = message.duty_status ?? null;
+        return [
+          ...updated,
+          {
+            id: Number(message.driver_id),
+            driver_name: message.driver_name || `Driver #${message.driver_id}`,
+            vehicle_id: message.vehicle_id ?? null,
+            vehicle_registration: message.vehicle_registration ?? null,
+            lat: Number(message.latitude),
+            lng: Number(message.longitude),
+            speed,
+            speed_kmh: speedKmh,
+            heading: message.heading ?? null,
+            battery: message.battery_percent ?? null,
+            trip_id: message.trip_id ?? null,
+            duty_status: dutyStatus,
+            status: dutyStatus === 'ON_DUTY' ? 'active' : dutyStatus ? 'idle' : 'unknown',
+            lastUpdate: timestamp,
+            freshness_status: message.freshness_status || classifyGpsFreshness(timestamp),
+          },
+        ];
+      }
+      return updated;
+    });
     setTrackingError(null);
   }, []);
 

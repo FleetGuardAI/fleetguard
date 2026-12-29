@@ -123,15 +123,22 @@ class TelemetryResolver:
                     age_mins = (now_utc - c_ts).total_seconds() / 60.0
                     offline_limit = asset.offline_threshold_minutes or 15
 
-                    if str(asset.connection_status).upper() in ("DISCONNECTED", "ERROR"):
+                    if age_mins < -2.0:
+                        last_telemetry_at = None
+                        telemetry_status = TelemetryStatus.DISCONNECTED.value
+                        telemetry_message = "Rejected future telemetry timestamp"
+                    elif str(asset.connection_status).upper() in ("DISCONNECTED", "ERROR"):
                         telemetry_status = TelemetryStatus.DISCONNECTED.value
                         telemetry_message = f"Hardware disconnected (last seen {cls.format_time_ago(c_ts, now_utc)})"
                     elif age_mins <= offline_limit:
                         telemetry_status = TelemetryStatus.CONNECTED.value
                         telemetry_message = f"Live GPS tracking active ({cls.format_time_ago(c_ts, now_utc)})"
-                    else:
+                    elif age_mins <= 24 * 60:
                         telemetry_status = TelemetryStatus.STALE.value
                         telemetry_message = f"Last location received {cls.format_time_ago(c_ts, now_utc)}"
+                    else:
+                        telemetry_status = TelemetryStatus.DISCONNECTED.value
+                        telemetry_message = f"Hardware offline (last seen {cls.format_time_ago(c_ts, now_utc)})"
                 else:
                     telemetry_status = TelemetryStatus.PENDING.value
                     telemetry_message = "Device installed, awaiting first satellite fix"
@@ -152,12 +159,19 @@ class TelemetryResolver:
                     last_telemetry_at = p_ts.isoformat()
                     age_mins = (now_utc - p_ts).total_seconds() / 60.0
 
-                    if age_mins <= 15:
+                    if age_mins < -2.0:
+                        last_telemetry_at = None
+                        telemetry_status = TelemetryStatus.DISCONNECTED.value
+                        telemetry_message = "Rejected future telemetry timestamp"
+                    elif age_mins <= 15:
                         telemetry_status = TelemetryStatus.CONNECTED.value
                         telemetry_message = f"Driver App active ({cls.format_time_ago(p_ts, now_utc)})"
-                    else:
+                    elif age_mins <= 24 * 60:
                         telemetry_status = TelemetryStatus.STALE.value
                         telemetry_message = f"Driver App signal lost {cls.format_time_ago(p_ts, now_utc)}"
+                    else:
+                        telemetry_status = TelemetryStatus.DISCONNECTED.value
+                        telemetry_message = f"Driver App offline (last seen {cls.format_time_ago(p_ts, now_utc)})"
                 else:
                     telemetry_status = TelemetryStatus.STALE.value
                     telemetry_message = "Driver App registered, no recent location"

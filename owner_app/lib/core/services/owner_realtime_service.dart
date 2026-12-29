@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -33,21 +35,34 @@ final ownerRealtimeServiceProvider = Provider<OwnerRealtimeService>((ref) {
 
 class OwnerRealtimeService with WidgetsBindingObserver {
   final Ref _ref;
+  final Future<String?> Function()? _refreshTokenFn;
+  final WebSocketChannel Function(Uri uri)? _channelBuilder;
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
   Timer? _pingTimer;
+  Timer? _pongTimeoutTimer;
   Timer? _reconnectTimer;
   bool _disposed = false;
   bool _started = false;
   bool _observerAttached = false;
+  bool _needsTokenRefresh = false;
+  bool _awaitingPong = false;
   int _reconnectAttempts = 0;
+
+  @visibleForTesting
+  int get reconnectAttempts => _reconnectAttempts;
 
   final StreamController<Map<String, dynamic>> _eventsController =
       StreamController<Map<String, dynamic>>.broadcast();
 
   Stream<Map<String, dynamic>> get events => _eventsController.stream;
 
-  OwnerRealtimeService(this._ref);
+  OwnerRealtimeService(
+    this._ref, {
+    Future<String?> Function()? refreshTokenFn,
+    WebSocketChannel Function(Uri uri)? channelBuilder,
+  })  : _refreshTokenFn = refreshTokenFn,
+        _channelBuilder = channelBuilder;
 
   Future<void> start() async {
     if (_disposed) return;
@@ -77,7 +92,10 @@ class OwnerRealtimeService with WidgetsBindingObserver {
   void stop() {
     _started = false;
     _reconnectAttempts = 0;
+    _needsTokenRefresh = false;
+    _awaitingPong = false;
     _pingTimer?.cancel();
+    _pongTimeoutTimer?.cancel();
     _reconnectTimer?.cancel();
     _sub?.cancel();
     _channel?.sink.close();
@@ -97,10 +115,48 @@ class OwnerRealtimeService with WidgetsBindingObserver {
         state == AppLifecycleState.detached) {
       _ref.read(ownerAppForegroundProvider.notifier).state = false;
       _pingTimer?.cancel();
+      _pongTimeoutTimer?.cancel();
       _reconnectTimer?.cancel();
       _sub?.cancel();
       _channel?.sink.close();
       _channel = null;
+    }
+  }
+
+  Future<String?> _refreshAccessToken() async {
+    if (_refreshTokenFn != null) {
+      return await _refreshTokenFn!();
+    }
+    try {
+      final refreshToken = await SecureStorage.getRefreshToken();
+      if (refreshToken == null || refreshToken.isEmpty) {
+        return null;
+      }
+      final refreshDio = Dio(
+        BaseOptions(
+          baseUrl: AppConfig.normalizedApiBaseUrl,
+          connectTimeout: const Duration(seconds: 20),
+          receiveTimeout: const Duration(seconds: 20),
+        ),
+      );
+      final response = await refreshDio.post(
+        '/api/v1/auth/refresh',
+        data: {'refresh_token': refreshToken},
+      );
+      final data = response.data;
+      if (data is Map && data['access_token'] != null) {
+        final newAccess = data['access_token'].toString();
+        await SecureStorage.setAccessToken(newAccess);
+        final newRefresh = data['refresh_token']?.toString();
+        if (newRefresh != null && newRefresh.isNotEmpty) {
+          await SecureStorage.setRefreshToken(newRefresh);
+        }
+        return newAccess;
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[OwnerRealtime] Token refresh failed: $e');
+      return null;
     }
   }
 
@@ -109,7 +165,20 @@ class OwnerRealtimeService with WidgetsBindingObserver {
     if (!_ref.read(ownerAppForegroundProvider)) return;
 
     try {
-      final token = await SecureStorage.getAccessToken();
+      var token = await SecureStorage.getAccessToken();
+      if (_needsTokenRefresh || token == null || token.isEmpty) {
+        final refreshed = await _refreshAccessToken();
+        if (refreshed != null && refreshed.isNotEmpty) {
+          token = refreshed;
+          _needsTokenRefresh = false;
+        } else if (token == null || token.isEmpty || _needsTokenRefresh) {
+          _ref.read(ownerConnectionLostProvider.notifier).state = true;
+          stop();
+          await SecureStorage.clearAuth();
+          _ref.read(authStateProvider.notifier).state = false;
+          return;
+        }
+      }
       if (token == null || token.isEmpty) return;
 
       String? companyId = (await SecureStorage.getCompanyId())?.toString();
@@ -126,21 +195,48 @@ class OwnerRealtimeService with WidgetsBindingObserver {
         '${AppConfig.wsBaseUrl}/api/v1/ws/fleet/$companyId?token=$token',
       );
 
+      _pingTimer?.cancel();
+      _pongTimeoutTimer?.cancel();
+      _awaitingPong = false;
       await _sub?.cancel();
       await _channel?.sink.close();
-      _channel = WebSocketChannel.connect(uri);
-      _ref.read(ownerConnectionLostProvider.notifier).state = false;
-      _reconnectAttempts = 0;
+      _channel = _channelBuilder != null
+          ? _channelBuilder!(uri)
+          : WebSocketChannel.connect(uri);
 
-      _pingTimer?.cancel();
       _pingTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+        if (_disposed || !_started) return;
         try {
+          _awaitingPong = true;
           _channel?.sink.add(jsonEncode({'type': 'ping'}));
-        } catch (_) {}
+          _pongTimeoutTimer?.cancel();
+          _pongTimeoutTimer = Timer(const Duration(seconds: 15), () {
+            if (_disposed || !_started || !_awaitingPong) return;
+            debugPrint('[OwnerRealtime] Ping/pong timeout — closing stale socket');
+            _awaitingPong = false;
+            _pingTimer?.cancel();
+            _sub?.cancel();
+            _channel?.sink.close();
+            _channel = null;
+            _ref.read(ownerConnectionLostProvider.notifier).state = true;
+            _scheduleReconnect();
+          });
+        } catch (_) {
+          _ref.read(ownerConnectionLostProvider.notifier).state = true;
+          _scheduleReconnect();
+        }
       });
 
       _sub = _channel!.stream.listen(
         (raw) {
+          // Handshake/frame received cleanly: now reset reconnect counter & connection-lost flag
+          _awaitingPong = false;
+          _pongTimeoutTimer?.cancel();
+          _reconnectAttempts = 0;
+          _needsTokenRefresh = false;
+          if (_ref.read(ownerConnectionLostProvider)) {
+            _ref.read(ownerConnectionLostProvider.notifier).state = false;
+          }
           try {
             final msg = jsonDecode(raw.toString());
             if (msg is Map) {
@@ -149,15 +245,28 @@ class OwnerRealtimeService with WidgetsBindingObserver {
           } catch (_) {}
         },
         onError: (_) {
+          _pingTimer?.cancel();
+          _pongTimeoutTimer?.cancel();
+          _awaitingPong = false;
+          _needsTokenRefresh = true;
           _ref.read(ownerConnectionLostProvider.notifier).state = true;
           _scheduleReconnect();
         },
         onDone: () {
+          _pingTimer?.cancel();
+          _pongTimeoutTimer?.cancel();
+          _awaitingPong = false;
+          if (_channel?.closeCode == 1008) {
+            _needsTokenRefresh = true;
+          }
+          _ref.read(ownerConnectionLostProvider.notifier).state = true;
           _scheduleReconnect();
         },
       );
     } catch (e) {
       debugPrint('[OwnerRealtime] WebSocket connect error: $e');
+      _pingTimer?.cancel();
+      _pongTimeoutTimer?.cancel();
       _ref.read(ownerConnectionLostProvider.notifier).state = true;
       _scheduleReconnect();
     }
@@ -211,6 +320,7 @@ class OwnerRealtimeService with WidgetsBindingObserver {
       WidgetsBinding.instance.removeObserver(this);
     }
     _pingTimer?.cancel();
+    _pongTimeoutTimer?.cancel();
     _reconnectTimer?.cancel();
     _sub?.cancel();
     _channel?.sink.close();

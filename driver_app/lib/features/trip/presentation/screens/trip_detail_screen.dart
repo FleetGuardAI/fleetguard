@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/config/theme/app_colors.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../../core/services/location_service.dart';
 import '../../../../core/widgets/vahan_widgets.dart';
 import '../../../dashboard/presentation/providers/dashboard_providers.dart';
 import '../../data/trip_repository.dart';
@@ -71,7 +72,13 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
     await _runAction(() async {
       final repo = ref.read(tripRepositoryProvider);
       await repo.uploadTripStartSelfie(widget.tripId, File(image.path));
-      await repo.startTrip(widget.tripId);
+      final startedTrip = await repo.startTrip(widget.tripId);
+      final rawVid = startedTrip['vehicle_id'];
+      final vehicleId = rawVid is int ? rawVid : int.tryParse(rawVid?.toString() ?? '');
+      await LocationService.setActiveTripContext(
+        tripId: startedTrip['trip_id']?.toString() ?? widget.tripId.toString(),
+        vehicleId: vehicleId,
+      );
       if (mounted) {
         context.push('/trip/${widget.tripId}/active');
       }
@@ -155,7 +162,10 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
     );
     if (!confirmed || !mounted) return;
     await _runAction(
-      () => ref.read(tripRepositoryProvider).completeTrip(widget.tripId),
+      () async {
+        await ref.read(tripRepositoryProvider).completeTrip(widget.tripId);
+        await LocationService.setActiveTripContext(tripId: null, vehicleId: null);
+      },
       successMessage: 'Trip marked as COMPLETED.',
     );
   }

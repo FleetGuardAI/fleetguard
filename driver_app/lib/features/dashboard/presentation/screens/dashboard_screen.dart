@@ -123,9 +123,31 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       final duty = (profile['duty_status'] ?? 'OFF_DUTY')
           .toString()
           .toUpperCase();
-      final hasActiveTrip = trips.any(
-        (t) =>
-            t is Map && t['status']?.toString().toUpperCase() == 'IN_PROGRESS',
+      Map<String, dynamic>? activeTrip;
+      for (final t in trips) {
+        if (t is Map) {
+          final st = t['status']?.toString().toUpperCase();
+          if (st == 'IN_PROGRESS' || st == 'PAUSED' || st == 'DELAYED' || st == 'ON_HOLD') {
+            activeTrip = Map<String, dynamic>.from(t);
+            break;
+          }
+        }
+      }
+      final hasActiveTrip = activeTrip != null;
+      int? activeVehicleId = activeTrip?['vehicle_id'] is int
+          ? activeTrip!['vehicle_id'] as int
+          : int.tryParse(activeTrip?['vehicle_id']?.toString() ?? '');
+      if (activeVehicleId == null) {
+        try {
+          final assignedVeh = await ref.read(assignedVehicleProvider.future);
+          activeVehicleId = assignedVeh['id'] is int
+              ? assignedVeh['id'] as int
+              : int.tryParse(assignedVeh['id']?.toString() ?? '');
+        } catch (_) {}
+      }
+      await LocationService.setActiveTripContext(
+        tripId: activeTrip?['trip_id']?.toString() ?? activeTrip?['id']?.toString(),
+        vehicleId: activeVehicleId,
       );
       _lastDutyStatus = duty;
       await SecureStorage.setDutyStatus(duty);

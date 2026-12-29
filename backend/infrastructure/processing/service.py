@@ -10,6 +10,7 @@ from typing import Callable
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
+from database import bind_session_tenant
 from infrastructure.processing.domain_router import DomainRouter
 from models.operational_event import OperationalEvent, EventType
 from schemas.operational_event import OperationalEventCreate, EntityType, CaptureMethod
@@ -43,6 +44,9 @@ class ProcessingService:
         start_time = time.perf_counter()
         
         async with SqlAlchemyUnitOfWork(self.db_session_factory) as uow:
+            if company_id is not None:
+                await bind_session_tenant(uow.session, company_id)
+
             # 1. Fetch original ORM event (tenant-scoped when company_id is supplied)
             orm_event = await uow.repositories.operational_event.get_event_by_id(
                 original_event_id, company_id=company_id
@@ -52,6 +56,7 @@ class ProcessingService:
                 logger.error(f"Cannot process: Original event {original_event_id} not found for company {company_id}.")
                 return
             effective_company_id = company_id or orm_event.company_id
+            await bind_session_tenant(uow.session, effective_company_id)
                 
             # Create Processing Record for tracking DB state
             record = await uow.repositories.processing.create_record(
@@ -62,6 +67,7 @@ class ProcessingService:
 
         # 2. Main Processing Transaction
         async with SqlAlchemyUnitOfWork(self.db_session_factory) as uow:
+            await bind_session_tenant(uow.session, effective_company_id)
             from infrastructure.idempotency.service import IdempotencyService
             idempotency_service = IdempotencyService(uow)
             
@@ -142,6 +148,7 @@ class ProcessingService:
         final_status = ProcessingStatus.FAILED if has_failure else ProcessingStatus.COMPLETED
 
         async with SqlAlchemyUnitOfWork(self.db_session_factory) as final_uow:
+            await bind_session_tenant(final_uow.session, effective_company_id)
             event_service = self.event_service_factory(final_uow)
             
             # Build structured ProcessingResult

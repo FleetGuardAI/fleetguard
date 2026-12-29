@@ -23,6 +23,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { cn } from '@/utils/cn';
+import { classifyGpsFreshness, isValidCoord } from '@/utils/coords';
 import { DEFAULT_INDIA_CENTER } from '@/config/maps';
 import {
   GoogleBoundsFitter,
@@ -51,9 +52,20 @@ import { PlaybackControls } from '../tracking/PlaybackControls';
 import { TripAnalyticsDrawer } from '../tracking/TripAnalyticsDrawer';
 
 function LiveTruckPin({ truck, isSelected }) {
-  const isMoving = truck.status === 'moving' || (truck.speed && truck.speed > 0);
-  const bg = isMoving ? '#059669' : '#64748B';
+  const freshness = truck.freshness_status || classifyGpsFreshness(truck.lastUpdate);
+  const speedKmh = truck.speed_kmh ?? (truck.speed != null ? Math.round(truck.speed * 3.6 * 10) / 10 : null);
+  const isMoving = truck.status === 'active' || (speedKmh != null && speedKmh > 0);
+  const bg =
+    freshness === 'OFFLINE'
+      ? '#64748B'
+      : freshness === 'STALE'
+      ? '#D97706'
+      : isMoving
+      ? '#059669'
+      : '#0284C7';
+  const badgeText = freshness === 'LIVE' ? (truck.status === 'idle' && !isMoving ? 'IDLE' : 'LIVE') : freshness;
   const heading = Number.isFinite(truck.heading) ? truck.heading : 0;
+  const regLabel = truck.vehicle_registration || truck.driver_name || truck.id;
 
   return (
     <div
@@ -63,7 +75,7 @@ function LiveTruckPin({ truck, isSelected }) {
         alignItems: 'center',
         cursor: 'pointer',
       }}
-      title={`${truck.driver_name || truck.id}${truck.speed > 0 ? ` • ${truck.speed} km/h` : ''}`}
+      title={`${regLabel} • ${badgeText}${speedKmh > 0 ? ` • ${speedKmh} km/h` : ''}`}
     >
       <div
         style={{
@@ -91,7 +103,8 @@ function LiveTruckPin({ truck, isSelected }) {
         >
           ▲
         </span>
-        <span>{truck.vehicle_plate || truck.driver_name || truck.id}</span>
+        <span>{regLabel}</span>
+        <span style={{ opacity: 0.9, fontSize: '9px' }}>• {badgeText}</span>
       </div>
       <div
         style={{
@@ -132,15 +145,7 @@ export function FleetMap({
 
   const validLiveTrucks = useMemo(
     () =>
-      (trucks || []).filter(
-        (truck) =>
-          Number.isFinite(truck.lat) &&
-          Number.isFinite(truck.lng) &&
-          truck.lat >= -90 &&
-          truck.lat <= 90 &&
-          truck.lng >= -180 &&
-          truck.lng <= 180
-      ),
+      (trucks || []).filter((truck) => isValidCoord(truck.lat, truck.lng)),
     [trucks]
   );
 
@@ -411,7 +416,7 @@ export function FleetMap({
         const params = {
           start_time: dateRange?.startTime ? dateRange.startTime.toISOString() : undefined,
           end_time: dateRange?.endTime ? dateRange.endTime.toISOString() : undefined,
-          downsample: 600,
+          downsample_max: 600,
         };
         const [locRes, anRes] = await Promise.all([
           getDriverLocations(driverId, params, signal).catch((e) => {
@@ -432,7 +437,9 @@ export function FleetMap({
 
       if (signal.aborted || currentReqId !== telemetryRequestIdRef.current) return;
 
-      const points = locData?.points || [];
+      const points = (locData?.points || []).filter((p) =>
+        isValidCoord(p?.latitude, p?.longitude)
+      );
       setLocations(points);
       setGaps(locData?.gaps || []);
       setStops(locData?.stops || []);
@@ -552,7 +559,7 @@ export function FleetMap({
   const boundsPoints = useMemo(() => {
     if (isExpanded && locations.length > 0) {
       return locations
-        .filter((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude))
+        .filter((p) => isValidCoord(p?.latitude, p?.longitude))
         .map((p) => ({ lat: p.latitude, lng: p.longitude }));
     }
     return validLiveTrucks.map((t) => ({ lat: t.lat, lng: t.lng }));
@@ -604,13 +611,17 @@ export function FleetMap({
 
   const fallbackRows = useMemo(
     () =>
-      validLiveTrucks.map((t) => ({
-        id: t.id,
-        label: t.vehicle_plate || t.driver_name || `Truck #${t.id}`,
-        lat: t.lat,
-        lng: t.lng,
-        status: t.speed > 0 ? `${Math.round(t.speed)} km/h (Moving)` : 'Stationary',
-      })),
+      validLiveTrucks.map((t) => {
+        const freshness = t.freshness_status || classifyGpsFreshness(t.lastUpdate);
+        const spdKmh = t.speed_kmh ?? (t.speed != null ? Math.round(t.speed * 3.6 * 10) / 10 : null);
+        return {
+          id: t.id,
+          label: t.vehicle_registration || t.driver_name || `Truck #${t.id}`,
+          lat: t.lat,
+          lng: t.lng,
+          status: `${freshness}${spdKmh > 0 ? ` • ${Math.round(spdKmh)} km/h` : t.status === 'idle' ? ' • Idle' : ''}`,
+        };
+      }),
     [validLiveTrucks]
   );
 
@@ -652,10 +663,10 @@ export function FleetMap({
                   <Users className="w-3.5 h-3.5 text-slate-400" />
                   <span>{selectedDriver.name}</span>
                 </div>
-                {selectedDriver.vehicle_plate && (
+                {(selectedDriver.vehicle_registration || selectedDriver.vehicle_plate) && (
                   <div className="flex items-center gap-1.5 text-xs font-mono font-semibold text-slate-700 bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200">
                     <Truck className="w-3.5 h-3.5 text-slate-400" />
-                    <span>{selectedDriver.vehicle_plate}</span>
+                    <span>{selectedDriver.vehicle_registration || selectedDriver.vehicle_plate}</span>
                   </div>
                 )}
               </div>
@@ -873,13 +884,14 @@ export function FleetMap({
                 >
                   <div className="text-center px-1 py-0.5">
                     <p className="text-xs font-semibold text-slate-800 m-0">
-                      {hoveredTruck.driver_name || hoveredTruck.id}
+                      {hoveredTruck.vehicle_registration || hoveredTruck.driver_name || hoveredTruck.id}
                     </p>
-                    {hoveredTruck.speed > 0 && (
-                      <p className="text-[10px] text-slate-500 m-0">
-                        {hoveredTruck.speed} km/h
-                      </p>
-                    )}
+                    <p className="text-[10px] text-slate-500 m-0">
+                      {hoveredTruck.freshness_status || classifyGpsFreshness(hoveredTruck.lastUpdate)}
+                      {(hoveredTruck.speed_kmh ?? hoveredTruck.speed) > 0
+                        ? ` • ${hoveredTruck.speed_kmh ?? hoveredTruck.speed} km/h`
+                        : ''}
+                    </p>
                     <p className="text-[10px] text-brand-600 font-medium m-0 mt-0.5">
                       Click Expand for GPS History
                     </p>
@@ -1024,8 +1036,7 @@ export function FleetMap({
 
               {/* EXPANDED MODE: Playback Marker */}
               {isExpanded &&
-                currentPlaybackPoint?.latitude &&
-                currentPlaybackPoint?.longitude && (
+                isValidCoord(currentPlaybackPoint?.latitude, currentPlaybackPoint?.longitude) && (
                   <AdvancedMarker
                     position={{
                       lat: currentPlaybackPoint.latitude,
@@ -1393,7 +1404,7 @@ export function FleetMap({
               if (idx >= 0) setPlaybackIndex(idx);
             }}
             driverName={selectedDriver?.name}
-            vehiclePlate={selectedDriver?.vehicle_plate}
+            vehiclePlate={selectedDriver?.vehicle_registration || selectedDriver?.vehicle_plate}
             activeTrip={selectedTrip}
           />
         )}

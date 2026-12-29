@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional, Tuple
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,6 +52,7 @@ ALLOWED_GEOCODE_EVENTS = frozenset({
 })
 
 GEOCODE_CACHE_TTL_SECONDS = 30 * 24 * 3600  # 30 days
+NEGATIVE_GEOCODE_CACHE_TTL_SECONDS = 300  # 5 minutes short TTL for ZERO_RESULTS only
 STALE_FALLBACK_TTL_SECONDS = 7 * 24 * 3600  # 7 days
 
 
@@ -61,6 +62,10 @@ class DisallowedGeocodeEventError(ValueError):
 
 class MapsQuotaExceededError(RuntimeError):
     """Raised internally when Google Maps returns HTTP 429 or RESOURCE_EXHAUSTED."""
+
+
+class MapsProviderError(RuntimeError):
+    """Raised when upstream Google Maps returns a non-OK status (e.g. REQUEST_DENIED)."""
 
 
 @dataclass
@@ -222,14 +227,33 @@ class GoogleMapsProvider(BaseMapsProvider):
 
         response.raise_for_status()
         data = data or {}
+        status_str = str(data.get("status") or "").strip().upper()
+        if status_str == "ZERO_RESULTS":
+            return {
+                "formatted_address": None,
+                "city": None,
+                "state": None,
+                "provider": self.name,
+                "zero_results": True,
+                "raw_payload": {"status": "ZERO_RESULTS"},
+            }
+        if status_str != "OK":
+            err_msg = _sanitize_secret(data.get("error_message") or "", self.api_key)
+            raise MapsProviderError(
+                f"Google Geocoding failed with status={status_str or 'UNKNOWN'}"
+                + (f": {err_msg}" if err_msg else "")
+            )
+
         formatted_address, city, state = _parse_google_geocode_payload(data)
+        if formatted_address is None and city is None and state is None:
+            raise MapsProviderError("Google Geocoding status=OK returned empty results")
         return {
             "formatted_address": formatted_address,
             "city": city,
             "state": state,
             "provider": self.name,
             "raw_payload": {
-                "status": data.get("status"),
+                "status": status_str,
                 "formatted_address": formatted_address,
                 "city": city,
                 "state": state,
@@ -374,16 +398,18 @@ class MapsService:
         # 1. Check fast Redis / in-memory cache
         cached = await self._cache_get(cache_key)
         if cached:
-            return GeocodeResult(
-                lat_grid=lat_grid,
-                lng_grid=lng_grid,
-                formatted_address=cached.get("formatted_address"),
-                city=cached.get("city"),
-                state=cached.get("state"),
-                provider=cached.get("provider", self.provider_name),
-                cached=True,
-                stale=False,
-            )
+            has_content = any(cached.get(k) for k in ("formatted_address", "city", "state"))
+            if has_content or cached.get("zero_results"):
+                return GeocodeResult(
+                    lat_grid=lat_grid,
+                    lng_grid=lng_grid,
+                    formatted_address=cached.get("formatted_address"),
+                    city=cached.get("city"),
+                    state=cached.get("state"),
+                    provider=cached.get("provider", self.provider_name),
+                    cached=True,
+                    stale=False,
+                )
 
         # 2. Check Postgres/SQLite geocode_cache table
         if db is not None:
@@ -394,7 +420,7 @@ class MapsService:
                 )
             )
             db_hit = res.scalar_one_or_none()
-            if db_hit is not None:
+            if db_hit is not None and any((db_hit.formatted_address, db_hit.city, db_hit.state)):
                 payload = {
                     "formatted_address": db_hit.formatted_address,
                     "city": db_hit.city,
@@ -459,12 +485,40 @@ class MapsService:
                 stale=True,
             )
 
+        if fetched.get("zero_results"):
+            zero_payload = {
+                "formatted_address": None,
+                "city": None,
+                "state": None,
+                "provider": fetched.get("provider", self.provider_name),
+                "zero_results": True,
+            }
+            await self._cache_set(cache_key, zero_payload, ttl=NEGATIVE_GEOCODE_CACHE_TTL_SECONDS)
+            return GeocodeResult(
+                lat_grid=lat_grid,
+                lng_grid=lng_grid,
+                formatted_address=None,
+                city=None,
+                state=None,
+                provider=zero_payload["provider"],
+                cached=False,
+                stale=False,
+            )
+
         payload = {
             "formatted_address": fetched.get("formatted_address"),
             "city": fetched.get("city"),
             "state": fetched.get("state"),
             "provider": fetched.get("provider", self.provider_name),
         }
+        if not any((payload["formatted_address"], payload["city"], payload["state"])):
+            return GeocodeResult(
+                lat_grid=lat_grid,
+                lng_grid=lng_grid,
+                provider=payload["provider"],
+                cached=False,
+                stale=True,
+            )
         await self._cache_set(cache_key, payload, ttl=GEOCODE_CACHE_TTL_SECONDS)
 
         if db is not None:
@@ -541,7 +595,7 @@ class MapsService:
         mode: str = ESSENTIALS_MODE,
         avoid_tolls: bool = False,
         avoid_highways: bool = False,
-    ) -> RouteComputeResult:
+    ) -> Optional[RouteComputeResult]:
         """
         Compute a route via Google Routes API with strict field masking and mode selection:
         - `mode="essentials"` (default): `TRAFFIC_UNAWARE`
@@ -605,7 +659,7 @@ class MapsService:
                     cached=True,
                     stale=True,
                 )
-            return RouteComputeResult(mode=mode, provider=self.provider_name, cached=False, stale=True)
+            raise MapsQuotaExceededError(str(qe)) from qe
 
         if result is None:
             stale_cached = await self._cache_get(stale_key)
@@ -621,13 +675,28 @@ class MapsService:
                     cached=True,
                     stale=True,
                 )
-            return RouteComputeResult(mode=mode, provider=self.provider_name, cached=False, stale=True)
+            return None
 
         ttl = settings.ROUTE_CACHE_TTL_SECONDS if mode == ESSENTIALS_MODE else 600
         serialized = result.to_dict()
         await self._cache_set(base_key, serialized, ttl=ttl)
         await self._cache_set(stale_key, serialized, ttl=STALE_FALLBACK_TTL_SECONDS)
         return result
+
+
+async def purge_poisoned_geocode_cache(db: AsyncSession) -> int:
+    """Remove legacy poisoned geocode_cache rows where address, city, and state are all NULL."""
+    stmt = delete(GeocodeCache).where(
+        GeocodeCache.formatted_address.is_(None),
+        GeocodeCache.city.is_(None),
+        GeocodeCache.state.is_(None),
+    )
+    res = await db.execute(stmt)
+    await db.commit()
+    deleted = int(res.rowcount or 0)
+    if deleted > 0:
+        logger.info("Purged %d poisoned empty geocode_cache rows.", deleted)
+    return deleted
 
 
 maps_service = MapsService()

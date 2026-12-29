@@ -18,6 +18,7 @@ final trackingServiceProvider = Provider<TrackingService>((ref) {
   return TrackingService(apiClient.dio);
 });
 
+@Deprecated('Use LocationService for background GPS tracking instead')
 class TrackingService {
   TrackingService(this._dio);
 

@@ -3,6 +3,27 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/services/owner_realtime_service.dart';
 import '../../data/tracking_repository.dart';
 
+/// Merge a live WS or REST location snapshot into the fleet location map while:
+/// 1) Preserving metadata (vehicleId, vehicleRegistration, dutyStatus) when omitted on WS deltas
+/// 2) Preventing older/stale REST timestamps from overwriting newer WS positions
+/// 3) Rejecting future timestamps (> now + 2m)
+void mergeLiveLocationUpdate(
+  Map<int, LiveDriverLocation> locationsMap,
+  LiveDriverLocation incoming, {
+  DateTime? nowUtc,
+}) {
+  if (incoming.driverId <= 0) return;
+  final ref = nowUtc ?? DateTime.now().toUtc();
+  if (incoming.isFutureTimestamp(ref)) return;
+
+  final existing = locationsMap[incoming.driverId];
+  if (existing == null) {
+    locationsMap[incoming.driverId] = incoming;
+    return;
+  }
+  locationsMap[incoming.driverId] = existing.mergeWith(incoming);
+}
+
 /// Shared live fleet location stream powered by REST + OwnerRealtimeService WS events.
 /// Eliminates duplicate WebSocket connections and respects foreground lifecycle.
 final fleetLocationsProvider =
@@ -23,9 +44,11 @@ final fleetLocationsProvider =
     final type = (msg['event'] ?? msg['type'] ?? '').toString().toLowerCase();
     if (type == 'location_update') {
       final updatedLoc = LiveDriverLocation.fromJson(msg);
-      if (updatedLoc.driverId > 0) {
-        locationsMap[updatedLoc.driverId] = updatedLoc;
-        controller.add(locationsMap.values.toList());
+      if (updatedLoc.driverId > 0 && !updatedLoc.isFutureTimestamp()) {
+        mergeLiveLocationUpdate(locationsMap, updatedLoc);
+        if (!controller.isClosed) {
+          controller.add(locationsMap.values.toList());
+        }
       }
     }
   });
@@ -36,7 +59,7 @@ final fleetLocationsProvider =
     try {
       final fresh = await repository.getFleetLiveLocations();
       for (final loc in fresh) {
-        locationsMap[loc.driverId] = loc;
+        mergeLiveLocationUpdate(locationsMap, loc);
       }
       if (!controller.isClosed) {
         controller.add(locationsMap.values.toList());

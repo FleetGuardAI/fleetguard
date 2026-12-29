@@ -29,7 +29,17 @@ vi.mock('@vis.gl/react-google-maps', () => {
   };
 });
 
+vi.mock('@/api/telematicsApi', () => ({
+  getTrackingDrivers: vi.fn().mockResolvedValue([]),
+  getDriverTrips: vi.fn().mockResolvedValue([]),
+  getDriverLocations: vi.fn().mockResolvedValue({ points: [], gaps: [], stops: [], total_points: 0 }),
+  getDriverAnalytics: vi.fn().mockResolvedValue(null),
+  getTripRoute: vi.fn().mockResolvedValue([]),
+}));
+
 import { GOOGLE_MAPS_MAP_ID } from '@/config/maps';
+import { isValidCoord } from '@/utils/coords';
+import { getDriverLocations } from '@/api/telematicsApi';
 import {
   MapQuotaFallbackView,
   SafeGoogleMapGuard,
@@ -145,5 +155,82 @@ describe('Google Maps Migration & Guardrails', () => {
 
     // Map layer remained in the DOM the entire time without unmounting
     expect(screen.getAllByTestId('persistent-fleet-map-layer')).toHaveLength(1);
+  });
+
+  it('rejects null, empty-string, and (0,0) coordinates while parsing numeric strings in MapQuotaFallbackView', () => {
+    expect(isValidCoord(null, null)).toBe(false);
+    expect(isValidCoord('', '')).toBe(false);
+    expect(isValidCoord(0, 0)).toBe(false);
+    expect(isValidCoord('0', '0')).toBe(false);
+    expect(isValidCoord('26.9124', '75.7873')).toBe(true);
+
+    render(
+      <MapQuotaFallbackView
+        rows={[
+          { id: 1, label: 'Zero Truck', lat: 0, lng: 0, status: 'Invalid' },
+          { id: 2, label: 'Empty Truck', lat: '', lng: '', status: 'Invalid' },
+          { id: 3, label: 'String Truck', lat: '18.5204', lng: '73.8567', status: 'LIVE' },
+        ]}
+      />
+    );
+
+    expect(screen.getByText('String Truck')).toBeInTheDocument();
+    expect(screen.getByText('18.52040, 73.85670')).toBeInTheDocument();
+    expect(screen.getAllByText('N/A')).toHaveLength(2);
+  });
+
+  it('FleetMap renders staleness badges, vehicle_registration, ignores (0,0), and passes downsample_max', async () => {
+    const nowIso = new Date().toISOString();
+    const staleIso = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+
+    render(
+      <MemoryRouter initialEntries={['/dashboard?expand=true&driver_id=10']}>
+        <FleetMap
+          trucks={[
+            {
+              id: 10,
+              driver_name: 'Ramesh',
+              vehicle_registration: 'RJ14-TR-1010',
+              lat: 26.9124,
+              lng: 75.7873,
+              speed_kmh: 48,
+              status: 'active',
+              lastUpdate: nowIso,
+            },
+            {
+              id: 11,
+              driver_name: 'Stale Driver',
+              vehicle_registration: 'MH12-ST-2020',
+              lat: 19.076,
+              lng: 72.8777,
+              speed_kmh: 0,
+              status: 'idle',
+              lastUpdate: staleIso,
+            },
+            {
+              id: 12,
+              driver_name: 'Null Island',
+              vehicle_registration: 'BAD-0000',
+              lat: 0,
+              lng: 0,
+              status: 'active',
+              lastUpdate: nowIso,
+            },
+          ]}
+        />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(getDriverLocations).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ downsample_max: 600 }),
+        expect.anything()
+      );
+    });
+    expect(screen.getByText(/RJ14-TR-1010/)).toBeInTheDocument();
+    expect(screen.getByText(/MH12-ST-2020/)).toBeInTheDocument();
+    expect(screen.queryByText(/BAD-0000/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/LIVE|STALE/).length).toBeGreaterThanOrEqual(2);
   });
 });

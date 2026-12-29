@@ -12,6 +12,7 @@ from services.maps_service import (
     ESSENTIALS_MODE,
     PRO_MODE,
     GoogleMapsProvider,
+    MapsQuotaExceededError,
     MapsService,
 )
 from services.routing.base import BaseRoutingProvider
@@ -51,32 +52,23 @@ class GoogleRoutesProvider(BaseRoutingProvider):
             raise ValueError("Google Maps API key is not configured in backend environment.")
 
         mode = getattr(req, "mode", ESSENTIALS_MODE) or ESSENTIALS_MODE
-        route_res = await self._maps_service.compute_route(
-            req.origin_lat,
-            req.origin_lng,
-            req.destination_lat,
-            req.destination_lng,
-            mode=mode,
-            avoid_tolls=req.avoid_tolls,
-            avoid_highways=req.avoid_highways,
-        )
+        try:
+            route_res = await self._maps_service.compute_route(
+                req.origin_lat,
+                req.origin_lng,
+                req.destination_lat,
+                req.destination_lng,
+                mode=mode,
+                avoid_tolls=req.avoid_tolls,
+                avoid_highways=req.avoid_highways,
+            )
+        except MapsQuotaExceededError as qe:
+            logger.warning("Google Routes quota exhausted with cold cache; yielding to failover: %s", qe)
+            return []
 
-        if not route_res.encoded_polyline and route_res.distance_km == 0.0 and route_res.duration_seconds == 0:
-            if route_res.stale:
-                return [{
-                    "distance_km": 0.0,
-                    "duration_hours": 0.0,
-                    "duration_seconds": 0,
-                    "polyline": "",
-                    "toll_estimate": None,
-                    "tolls_available": False,
-                    "summary": "Cached/Fallback Route Unavailable (Quota Exceeded)",
-                    "traffic_aware": mode == PRO_MODE,
-                    "stale": True,
-                    "vehicle_restrictions_supported": False,
-                    "suitability_warning": None,
-                    "provider": self.name,
-                }]
+        if not route_res or (
+            not route_res.encoded_polyline and route_res.distance_km == 0.0 and route_res.duration_seconds == 0
+        ):
             return []
 
         return [{

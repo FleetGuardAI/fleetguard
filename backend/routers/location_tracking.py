@@ -70,10 +70,14 @@ class LocationPoint(BaseModel):
     device_id: Optional[str] = Field(None, max_length=100)
     sequence_number: Optional[int] = Field(None, ge=0)
     event_id: Optional[str] = Field(None, max_length=100)
+    trip_id: Optional[str] = Field(None, max_length=255)
+    vehicle_id: Optional[int] = Field(None, ge=1)
 
 
 class LocationBatchRequest(BaseModel):
     driver_id: Optional[int] = None
+    trip_id: Optional[str] = Field(None, max_length=255)
+    vehicle_id: Optional[int] = Field(None, ge=1)
     locations: List[LocationPoint]
 
 
@@ -101,8 +105,8 @@ class LocationResponse(BaseModel):
 
 
 class LiveDriverLocation(BaseModel):
-    driver_id: int
-    driver_name: str
+    driver_id: Optional[int] = None
+    driver_name: str = ""
     latitude: Optional[float] = Field(None, ge=-90.0, le=90.0)
     longitude: Optional[float] = Field(None, ge=-180.0, le=180.0)
     speed: Optional[float] = None
@@ -114,6 +118,42 @@ class LiveDriverLocation(BaseModel):
     vehicle_id: Optional[int] = None
     vehicle_registration: Optional[str] = None
     trip_id: Optional[str] = None
+    source: Optional[str] = None
+    freshness_status: Optional[str] = None
+
+
+def classify_ping_freshness(
+    ts: Optional[datetime],
+    now_utc: Optional[datetime] = None,
+) -> tuple[str, Optional[datetime]]:
+    """
+    Unified freshness standard:
+      <= 15m -> LIVE
+      > 15m and <= 24h -> STALE
+      > 24h or None or future (> now + 2m) -> OFFLINE (future timestamps rejected)
+    """
+    if ts is None:
+        return "OFFLINE", None
+    ref_now = now_utc or datetime.now(timezone.utc)
+    u = ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
+    if u > ref_now + timedelta(minutes=2):
+        return "OFFLINE", None
+    age_sec = (ref_now - u).total_seconds()
+    if age_sec <= 15 * 60:
+        return "LIVE", u
+    if age_sec <= 24 * 3600:
+        return "STALE", u
+    return "OFFLINE", u
+
+
+def _is_valid_live_coord(lat: Optional[float], lng: Optional[float]) -> bool:
+    if lat is None or lng is None:
+        return False
+    return (
+        -90.0 <= lat <= 90.0
+        and -180.0 <= lng <= 180.0
+        and not (abs(lat) < 1e-6 and abs(lng) < 1e-6)
+    )
 
 
 class DriverLatestTrip(BaseModel):
@@ -250,17 +290,26 @@ async def batch_upload_locations(
     """
     Batch upload GPS locations from driver's phone.
     Accepts queued offline locations for sync.
-    Associates with active IN_PROGRESS trip if one is running.
+    Associates with active IN_PROGRESS / PAUSED / DELAYED / ON_HOLD trips or validated hints.
     """
     if driver is None:
         raise HTTPException(404, "Driver not found")
 
-    # Check for active trip and vehicle scoped by company_id
+    _ACTIVE_MATCH_STATUSES = [
+        TripStatus.IN_PROGRESS,
+        TripStatus.PAUSED,
+        TripStatus.DELAYED,
+        TripStatus.ON_HOLD,
+    ]
+    _MATCHABLE_STATUSES = [*_ACTIVE_MATCH_STATUSES, TripStatus.COMPLETED]
+    _TRIP_MATCH_GRACE = timedelta(minutes=15)
+
+    # Check for active trip and assigned vehicle scoped by company_id
     active_trip_res = await db.execute(
         select(Trip.trip_id, Trip.vehicle_id).where(
             Trip.driver_id == driver.id,
             Trip.company_id == driver.company_id,
-            Trip.status == TripStatus.IN_PROGRESS
+            Trip.status == TripStatus.IN_PROGRESS,
         )
         .order_by(Trip.actual_start_time.desc().nullslast(), Trip.id.desc())
         .limit(2)
@@ -274,23 +323,29 @@ async def batch_upload_locations(
         active_trip_row = active_trip_rows[0] if active_trip_rows else None
         current_trip_id = active_trip_row[0] if active_trip_row else None
 
-    current_vehicle_id = None
-    if not active_trip_rows and not has_ambiguous_active_trips:
-        veh_res = await db.execute(
-            select(Vehicle.id).where(
-                Vehicle.assigned_driver_id == driver.id,
-                Vehicle.company_id == driver.company_id,
-            ).limit(1)
-        )
-        current_vehicle_id = veh_res.scalar_one_or_none()
+    assigned_veh_res = await db.execute(
+        select(Vehicle).where(
+            Vehicle.assigned_driver_id == driver.id,
+            Vehicle.company_id == driver.company_id,
+        ).limit(1)
+    )
+    assigned_vehicle = assigned_veh_res.scalar_one_or_none()
+    assigned_vehicle_id = assigned_vehicle.id if assigned_vehicle else None
+    vehicle_reg_by_id: Dict[int, str] = (
+        {assigned_vehicle.id: assigned_vehicle.registration_number}
+        if assigned_vehicle
+        else {}
+    )
 
     now = datetime.now(tz=timezone.utc)
     parsed_points = []
+    dropped_count = 0
     for loc in payload.locations:
         try:
             ts = datetime.fromisoformat(loc.timestamp.replace("Z", "+00:00"))
         except (TypeError, ValueError):
             logger.warning("Skipping malformed GPS timestamp from driver #%s", driver.id)
+            dropped_count += 1
             continue
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
@@ -299,9 +354,11 @@ async def batch_upload_locations(
 
         if ts > now + timedelta(minutes=5):
             logger.warning("Skipping future GPS timestamp from driver #%s", driver.id)
+            dropped_count += 1
             continue
         if ts < now - timedelta(days=7):
             logger.warning("Skipping stale GPS timestamp from driver #%s", driver.id)
+            dropped_count += 1
             continue
         parsed_points.append((loc, ts, _location_event_fingerprint(driver.id, loc, ts)))
 
@@ -310,39 +367,122 @@ async def batch_upload_locations(
             "message": "0 locations recorded",
             "locations_added": 0,
             "duplicates": 0,
+            "dropped_count": dropped_count,
+            "rejected_count": dropped_count,
             "deviation": None,
         }
 
     first_sample_time = min(ts for _, ts, _ in parsed_points)
     last_sample_time = max(ts for _, ts, _ in parsed_points)
+
+    # Collect explicit trip_id / vehicle_id hints to validate against driver + company ownership
+    hinted_trip_strs: set[str] = set()
+    hinted_trip_numeric_ids: set[int] = set()
+    for candidate_tid in [payload.trip_id, *(loc.trip_id for loc, _, _ in parsed_points)]:
+        if candidate_tid and str(candidate_tid).strip():
+            tid_clean = str(candidate_tid).strip()
+            hinted_trip_strs.add(tid_clean)
+            if tid_clean.isdigit():
+                hinted_trip_numeric_ids.add(int(tid_clean))
+
+    trip_filter = and_(
+        Trip.driver_id == driver.id,
+        Trip.company_id == driver.company_id,
+        Trip.status.in_(_MATCHABLE_STATUSES),
+        or_(
+            Trip.actual_end_time.is_(None),
+            Trip.actual_end_time >= first_sample_time - _TRIP_MATCH_GRACE,
+        ),
+        func.coalesce(Trip.actual_start_time, Trip.planned_start_time) <= last_sample_time + _TRIP_MATCH_GRACE,
+    )
+    if hinted_trip_strs or hinted_trip_numeric_ids:
+        hint_clauses = []
+        if hinted_trip_strs:
+            hint_clauses.append(Trip.trip_id.in_(hinted_trip_strs))
+        if hinted_trip_numeric_ids:
+            hint_clauses.append(Trip.id.in_(hinted_trip_numeric_ids))
+        trip_filter = or_(
+            trip_filter,
+            and_(
+                Trip.driver_id == driver.id,
+                Trip.company_id == driver.company_id,
+                Trip.status != TripStatus.CANCELLED,
+                or_(*hint_clauses),
+            ),
+        )
+
     trip_result = await db.execute(
         select(Trip)
-        .where(
-            Trip.driver_id == driver.id,
-            Trip.company_id == driver.company_id,
-            Trip.status.in_([TripStatus.IN_PROGRESS, TripStatus.COMPLETED]),
-            or_(Trip.actual_end_time.is_(None), Trip.actual_end_time >= first_sample_time),
-            func.coalesce(Trip.actual_start_time, Trip.planned_start_time) <= last_sample_time,
-        )
+        .where(trip_filter)
         .order_by(Trip.actual_start_time.desc().nullslast(), Trip.id.desc())
     )
     trips = list(trip_result.scalars().all())
+    trip_by_ref: Dict[str, Trip] = {}
+    for t in trips:
+        trip_by_ref[t.trip_id] = t
+        trip_by_ref[str(t.id)] = t
+
+    hinted_vehicle_ids = {
+        int(vid)
+        for vid in [payload.vehicle_id, *(loc.vehicle_id for loc, _, _ in parsed_points)]
+        if vid is not None
+    }
+    valid_driver_vehicle_ids: set[int] = set(vehicle_reg_by_id.keys())
+    for t in trips:
+        if t.vehicle_id:
+            valid_driver_vehicle_ids.add(int(t.vehicle_id))
+
+    if hinted_vehicle_ids:
+        hinted_vehs = (
+            await db.execute(
+                select(Vehicle).where(
+                    Vehicle.id.in_(hinted_vehicle_ids),
+                    Vehicle.company_id == driver.company_id,
+                )
+            )
+        ).scalars().all()
+        for hv in hinted_vehs:
+            vehicle_reg_by_id[hv.id] = hv.registration_number
+            if hv.assigned_driver_id == driver.id or hv.id in valid_driver_vehicle_ids:
+                valid_driver_vehicle_ids.add(hv.id)
+
+    missing_trip_vids = {
+        int(t.vehicle_id)
+        for t in trips
+        if t.vehicle_id is not None and int(t.vehicle_id) not in vehicle_reg_by_id
+    }
+    if missing_trip_vids:
+        extra_vehs = (
+            await db.execute(
+                select(Vehicle).where(
+                    Vehicle.id.in_(missing_trip_vids),
+                    Vehicle.company_id == driver.company_id,
+                )
+            )
+        ).scalars().all()
+        for ev in extra_vehs:
+            vehicle_reg_by_id[ev.id] = ev.registration_number
 
     records = []
     seen_fingerprints = set()
+    in_batch_duplicates = 0
     for loc, ts, fingerprint in parsed_points:
         if fingerprint in seen_fingerprints:
+            in_batch_duplicates += 1
             continue
         seen_fingerprints.add(fingerprint)
 
+        explicit_tid = (loc.trip_id or payload.trip_id or "").strip() or None
+        explicit_trip = trip_by_ref.get(explicit_tid) if explicit_tid else None
+
         matching_trips = []
-        for trip in trips:
-            trip_start = trip.actual_start_time or trip.planned_start_time
-            trip_end = trip.actual_end_time
-            if trip_end is None and trip.status == TripStatus.IN_PROGRESS:
+        for candidate in trips:
+            trip_start = candidate.actual_start_time or candidate.planned_start_time
+            trip_end = candidate.actual_end_time
+            if trip_end is None and candidate.status in _ACTIVE_MATCH_STATUSES:
                 trip_end = now
             elif trip_end is None:
-                trip_end = trip.planned_end_time
+                trip_end = candidate.planned_end_time
 
             if trip_start is None:
                 continue
@@ -350,21 +490,45 @@ async def batch_upload_locations(
                 trip_start = trip_start.replace(tzinfo=timezone.utc)
             if trip_end is not None and trip_end.tzinfo is None:
                 trip_end = trip_end.replace(tzinfo=timezone.utc)
-            if trip_start <= ts and (trip_end is None or ts <= trip_end):
-                matching_trips.append(trip)
+            if (trip_start - _TRIP_MATCH_GRACE) <= ts and (
+                trip_end is None or ts <= (trip_end + _TRIP_MATCH_GRACE)
+            ):
+                matching_trips.append(candidate)
 
-        trip = matching_trips[0] if len(matching_trips) == 1 else None
-        if len(matching_trips) > 1:
-            logger.warning("Ambiguous trip association for GPS sample from driver #%s", driver.id)
+        if explicit_trip is not None:
+            trip = explicit_trip
+        elif len(matching_trips) == 1:
+            trip = matching_trips[0]
+        else:
+            trip = None
+            if len(matching_trips) > 1:
+                logger.warning("Ambiguous trip association for GPS sample from driver #%s", driver.id)
+
+        raw_veh_hint = loc.vehicle_id if loc.vehicle_id is not None else payload.vehicle_id
+        validated_veh_hint = (
+            int(raw_veh_hint)
+            if raw_veh_hint is not None and int(raw_veh_hint) in valid_driver_vehicle_ids
+            else None
+        )
+
+        resolved_vehicle_id = (
+            trip.vehicle_id
+            if trip and trip.vehicle_id
+            else (
+                validated_veh_hint
+                or (
+                    next((t.vehicle_id for t in matching_trips if t.vehicle_id), None)
+                    if matching_trips
+                    else None
+                )
+                or assigned_vehicle_id
+            )
+        )
 
         records.append({
             "driver_id": driver.id,
             "company_id": driver.company_id,
-            "vehicle_id": (
-                trip.vehicle_id
-                if trip and trip.vehicle_id
-                else current_vehicle_id if not matching_trips else None
-            ),
+            "vehicle_id": resolved_vehicle_id,
             "device_id": loc.device_id,
             "latitude": loc.latitude,
             "longitude": loc.longitude,
@@ -393,7 +557,7 @@ async def batch_upload_locations(
         insert_statement.values(records).on_conflict_do_nothing(index_elements=["event_fingerprint"])
     )
     locations_added = int(insert_result.rowcount or 0)
-    duplicates = len(records) - locations_added
+    duplicates = (len(records) - locations_added) + in_batch_duplicates
 
     latest_location = None
     if locations_added:
@@ -499,13 +663,26 @@ async def batch_upload_locations(
 
     if should_broadcast and latest_location:
         from routers.ws_driver import owner_ws_manager
+        broadcast_veh_id = latest_location.vehicle_id
+        broadcast_veh_reg = (
+            vehicle_reg_by_id.get(broadcast_veh_id) if broadcast_veh_id else None
+        )
+        if broadcast_veh_id and not broadcast_veh_reg:
+            veh_row = await db.get(Vehicle, broadcast_veh_id)
+            if veh_row and veh_row.company_id == driver.company_id:
+                broadcast_veh_reg = veh_row.registration_number
+        spd_mps = latest_location.speed
+        spd_kmh = round(spd_mps * 3.6, 1) if spd_mps is not None else None
         await owner_ws_manager.broadcast_to_company(driver.company_id, {
             "type": "location_update",
             "driver_id": driver.id,
             "driver_name": driver.name,
+            "vehicle_id": broadcast_veh_id,
+            "vehicle_registration": broadcast_veh_reg,
             "latitude": latest_location.latitude,
             "longitude": latest_location.longitude,
-            "speed": latest_location.speed,
+            "speed": spd_mps,
+            "speed_kmh": spd_kmh,
             "heading": latest_location.heading,
             "battery_percent": latest_location.battery_percent,
             "duty_status": driver.duty_status.value if driver.duty_status else None,
@@ -513,20 +690,24 @@ async def batch_upload_locations(
             "deviation_status": deviation_info.get("status") if deviation_info else None,
             "last_updated": latest_location.timestamp.isoformat(),
             "received_at": latest_location.created_at.isoformat(),
+            "freshness_status": classify_ping_freshness(latest_location.timestamp)[0],
         })
 
     logger.info(
-        "Driver %s: %s locations recorded, %s duplicates, deviation: %s",
+        "Driver %s: %s locations recorded, %s duplicates, %s dropped, deviation: %s",
         driver.id,
         locations_added,
         duplicates,
+        dropped_count,
         deviation_info.get("status") if deviation_info else "N/A",
     )
     return {
         "message": f"{locations_added} locations recorded",
         "locations_added": locations_added,
         "duplicates": duplicates,
-        "deviation": deviation_info
+        "dropped_count": dropped_count,
+        "rejected_count": dropped_count,
+        "deviation": deviation_info,
     }
 
 
@@ -1411,9 +1592,15 @@ async def get_fleet_live_locations(
     _feature: User = Depends(_require_gps_feature),
 ):
     """
-    Get live locations of all active drivers in the fleet.
+    Get live locations across active drivers (PHONE_GPS) and hardware-tracked
+    vehicles (VehicleCurrentLocation / HARDWARE_GPS) in the company.
     Used by dashboard live maps and fleet overviews.
     """
+    def _utc(dt: Optional[datetime]) -> Optional[datetime]:
+        if dt is None:
+            return None
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
     query = (
         select(Driver, Vehicle, Trip)
         .outerjoin(
@@ -1434,16 +1621,16 @@ async def get_fleet_live_locations(
         .where(
             Driver.last_known_lat.isnot(None),
             Driver.last_known_lng.isnot(None),
-            Driver.company_id == current_user.company_id
+            Driver.company_id == current_user.company_id,
         )
     )
 
     result = await db.execute(query)
     rows = result.all()
 
-    driver_ids = [d.id for d, _, _ in rows]
+    driver_ids = list({d.id for d, _, _ in rows})
     active_trip_vehicle_ids = {t.vehicle_id for _, _, t in rows if t is not None and t.vehicle_id is not None}
-    active_vehicles = {}
+    active_vehicles: Dict[int, Vehicle] = {}
     if active_trip_vehicle_ids:
         active_vehicle_result = await db.execute(
             select(Vehicle).where(
@@ -1453,45 +1640,198 @@ async def get_fleet_live_locations(
         )
         active_vehicles = {vehicle.id: vehicle for vehicle in active_vehicle_result.scalars().all()}
 
-    # Batch query latest speed and heading
-    latest_points_map = {}
+    # Query strictly latest DriverLocation row per driver via window function (never loads full history)
+    latest_points_map: Dict[int, tuple[Optional[float], Optional[float], Optional[int]]] = {}
     if driver_ids:
-        # Get latest point for each driver
-        latest_pts_query = (
-            select(DriverLocation.driver_id, DriverLocation.speed, DriverLocation.heading, DriverLocation.battery_percent)
+        ranked_pts = (
+            select(
+                DriverLocation.driver_id.label("driver_id"),
+                DriverLocation.speed.label("speed"),
+                DriverLocation.heading.label("heading"),
+                DriverLocation.battery_percent.label("battery_percent"),
+                func.row_number()
+                .over(
+                    partition_by=DriverLocation.driver_id,
+                    order_by=[DriverLocation.timestamp.desc(), DriverLocation.id.desc()],
+                )
+                .label("rn"),
+            )
             .where(
                 DriverLocation.driver_id.in_(driver_ids),
                 DriverLocation.company_id == current_user.company_id,
             )
-            .order_by(DriverLocation.driver_id, DriverLocation.timestamp.desc())
+        ).subquery()
+        latest_pts_res = await db.execute(
+            select(
+                ranked_pts.c.driver_id,
+                ranked_pts.c.speed,
+                ranked_pts.c.heading,
+                ranked_pts.c.battery_percent,
+            ).where(ranked_pts.c.rn == 1)
         )
-        pts_res = await db.execute(latest_pts_query)
-        for d_id, spd, hdg, bat in pts_res.all():
-            if d_id not in latest_points_map:
-                latest_points_map[d_id] = (spd, hdg, bat)
+        for d_id, spd, hdg, bat in latest_pts_res.all():
+            latest_points_map[int(d_id)] = (spd, hdg, bat)
 
-    locations = []
+    # Load company VehicleCurrentLocation state (HARDWARE_GPS / PHONE_GPS)
+    vcl_rows = (
+        await db.execute(
+            select(VehicleCurrentLocation, Vehicle)
+            .join(Vehicle, Vehicle.id == VehicleCurrentLocation.vehicle_id)
+            .where(Vehicle.company_id == current_user.company_id)
+        )
+    ).all()
+
+    hw_by_vehicle_id: Dict[int, tuple[VehicleCurrentLocation, Vehicle]] = {}
+    for vcl, veh in vcl_rows:
+        src_val = vcl.source.value if hasattr(vcl.source, "value") else str(vcl.source)
+        existing = hw_by_vehicle_id.get(veh.id)
+        if existing is None:
+            hw_by_vehicle_id[veh.id] = (vcl, veh)
+        else:
+            prev_vcl, _ = existing
+            prev_src = prev_vcl.source.value if hasattr(prev_vcl.source, "value") else str(prev_vcl.source)
+            prev_ts = _utc(prev_vcl.last_timestamp)
+            cur_ts = _utc(vcl.last_timestamp)
+            if cur_ts is not None and (
+                prev_ts is None
+                or cur_ts > prev_ts
+                or (cur_ts == prev_ts and src_val == LocationSource.HARDWARE_GPS.value and prev_src != LocationSource.HARDWARE_GPS.value)
+            ):
+                hw_by_vehicle_id[veh.id] = (vcl, veh)
+
+    now_utc = datetime.now(timezone.utc)
+    locations: List[LiveDriverLocation] = []
+    seen_driver_ids: set[int] = set()
+    represented_vehicle_ids: set[int] = set()
+
     for d, v, t in rows:
+        if d.id in seen_driver_ids:
+            continue
+        seen_driver_ids.add(d.id)
+
         pt_info = latest_points_map.get(d.id, (None, None, None))
         spd_mps = pt_info[0]
         spd_kmh = round(spd_mps * 3.6, 1) if spd_mps is not None else None
+        heading = pt_info[1]
+        battery = pt_info[2]
         display_vehicle = active_vehicles.get(t.vehicle_id) if t and t.vehicle_id else None
         display_vehicle = display_vehicle or v
+
+        lat = d.last_known_lat
+        lng = d.last_known_lng
+        last_updated = d.last_location_at
+        src_label = LocationSource.PHONE_GPS.value
+
+        if display_vehicle is not None:
+            represented_vehicle_ids.add(display_vehicle.id)
+            hw_entry = hw_by_vehicle_id.get(display_vehicle.id)
+            if hw_entry is not None:
+                hw_vcl, _ = hw_entry
+                hw_ts = _utc(hw_vcl.last_timestamp)
+                drv_ts = _utc(last_updated)
+                if hw_ts is not None and (drv_ts is None or hw_ts > drv_ts) and _is_valid_live_coord(hw_vcl.latitude, hw_vcl.longitude):
+                    lat = hw_vcl.latitude
+                    lng = hw_vcl.longitude
+                    last_updated = hw_vcl.last_timestamp
+                    if hw_vcl.speed is not None:
+                        spd_mps = hw_vcl.speed
+                        spd_kmh = round(spd_mps * 3.6, 1)
+                    if hw_vcl.heading is not None:
+                        heading = hw_vcl.heading
+                    src_label = hw_vcl.source.value if hasattr(hw_vcl.source, "value") else str(hw_vcl.source)
+
+        if not _is_valid_live_coord(lat, lng):
+            continue
+        freshness, valid_ts = classify_ping_freshness(last_updated, now_utc)
         locations.append(LiveDriverLocation(
             driver_id=d.id,
             driver_name=d.name,
-            latitude=d.last_known_lat,
-            longitude=d.last_known_lng,
+            latitude=lat,
+            longitude=lng,
             speed=spd_mps,
             speed_kmh=spd_kmh,
-            heading=pt_info[1],
-            battery_percent=pt_info[2],
+            heading=heading,
+            battery_percent=battery,
             duty_status=d.duty_status.value if d.duty_status else None,
-            last_updated=d.last_location_at,
+            last_updated=valid_ts,
             vehicle_id=display_vehicle.id if display_vehicle else None,
             vehicle_registration=display_vehicle.registration_number if display_vehicle else None,
-            trip_id=t.trip_id if t else None
+            trip_id=t.trip_id if t else None,
+            source=src_label,
+            freshness_status=freshness,
         ))
+
+    # Append hardware-tracked vehicles not already emitted via Driver.last_known_*
+    remaining_vids = [vid for vid in hw_by_vehicle_id.keys() if vid not in represented_vehicle_ids]
+    if remaining_vids:
+        veh_trips_res = await db.execute(
+            select(Trip)
+            .where(
+                Trip.company_id == current_user.company_id,
+                Trip.vehicle_id.in_(remaining_vids),
+                Trip.status == TripStatus.IN_PROGRESS,
+            )
+            .order_by(Trip.actual_start_time.desc().nullslast(), Trip.id.desc())
+        )
+        active_trip_by_vid: Dict[int, Trip] = {}
+        for tr in veh_trips_res.scalars().all():
+            if tr.vehicle_id is not None and tr.vehicle_id not in active_trip_by_vid:
+                active_trip_by_vid[tr.vehicle_id] = tr
+
+        candidate_driver_ids: set[int] = set()
+        for vid in remaining_vids:
+            vcl, veh = hw_by_vehicle_id[vid]
+            if vcl.driver_id:
+                candidate_driver_ids.add(vcl.driver_id)
+            if veh.assigned_driver_id:
+                candidate_driver_ids.add(veh.assigned_driver_id)
+            if vid in active_trip_by_vid and active_trip_by_vid[vid].driver_id:
+                candidate_driver_ids.add(active_trip_by_vid[vid].driver_id)
+
+        drivers_by_id: Dict[int, Driver] = {}
+        if candidate_driver_ids:
+            d_rows = (
+                await db.execute(
+                    select(Driver).where(
+                        Driver.id.in_(candidate_driver_ids),
+                        Driver.company_id == current_user.company_id,
+                    )
+                )
+            ).scalars().all()
+            drivers_by_id = {dr.id: dr for dr in d_rows}
+
+        for vid in remaining_vids:
+            vcl, veh = hw_by_vehicle_id[vid]
+            if not _is_valid_live_coord(vcl.latitude, vcl.longitude):
+                continue
+            active_trip = active_trip_by_vid.get(vid)
+            linked_drv_id = (
+                (active_trip.driver_id if active_trip and active_trip.driver_id else None)
+                or vcl.driver_id
+                or veh.assigned_driver_id
+            )
+            linked_drv = drivers_by_id.get(linked_drv_id) if linked_drv_id else None
+            spd_mps = vcl.speed
+            spd_kmh = round(spd_mps * 3.6, 1) if spd_mps is not None else None
+            src_val = vcl.source.value if hasattr(vcl.source, "value") else str(vcl.source)
+            freshness, valid_ts = classify_ping_freshness(vcl.last_timestamp, now_utc)
+            locations.append(LiveDriverLocation(
+                driver_id=linked_drv.id if linked_drv else None,
+                driver_name=linked_drv.name if linked_drv else veh.registration_number,
+                latitude=vcl.latitude,
+                longitude=vcl.longitude,
+                speed=spd_mps,
+                speed_kmh=spd_kmh,
+                heading=vcl.heading,
+                battery_percent=None,
+                duty_status=linked_drv.duty_status.value if linked_drv and linked_drv.duty_status else None,
+                last_updated=valid_ts,
+                vehicle_id=veh.id,
+                vehicle_registration=veh.registration_number,
+                trip_id=active_trip.trip_id if active_trip else None,
+                source=src_val,
+                freshness_status=freshness,
+            ))
 
     return locations
 

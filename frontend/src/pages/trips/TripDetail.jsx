@@ -38,6 +38,7 @@ import { ErrorState } from '@/components/shared/ErrorState';
 import { useToast } from '@/components/ui/Toast';
 import { Modal } from '@/components/ui/Modal';
 import { Input, Select } from '@/components/ui/Input';
+import { isValidCoord } from '@/utils/coords';
 import TripDocumentsPanel from '@/components/trip/TripDocumentsPanel';
 import './TripIntelligence.css';
 
@@ -79,6 +80,7 @@ export default function TripDetail() {
   const [verificationLoading, setVerificationLoading] = useState(false);
   const [sharingLoading, setSharingLoading] = useState(false);
   const [settlement, setSettlement] = useState(null);
+  const [liveWsEvent, setLiveWsEvent] = useState(null);
   const [lrTriggerCount, setLrTriggerCount] = useState(0);
   const [reassignOpen, setReassignOpen] = useState(false);
   const [reassignSaving, setReassignSaving] = useState(false);
@@ -214,11 +216,14 @@ export default function TripDetail() {
 
   useFleetWebSocket((msg) => {
     if (!trip) return;
+    if (['location_update', 'trip_status_changed', 'obstruction_reported', 'route_deviation_updated'].includes(msg.type)) {
+      setLiveWsEvent({ ...msg, _seq: Date.now() + Math.random() });
+    }
     const matchesTrip = msg.trip_id === trip.id || msg.trip_id === trip.trip_id || msg.driver_id === trip.driver_id;
     if (!matchesTrip) return;
 
-    if (msg.type === 'location_update' && msg.latitude != null && msg.longitude != null) {
-      setTrip((prev) => (prev ? { ...prev, current_lat: msg.latitude, current_lng: msg.longitude } : prev));
+    if (msg.type === 'location_update' && isValidCoord(msg.latitude, msg.longitude)) {
+      setTrip((prev) => (prev ? { ...prev, current_lat: Number(msg.latitude), current_lng: Number(msg.longitude) } : prev));
     } else if (msg.type === 'trip_status_changed') {
       loadTrip(true);
     } else if (['obstruction_reported', 'route_deviation_updated'].includes(msg.type)) {
@@ -645,7 +650,7 @@ export default function TripDetail() {
           {/* Live Trip Intelligence Card - IN PROGRESS / PAUSED ONLY */}
           {isTripLive && (
             <Suspense fallback={<Loader />}>
-              <LiveTripHealthCard tripId={trip.id} />
+              <LiveTripHealthCard tripId={trip.id} externalWsEvent={liveWsEvent} />
             </Suspense>
           )}
 

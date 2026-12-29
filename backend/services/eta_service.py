@@ -208,7 +208,7 @@ class EtaService:
             )
 
         now = datetime.now(timezone.utc)
-        if route_res.stale and route_res.duration_seconds <= 0:
+        if route_res is None or (route_res.stale and route_res.duration_seconds <= 0):
             # Quota exceeded and no route cache hit in maps_service; return last ETA as stale
             return EtaResult(
                 estimated_arrival_time=last_eta_dt,

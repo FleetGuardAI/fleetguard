@@ -42,6 +42,7 @@ export async function getLiveTracking(optionsOrSignal = null) {
     status: loc.duty_status === 'ON_DUTY' ? 'active' : (loc.duty_status ? 'idle' : 'unknown'),
     duty_status: loc.duty_status,
     lastUpdate: loc.last_updated,
+    freshness_status: loc.freshness_status || null,
   }));
 }
 

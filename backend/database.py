@@ -160,20 +160,22 @@ def _apply_tenant_context_after_begin(
 
 
 async def bind_session_tenant(
-    session: AsyncSession,
+    session: Any,
     company_id: Optional[int],
 ) -> None:
     """
     Attach company_id to session.info for future transactions and immediately apply
     SET LOCAL on PostgreSQL if a transaction is already active on this session.
+    Accepts either an AsyncSession or a UnitOfWork wrapper.
     """
-    if company_id is None:
+    if session is None or company_id is None:
         return
+    target = getattr(session, "session", None) or getattr(session, "_session", None) or session
     cid_int = int(company_id)
-    session.info["company_id"] = cid_int
-    bind = session.get_bind()
-    if bind is not None and bind.dialect.name == "postgresql" and session.in_transaction():
-        await session.execute(
+    target.info["company_id"] = cid_int
+    bind = target.get_bind() if hasattr(target, "get_bind") else None
+    if bind is not None and bind.dialect.name == "postgresql" and target.in_transaction():
+        await target.execute(
             text("SELECT set_config('app.current_company_id', :cid, true)"),
             {"cid": str(cid_int)},
         )

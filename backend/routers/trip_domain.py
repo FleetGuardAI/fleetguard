@@ -45,6 +45,64 @@ _TRIP_OPS_ROLES = (
 _TRIP_FINANCE_ROLES = _TRIP_OPS_ROLES + (UserRole.ACCOUNTANT,)
 
 
+def _is_valid_lat_lng(lat: Optional[float], lng: Optional[float]) -> bool:
+    if lat is None or lng is None:
+        return False
+    try:
+        la = float(lat)
+        lo = float(lng)
+    except (TypeError, ValueError):
+        return False
+    import math
+    if not (math.isfinite(la) and math.isfinite(lo)):
+        return False
+    if not (-90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0):
+        return False
+    if abs(la) < 1e-6 and abs(lo) < 1e-6:
+        return False
+    return True
+
+
+async def _resolve_trip_endpoint_coords(
+    *,
+    location_text: Optional[str],
+    address_text: Optional[str],
+    place_id: Optional[str],
+    lat: Optional[float],
+    lng: Optional[float],
+    label: str,
+) -> tuple[Optional[float], Optional[float], Optional[str], Optional[str]]:
+    """
+    Validate explicit coordinates or resolve missing coordinates from place_id / address text
+    using LocationProvider so trips aren't silently saved without geometry when resolvable.
+    """
+    if lat is not None or lng is not None:
+        if not _is_valid_lat_lng(lat, lng):
+            raise HTTPException(400, f"Invalid {label} coordinates: ({lat}, {lng})")
+        return float(lat), float(lng), place_id, address_text
+
+    from services.location_provider import LocationProvider
+    provider = LocationProvider()
+    if place_id:
+        try:
+            details = await provider.get_place_details(place_id)
+            if details and _is_valid_lat_lng(details.lat, details.lng):
+                return details.lat, details.lng, details.place_id or place_id, address_text or details.formatted_address
+        except Exception:
+            pass
+
+    query_text = (address_text or location_text or "").strip()
+    if len(query_text) >= 2:
+        try:
+            geo = await provider.forward_geocode(query_text)
+            if geo and _is_valid_lat_lng(geo.lat, geo.lng):
+                return geo.lat, geo.lng, place_id or geo.place_id, address_text or geo.formatted_address
+        except Exception:
+            pass
+
+    return None, None, place_id, address_text
+
+
 async def _broadcast_trip_event(company_id: int, event_name: str, trip) -> None:
     """Safely push real-time trip updates over company fleet WebSocket."""
     try:
@@ -245,20 +303,37 @@ async def create_trip(
 
     trip_id = f"TRP-{str(uuid.uuid4())[:8].upper()}"
 
+    o_lat, o_lng, o_place_id, o_address = await _resolve_trip_endpoint_coords(
+        location_text=payload.origin_location,
+        address_text=payload.origin_address,
+        place_id=payload.origin_place_id,
+        lat=payload.origin_lat,
+        lng=payload.origin_lng,
+        label="origin",
+    )
+    d_lat, d_lng, d_place_id, d_address = await _resolve_trip_endpoint_coords(
+        location_text=payload.destination_location,
+        address_text=payload.destination_address,
+        place_id=payload.destination_place_id,
+        lat=payload.destination_lat,
+        lng=payload.destination_lng,
+        label="destination",
+    )
+
     trip = Trip(
         trip_id=trip_id,
         status=TripStatus.CREATED,
         origin_location=payload.origin_location,
-        origin_lat=payload.origin_lat,
-        origin_lng=payload.origin_lng,
-        origin_place_id=payload.origin_place_id,
-        origin_address=payload.origin_address,
+        origin_lat=o_lat,
+        origin_lng=o_lng,
+        origin_place_id=o_place_id,
+        origin_address=o_address,
         
         destination_location=payload.destination_location,
-        destination_lat=payload.destination_lat,
-        destination_lng=payload.destination_lng,
-        destination_place_id=payload.destination_place_id,
-        destination_address=payload.destination_address,
+        destination_lat=d_lat,
+        destination_lng=d_lng,
+        destination_place_id=d_place_id,
+        destination_address=d_address,
         
         route_distance_km=payload.route_distance_km,
         route_duration_hours=payload.route_duration_hours,
@@ -306,10 +381,10 @@ async def create_trip(
             driver_id=payload.driver_id,
             origin_location=payload.origin_location,
             destination_location=payload.destination_location,
-            origin_lat=payload.origin_lat,
-            origin_lng=payload.origin_lng,
-            destination_lat=payload.destination_lat,
-            destination_lng=payload.destination_lng,
+            origin_lat=o_lat,
+            origin_lng=o_lng,
+            destination_lat=d_lat,
+            destination_lng=d_lng,
             route_distance_km=payload.route_distance_km,
             route_duration_hours=payload.route_duration_hours,
             route_toll_estimate=payload.route_toll_estimate,
@@ -393,6 +468,15 @@ async def create_trip(
                 route_option_data["duration_seconds"] = rec.duration_seconds
                 route_option_data["toll_cost_estimate"] = rec.toll_estimate
                 route_option_data["provider"] = rec.provider
+                trip.route_polyline = rec.polyline
+                if trip.route_distance_km is None and rec.distance_km is not None:
+                    trip.route_distance_km = rec.distance_km
+                if trip.planned_distance is None and rec.distance_km is not None:
+                    trip.planned_distance = rec.distance_km
+                if trip.route_duration_hours is None and rec.duration_hours is not None:
+                    trip.route_duration_hours = rec.duration_hours
+                if trip.route_provider is None and rec.provider:
+                    trip.route_provider = rec.provider
 
             await version_service.persist_route_version(
                 trip_id=trip.id,
@@ -413,7 +497,21 @@ async def create_trip(
         trip_business_id=trip.trip_id,
         payload={
             "origin_location": trip.origin_location,
+            "origin_lat": trip.origin_lat,
+            "origin_lng": trip.origin_lng,
+            "origin_place_id": trip.origin_place_id,
+            "origin_address": trip.origin_address,
             "destination_location": trip.destination_location,
+            "destination_lat": trip.destination_lat,
+            "destination_lng": trip.destination_lng,
+            "destination_place_id": trip.destination_place_id,
+            "destination_address": trip.destination_address,
+            "route_distance_km": trip.route_distance_km,
+            "route_duration_hours": trip.route_duration_hours,
+            "route_toll_estimate": trip.route_toll_estimate,
+            "route_provider": trip.route_provider,
+            "route_polyline": trip.route_polyline,
+            "waypoints": trip.waypoints,
             "vehicle_id": trip.vehicle_id,
             "driver_id": trip.driver_id,
             "planned_distance": trip.planned_distance,
@@ -697,6 +795,69 @@ async def update_trip(
 
     if payload.waypoints is not None:
         trip.waypoints = [w.model_dump() for w in payload.waypoints]
+
+    if payload.origin_location is not None:
+        trip.origin_location = payload.origin_location
+    if payload.origin_address is not None:
+        trip.origin_address = payload.origin_address
+    if payload.origin_place_id is not None:
+        trip.origin_place_id = payload.origin_place_id
+    if payload.origin_lat is not None or payload.origin_lng is not None or (
+        payload.origin_place_id is not None and (trip.origin_lat is None or trip.origin_lng is None)
+    ):
+        o_lat, o_lng, o_pid, o_addr = await _resolve_trip_endpoint_coords(
+            location_text=payload.origin_location or trip.origin_location,
+            address_text=payload.origin_address or trip.origin_address,
+            place_id=payload.origin_place_id or trip.origin_place_id,
+            lat=payload.origin_lat,
+            lng=payload.origin_lng,
+            label="origin",
+        )
+        if o_lat is not None and o_lng is not None:
+            trip.origin_lat = o_lat
+            trip.origin_lng = o_lng
+        if o_pid is not None:
+            trip.origin_place_id = o_pid
+        if o_addr is not None and trip.origin_address is None:
+            trip.origin_address = o_addr
+
+    if payload.destination_location is not None:
+        trip.destination_location = payload.destination_location
+    if payload.destination_address is not None:
+        trip.destination_address = payload.destination_address
+    if payload.destination_place_id is not None:
+        trip.destination_place_id = payload.destination_place_id
+    if payload.destination_lat is not None or payload.destination_lng is not None or (
+        payload.destination_place_id is not None and (trip.destination_lat is None or trip.destination_lng is None)
+    ):
+        d_lat, d_lng, d_pid, d_addr = await _resolve_trip_endpoint_coords(
+            location_text=payload.destination_location or trip.destination_location,
+            address_text=payload.destination_address or trip.destination_address,
+            place_id=payload.destination_place_id or trip.destination_place_id,
+            lat=payload.destination_lat,
+            lng=payload.destination_lng,
+            label="destination",
+        )
+        if d_lat is not None and d_lng is not None:
+            trip.destination_lat = d_lat
+            trip.destination_lng = d_lng
+        if d_pid is not None:
+            trip.destination_place_id = d_pid
+        if d_addr is not None and trip.destination_address is None:
+            trip.destination_address = d_addr
+
+    if payload.route_distance_km is not None:
+        trip.route_distance_km = payload.route_distance_km
+    if payload.route_duration_hours is not None:
+        trip.route_duration_hours = payload.route_duration_hours
+    if payload.route_toll_estimate is not None:
+        trip.route_toll_estimate = payload.route_toll_estimate
+    if payload.route_provider is not None:
+        trip.route_provider = payload.route_provider
+    if payload.route_polyline is not None:
+        trip.route_polyline = payload.route_polyline
+    if payload.planned_distance is not None:
+        trip.planned_distance = payload.planned_distance
 
     from services.audit_service import record_audit_event
     await record_audit_event(

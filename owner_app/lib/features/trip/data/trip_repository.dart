@@ -313,8 +313,8 @@ class OwnerTripRepository {
               .map((e) => Map<String, dynamic>.from(e))
               .toList()
           : [];
-    } catch (_) {
-      return [];
+    } catch (e) {
+      throw ApiException.fromDio(e);
     }
   }
 
@@ -324,9 +324,27 @@ class OwnerTripRepository {
         '/api/v1/locations/details',
         queryParameters: {'place_id': placeId},
       );
-      return res.data is Map ? Map<String, dynamic>.from(res.data as Map) : null;
-    } catch (_) {
-      return null;
+      if (res.data is! Map) return null;
+      final details = Map<String, dynamic>.from(res.data as Map);
+      final lat = (details['lat'] as num?)?.toDouble();
+      final lng = (details['lng'] as num?)?.toDouble();
+      if (lat == null ||
+          lng == null ||
+          !lat.isFinite ||
+          !lng.isFinite ||
+          lat < -90 ||
+          lat > 90 ||
+          lng < -180 ||
+          lng > 180 ||
+          (lat.abs() < 1e-6 && lng.abs() < 1e-6)) {
+        throw const FormatException('Selected place is missing valid coordinates.');
+      }
+      return details;
+    } catch (e) {
+      if (e is FormatException) {
+        throw ApiException(message: e.message);
+      }
+      throw ApiException.fromDio(e);
     }
   }
 

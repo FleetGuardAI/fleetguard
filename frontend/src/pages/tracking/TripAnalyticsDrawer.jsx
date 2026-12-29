@@ -20,6 +20,7 @@ import {
   Activity
 } from 'lucide-react';
 import { cn } from '@/utils/cn';
+import { isValidCoord } from '@/utils/coords';
 import { formatDateTime, formatDurationMinutes } from '@/utils/dateTime';
 
 /**
@@ -311,27 +312,31 @@ export function TripAnalyticsDrawer({
 
                 <div className="flex items-center justify-between pt-2 border-t border-brand-200/60 text-[10px]">
                   <span className="font-mono text-slate-600">
-                    {selectedPoint.latitude.toFixed(5)}, {selectedPoint.longitude.toFixed(5)}
+                    {isValidCoord(selectedPoint.latitude, selectedPoint.longitude)
+                      ? `${Number(selectedPoint.latitude).toFixed(5)}, ${Number(selectedPoint.longitude).toFixed(5)}`
+                      : 'N/A'}
                   </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(selectedPoint.latitude, selectedPoint.longitude)}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 hover:text-brand-600 font-medium"
-                    >
-                      {copiedCoords ? <Check className="w-2.5 h-2.5 text-emerald-600" /> : <Copy className="w-2.5 h-2.5" />}
-                      <span>{copiedCoords ? 'Copied' : 'Copy'}</span>
-                    </button>
-                    <a
-                      href={`https://www.google.com/maps?q=${selectedPoint.latitude},${selectedPoint.longitude}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 hover:text-brand-600 font-medium"
-                    >
-                      <ExternalLink className="w-2.5 h-2.5" />
-                      <span>Maps</span>
-                    </a>
-                  </div>
+                  {isValidCoord(selectedPoint.latitude, selectedPoint.longitude) && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(Number(selectedPoint.latitude), Number(selectedPoint.longitude))}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 hover:text-brand-600 font-medium"
+                      >
+                        {copiedCoords ? <Check className="w-2.5 h-2.5 text-emerald-600" /> : <Copy className="w-2.5 h-2.5" />}
+                        <span>{copiedCoords ? 'Copied' : 'Copy'}</span>
+                      </button>
+                      <a
+                        href={`https://www.google.com/maps?q=${Number(selectedPoint.latitude)},${Number(selectedPoint.longitude)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 hover:text-brand-600 font-medium"
+                      >
+                        <ExternalLink className="w-2.5 h-2.5" />
+                        <span>Maps</span>
+                      </a>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -395,7 +400,9 @@ export function TripAnalyticsDrawer({
                             {spd !== null ? `${spd.toFixed(1)}k` : '—'}
                           </td>
                           <td className="py-1 px-2 text-slate-500 text-[10px] truncate max-w-[100px]">
-                            {pt.latitude.toFixed(4)}, {pt.longitude.toFixed(4)}
+                            {isValidCoord(pt.latitude, pt.longitude)
+                              ? `${Number(pt.latitude).toFixed(4)}, ${Number(pt.longitude).toFixed(4)}`
+                              : 'N/A'}
                           </td>
                         </tr>
                       );

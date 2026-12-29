@@ -185,11 +185,41 @@ class TripUpdated(BaseModel):
     required_driver_qualification: Optional[str] = None
     cargo_temperature_required: Optional[bool] = None
     waypoints: Optional[List[TripWaypoint]] = None
+    origin_location: Optional[str] = None
+    origin_lat: Optional[float] = None
+    origin_lng: Optional[float] = None
+    origin_place_id: Optional[str] = None
+    origin_address: Optional[str] = None
+    destination_location: Optional[str] = None
+    destination_lat: Optional[float] = None
+    destination_lng: Optional[float] = None
+    destination_place_id: Optional[str] = None
+    destination_address: Optional[str] = None
+    route_distance_km: Optional[float] = None
+    route_duration_hours: Optional[float] = None
+    route_toll_estimate: Optional[float] = None
+    route_provider: Optional[str] = None
+    route_polyline: Optional[str] = None
+    planned_distance: Optional[float] = None
 
 class TripCreated(BaseModel):
     trip_id: str
     origin_location: Optional[str] = None
+    origin_lat: Optional[float] = None
+    origin_lng: Optional[float] = None
+    origin_place_id: Optional[str] = None
+    origin_address: Optional[str] = None
     destination_location: Optional[str] = None
+    destination_lat: Optional[float] = None
+    destination_lng: Optional[float] = None
+    destination_place_id: Optional[str] = None
+    destination_address: Optional[str] = None
+    route_distance_km: Optional[float] = None
+    route_duration_hours: Optional[float] = None
+    route_toll_estimate: Optional[float] = None
+    route_provider: Optional[str] = None
+    route_polyline: Optional[str] = None
+    waypoints: Optional[List[TripWaypoint]] = None
     planned_distance: Optional[float] = None
     planned_start_time: Optional[datetime] = None
     planned_end_time: Optional[datetime] = None

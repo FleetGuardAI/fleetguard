@@ -686,7 +686,11 @@ async def complete_trip(
     await db.refresh(trip)
     
     # Run canonical telemetry calculation in background
-    background_tasks.add_task(TripCompletionService.run_telemetry_finalization_task, trip.id)
+    background_tasks.add_task(
+        TripCompletionService.run_telemetry_finalization_task,
+        trip.id,
+        trip.company_id,
+    )
 
     logger.info(f"Trip {trip_id} completed by driver {driver.id}")
     return _build_trip_response(trip, driver=driver)

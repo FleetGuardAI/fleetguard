@@ -611,3 +611,143 @@ async def test_analytics_consistency_leaderboard_reconciliation_and_corridors(cl
     assert comp_drv_map["Zero Trip Pilot"]["status"] == "INCOMPLETE"
     assert comp_drv_map["Pending KYC"]["status"] == "PENDING"
 
+
+@pytest.mark.asyncio
+async def test_phase2_analytics_gps_distance_reconciliation_bounds_and_quality(client, db_session):
+    """
+    Phase 2 analytics verification:
+      1. Combines DriverLocation + VehicleLocation without double-counting overlapping timestamps.
+      2. Enforces BOTH start_dt and end_dt bounds on telemetry queries.
+      3. Recovers DriverLocation.vehicle_id IS NULL via trip_id and Driver -> Vehicle.assigned_driver_id.
+      4. Tracks >100 km jumps explicitly in signal_gap_km / signal_gap_count.
+      5. Separates planned_distance_km, actual_odometer_km, gps_tracked_distance_km, telemetry_coverage_pct,
+         distance_coverage_pct, and derives gps_data_quality from distance_coverage_pct (e.g. 76/906 => POOR).
+    """
+    from models.location_tracking import DriverLocation, LocationSource, VehicleLocation
+    from services.analytics_cache import invalidate_company_analytics
+
+    suf = uuid.uuid4().hex[:6]
+    owner = _register_company(client, suf)
+    headers = owner["headers"]
+    cid = owner["company"]["id"]
+    now = datetime.now(timezone.utc)
+
+    d1 = Driver(
+        company_id=cid, name="Reconcile Pilot", phone_number=f"+9196{abs(hash(suf + 'r')) % 100000000:08d}",
+        status=DriverStatus.ACTIVE, verification_status=VerificationStatus.APPROVED,
+        license_valid_until=(now + timedelta(days=90)).date(),
+    )
+    db_session.add(d1)
+    await db_session.flush()
+
+    v1 = Vehicle(
+        company_id=cid, registration_number=f"RJ14REC{abs(hash(suf)) % 900 + 100}",
+        make="Tata", model="Prima", year=2024, status=VehicleStatus.ACTIVE,
+        assigned_driver_id=d1.id,
+    )
+    v2 = Vehicle(
+        company_id=cid, registration_number=f"RJ14SIL{abs(hash(suf + 's')) % 900 + 100}",
+        make="Ashok", model="Dost", year=2024, status=VehicleStatus.ACTIVE,
+    )
+    db_session.add_all([v1, v2])
+    await db_session.flush()
+
+    # Custom historical window: 20 days ago -> 10 days ago
+    win_start = (now - timedelta(days=20)).date().isoformat()
+    win_end = (now - timedelta(days=10)).date().isoformat()
+    t_mid = now - timedelta(days=15)
+
+    # Trip with 906.31 km planned distance and 820.0 km odometer
+    t = Trip(
+        trip_id=f"TRP-REC-{suf}", company_id=cid, vehicle_id=v1.id, driver_id=d1.id,
+        origin_location="Pune, Maharashtra, India", destination_location="Jaipur, Rajasthan, India",
+        status=TripStatus.COMPLETED, revenue=50000.0,
+        planned_distance=906.31, actual_distance=820.0,
+        planned_start_time=t_mid - timedelta(hours=6),
+        actual_start_time=t_mid - timedelta(hours=6),
+        actual_end_time=t_mid,
+    )
+    db_session.add(t)
+    await db_session.flush()
+
+    # Stream for v1 inside [win_start, win_end]:
+    # - Hardware A: Pune (18.5204, 73.8567) -> Lonavala (18.7516, 73.4067) ~ 53.8 km
+    # - DriverLocation overlapping within 5s of Lonavala (vehicle_id=NULL, recovered via trip_id!) -> NOT double-counted
+    # - DriverLocation 30m later (vehicle_id=NULL, recovered via assigned_driver_id!) -> Khalapur/Khopoli (~22 km)
+    #   (Total valid GPS distance ~= 75.8 km, closely matching the ~76 km / 906.31 km POOR case!)
+    # - Out-of-window ping AFTER win_end (now - 2 days, Mumbai->Delhi teleport/distance) -> MUST be excluded by end_dt!
+    # - >100 km jump inside window (Khopoli -> Vadodara ~340 km) -> excluded from gps_tracked_distance_km and counted in signal_gap_km!
+    db_session.add_all([
+        VehicleLocation(
+            vehicle_id=v1.id, company_id=cid, latitude=18.5204, longitude=73.8567,
+            speed=15.0, timestamp=t_mid - timedelta(hours=5), source=LocationSource.HARDWARE_GPS,
+            event_fingerprint=f"rec-{suf}-1",
+        ),
+        VehicleLocation(
+            vehicle_id=v1.id, company_id=cid, latitude=18.7516, longitude=73.4067,
+            speed=15.0, timestamp=t_mid - timedelta(hours=4), source=LocationSource.HARDWARE_GPS,
+            event_fingerprint=f"rec-{suf}-2",
+        ),
+        DriverLocation(
+            driver_id=d1.id, vehicle_id=None, trip_id=t.id, company_id=cid,
+            latitude=18.7520, longitude=73.4070, speed=15.0,
+            timestamp=t_mid - timedelta(hours=4) + timedelta(seconds=5),  # overlaps hardware ping
+        ),
+        DriverLocation(
+            driver_id=d1.id, vehicle_id=None, trip_id=None, company_id=cid,
+            latitude=18.8850, longitude=73.2550, speed=14.0,
+            timestamp=t_mid - timedelta(hours=3, minutes=20),  # recovered via assigned_driver_id (~21.8 km)
+        ),
+        VehicleLocation(
+            vehicle_id=v1.id, company_id=cid, latitude=22.3072, longitude=73.1812,
+            speed=18.0, timestamp=t_mid - timedelta(hours=2), source=LocationSource.HARDWARE_GPS,
+            event_fingerprint=f"rec-{suf}-gap",  # >100 km signal gap (~380 km)
+        ),
+        VehicleLocation(
+            vehicle_id=v1.id, company_id=cid, latitude=22.3500, longitude=73.1812,
+            speed=18.0, timestamp=now - timedelta(days=2), source=LocationSource.HARDWARE_GPS,
+            event_fingerprint=f"rec-{suf}-after",  # OUTSIDE win_end -> must NOT be counted!
+        ),
+    ])
+    await db_session.commit()
+    await invalidate_company_analytics(cid)
+
+    fuel_res = client.get(
+        "/api/v1/analytics/fuel",
+        headers=headers,
+        params={"period": "custom", "start_date": win_start, "end_date": win_end},
+    )
+    assert fuel_res.status_code == 200
+    fu_sum = fuel_res.json()["summary"]
+
+    # 1 of 2 vehicles active => telemetry_coverage_pct == 50.0%
+    assert fu_sum["telemetry_coverage_pct"] == 50.0
+    assert fu_sum["planned_distance_km"] == 906.31
+    assert fu_sum["actual_odometer_km"] == 820.0
+    # Valid GPS distance ~ 53.8 + 21.8 ~= 75.6 km (neither double-counted nor including post-win_end ping nor >100km jump)
+    assert 70.0 < fu_sum["gps_tracked_distance_km"] < 82.0
+    assert fu_sum["gps_distance_km"] == fu_sum["gps_tracked_distance_km"]
+    # Signal gap > 100 km explicitly surfaced!
+    assert fu_sum["signal_gap_count"] == 1
+    assert fu_sum["signal_gap_km"] > 300.0
+    # 75.6 / 906.31 ~ 8.3% (< 25%) => POOR (NOT PARTIAL 50%!)
+    assert 7.0 < fu_sum["distance_coverage_pct"] < 10.0
+    assert fu_sum["gps_data_quality"] == "POOR"
+
+    # Executive Overview diagnostics agree completely
+    ov_res = client.get(
+        "/api/v1/analytics/overview",
+        headers=headers,
+        params={"period": "custom", "start_date": win_start, "end_date": win_end},
+    )
+    assert ov_res.status_code == 200
+    diag = ov_res.json()["diagnostics"]
+    assert diag["telemetry_coverage_pct"] == 50.0
+    assert diag["planned_distance_km"] == 906.31
+    assert diag["actual_odometer_km"] == 820.0
+    assert diag["gps_tracked_distance_km"] == fu_sum["gps_tracked_distance_km"]
+    assert diag["distance_coverage_pct"] == fu_sum["distance_coverage_pct"]
+    assert diag["gps_data_quality"] == "POOR"
+    assert diag["signal_gap_count"] == 1
+
+

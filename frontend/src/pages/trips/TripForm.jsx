@@ -16,6 +16,7 @@ import { RouteMap } from '@/components/trip/RouteMap';
 import { IntelligencePanel } from '@/components/trip/IntelligencePanel';
 import { motion } from 'framer-motion';
 import { cn } from '@/utils/cn';
+import { isValidCoord } from '@/utils/coords';
 
 export default function TripForm() {
   const navigate = useNavigate();
@@ -74,8 +75,11 @@ export default function TripForm() {
   }, []);
 
   // Effect: Auto-calculate ranked route options when origin, destination, or vehicle change
+  const hasValidOrigin = isValidCoord(origin?.lat, origin?.lng);
+  const hasValidDestination = isValidCoord(destination?.lat, destination?.lng);
+
   useEffect(() => {
-    if (origin?.lat && destination?.lat) {
+    if (hasValidOrigin && hasValidDestination) {
       let cancelled = false;
       const fetchRoutes = async () => {
         try {
@@ -198,7 +202,7 @@ export default function TripForm() {
   }, [origin, destination, routeData, formData]);
 
   useEffect(() => {
-    if (origin?.lat && destination?.lat) {
+    if (hasValidOrigin && hasValidDestination) {
       getCorridorBenchmark({
         origin_lat: origin.lat,
         origin_lng: origin.lng,
@@ -262,8 +266,8 @@ export default function TripForm() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!origin || !destination) {
-      error('Validation Error', 'Please select pickup and dropoff locations.');
+    if (!hasValidOrigin || !hasValidDestination) {
+      error('Validation Error', 'Please pick valid pickup and dropoff suggestions with coordinates from the dropdown.');
       return;
     }
     if (!formData.vehicle_id || !formData.driver_id) {
@@ -340,6 +344,11 @@ export default function TripForm() {
                     onChange={setOrigin} 
                     placeholder="Search origin..." 
                   />
+                  {origin && !hasValidOrigin && (
+                    <p className="mt-1 text-xs text-amber-700" data-testid="origin-coords-warning">
+                      Select a valid suggestion from the dropdown to set pickup coordinates.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-content mb-1">Dropoff Location</label>
@@ -348,6 +357,11 @@ export default function TripForm() {
                     onChange={setDestination} 
                     placeholder="Search destination..." 
                   />
+                  {destination && !hasValidDestination && (
+                    <p className="mt-1 text-xs text-amber-700" data-testid="destination-coords-warning">
+                      Select a valid suggestion from the dropdown to set dropoff coordinates.
+                    </p>
+                  )}
                 </div>
 
                 {/* Multi-Stop Waypoints Editor */}
@@ -379,7 +393,7 @@ export default function TripForm() {
                       size="sm"
                       variant="outline"
                       icon={<Plus className="w-3.5 h-3.5" />}
-                      disabled={!newStopLoc}
+                      disabled={!isValidCoord(newStopLoc?.lat, newStopLoc?.lng)}
                       onClick={() => {
                         if (!newStopLoc) return;
                         setWaypoints((prev) => [
@@ -417,7 +431,7 @@ export default function TripForm() {
                   )}
                 </div>
 
-                {origin?.lat && destination?.lat && (
+                {hasValidOrigin && hasValidDestination && (
                   <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} className="space-y-3">
                     <RouteMap 
                       origin={origin} 
@@ -777,7 +791,7 @@ export default function TripForm() {
                 type="submit" 
                 form="trip-form"
                 loading={loading}
-                disabled={!origin || !destination || !formData.vehicle_id || !formData.driver_id}
+                disabled={!hasValidOrigin || !hasValidDestination || !formData.vehicle_id || !formData.driver_id}
                 variant={intelligence?.recommendation === 'AVOID' ? 'destructive' : 'brand'}
               >
                 Dispatch Trip

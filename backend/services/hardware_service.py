@@ -664,7 +664,11 @@ class HardwareService:
                     details={
                         "latitude": asset.last_known_lat,
                         "longitude": asset.last_known_lng,
-                        "speed_kmh": asset.last_known_speed,
+                        "speed_kmh": (
+                            round(asset.last_known_speed * 3.6, 1)
+                            if asset.last_known_speed is not None
+                            else None
+                        ),
                         "ignition": asset.last_known_ignition,
                         "battery_volts": asset.last_known_battery,
                         "age_minutes": age_mins

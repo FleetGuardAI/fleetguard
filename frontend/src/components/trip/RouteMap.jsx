@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Map as GoogleMap, AdvancedMarker, InfoWindow } from '@vis.gl/react-google-maps';
 import { MapPin, Navigation, Truck, AlertTriangle } from 'lucide-react';
 import { cn } from '@/utils/cn';
+import { isValidCoord } from '@/utils/coords';
 import { DEFAULT_INDIA_CENTER } from '@/config/maps';
 import {
   GoogleBoundsFitter,
@@ -69,14 +70,14 @@ export function RouteMap({
 
   const boundsPoints = useMemo(() => {
     const b = [];
-    if (origin?.lat && origin?.lng) b.push({ lat: origin.lat, lng: origin.lng });
-    if (destination?.lat && destination?.lng) b.push({ lat: destination.lat, lng: destination.lng });
-    if (currentPosition?.lat && currentPosition?.lng) {
-      b.push({ lat: currentPosition.lat, lng: currentPosition.lng });
+    if (isValidCoord(origin?.lat, origin?.lng)) b.push({ lat: Number(origin.lat), lng: Number(origin.lng) });
+    if (isValidCoord(destination?.lat, destination?.lng)) b.push({ lat: Number(destination.lat), lng: Number(destination.lng) });
+    if (isValidCoord(currentPosition?.lat, currentPosition?.lng)) {
+      b.push({ lat: Number(currentPosition.lat), lng: Number(currentPosition.lng) });
     }
     if (waypoints?.length) {
       waypoints.forEach((w) => {
-        if (w?.lat && w?.lng) b.push({ lat: w.lat, lng: w.lng });
+        if (isValidCoord(w?.lat, w?.lng)) b.push({ lat: Number(w.lat), lng: Number(w.lng) });
       });
     }
     if (breadcrumbsPolyline?.length) {
@@ -90,8 +91,8 @@ export function RouteMap({
     }
     if (deviationMarkers?.length) {
       deviationMarkers.forEach((d) => {
-        if (d.last_latitude && d.last_longitude) {
-          b.push({ lat: d.last_latitude, lng: d.last_longitude });
+        if (isValidCoord(d.last_latitude, d.last_longitude)) {
+          b.push({ lat: Number(d.last_latitude), lng: Number(d.last_longitude) });
         }
       });
     }
@@ -108,7 +109,7 @@ export function RouteMap({
 
   const fallbackRows = useMemo(() => {
     const rows = [];
-    if (currentPosition?.lat && currentPosition?.lng) {
+    if (isValidCoord(currentPosition?.lat, currentPosition?.lng)) {
       rows.push({
         id: 'current-pos',
         label: currentPosition.label || 'Live Vehicle Position',
@@ -118,7 +119,7 @@ export function RouteMap({
       });
     }
     (waypoints || []).forEach((w, idx) => {
-      if (w?.lat && w?.lng) {
+      if (isValidCoord(w?.lat, w?.lng)) {
         rows.push({
           id: `wp-${idx}`,
           label: w.name || `Stop #${idx + 1}`,
@@ -198,13 +199,13 @@ export function RouteMap({
             />
           )}
 
-          {origin?.lat && origin?.lng && (
+          {isValidCoord(origin?.lat, origin?.lng) && (
             <AdvancedMarker
-              position={{ lat: origin.lat, lng: origin.lng }}
+              position={{ lat: Number(origin.lat), lng: Number(origin.lng) }}
               onClick={() =>
                 setSelectedPopup({
-                  lat: origin.lat,
-                  lng: origin.lng,
+                  lat: Number(origin.lat),
+                  lng: Number(origin.lng),
                   title: 'Origin',
                   subtitle: origin.label || 'Trip Origin',
                 })
@@ -214,13 +215,13 @@ export function RouteMap({
             </AdvancedMarker>
           )}
 
-          {destination?.lat && destination?.lng && (
+          {isValidCoord(destination?.lat, destination?.lng) && (
             <AdvancedMarker
-              position={{ lat: destination.lat, lng: destination.lng }}
+              position={{ lat: Number(destination.lat), lng: Number(destination.lng) }}
               onClick={() =>
                 setSelectedPopup({
-                  lat: destination.lat,
-                  lng: destination.lng,
+                  lat: Number(destination.lat),
+                  lng: Number(destination.lng),
                   title: 'Destination',
                   subtitle: destination.label || 'Trip Destination',
                 })
@@ -231,14 +232,14 @@ export function RouteMap({
           )}
 
           {waypoints.map((wp, idx) =>
-            wp?.lat && wp?.lng ? (
+            isValidCoord(wp?.lat, wp?.lng) ? (
               <AdvancedMarker
                 key={`wp-${idx}`}
-                position={{ lat: wp.lat, lng: wp.lng }}
+                position={{ lat: Number(wp.lat), lng: Number(wp.lng) }}
                 onClick={() =>
                   setSelectedPopup({
-                    lat: wp.lat,
-                    lng: wp.lng,
+                    lat: Number(wp.lat),
+                    lng: Number(wp.lng),
                     title: wp.name || `Stop #${idx + 1}`,
                     subtitle: `${wp.stop_type || 'STOP'}${wp.notes ? ` • ${wp.notes}` : ''}`,
                   })
@@ -250,14 +251,14 @@ export function RouteMap({
           )}
 
           {stopMarkers.map((s, idx) =>
-            s?.lat && s?.lng ? (
+            isValidCoord(s?.lat, s?.lng) ? (
               <AdvancedMarker
                 key={`dwell-${idx}`}
-                position={{ lat: s.lat, lng: s.lng }}
+                position={{ lat: Number(s.lat), lng: Number(s.lng) }}
                 onClick={() =>
                   setSelectedPopup({
-                    lat: s.lat,
-                    lng: s.lng,
+                    lat: Number(s.lat),
+                    lng: Number(s.lng),
                     title: 'Dwell Stop',
                     subtitle: s.duration_minutes ? `Duration: ${s.duration_minutes} min` : 'Stopped',
                   })
@@ -268,13 +269,13 @@ export function RouteMap({
             ) : null
           )}
 
-          {currentPosition?.lat && currentPosition?.lng && (
+          {isValidCoord(currentPosition?.lat, currentPosition?.lng) && (
             <AdvancedMarker
-              position={{ lat: currentPosition.lat, lng: currentPosition.lng }}
+              position={{ lat: Number(currentPosition.lat), lng: Number(currentPosition.lng) }}
               onClick={() =>
                 setSelectedPopup({
-                  lat: currentPosition.lat,
-                  lng: currentPosition.lng,
+                  lat: Number(currentPosition.lat),
+                  lng: Number(currentPosition.lng),
                   title: 'Current Position',
                   subtitle: currentPosition.label || 'Live Vehicle Position',
                 })
@@ -285,7 +286,7 @@ export function RouteMap({
           )}
 
           {deviationMarkers.map((dev, idx) =>
-            dev.last_latitude && dev.last_longitude ? (
+            isValidCoord(dev.last_latitude, dev.last_longitude) ? (
               <AdvancedMarker
                 key={dev.event_id || idx}
                 position={{ lat: dev.last_latitude, lng: dev.last_longitude }}

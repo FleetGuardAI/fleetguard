@@ -16,7 +16,7 @@ import jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database import AsyncSessionLocal, get_db
+from database import AsyncSessionLocal, bind_session_tenant, get_db
 from config import settings
 from models.user import User, UserRole
 from models.auth_session import AuthSession
@@ -244,6 +244,9 @@ async def driver_websocket_endpoint(
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
+        if user.company_id is not None:
+            await bind_session_tenant(db, user.company_id)
+
         driver_result = await db.execute(select(Driver).where(Driver.id == driver_id))
         driver = driver_result.scalar_one_or_none()
         if not driver:
@@ -364,6 +367,8 @@ async def fleet_websocket_endpoint(
             )
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
+
+        await bind_session_tenant(db, user.company_id or company_id)
 
     from services.auth_service import _release_read_transaction
     await _release_read_transaction(db)

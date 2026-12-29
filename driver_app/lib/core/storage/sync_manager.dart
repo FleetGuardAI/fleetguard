@@ -11,6 +11,7 @@ import 'local_database.dart';
 
 /// Manages offline-to-online data synchronization.
 /// Watches connectivity and automatically syncs pending items when online.
+@Deprecated('Use LocationService.flushPendingLocations and SyncService instead')
 class SyncManager {
   SyncManager(this._apiClient) {
     _connectivity.onConnectivityChanged.listen((dynamic results) {

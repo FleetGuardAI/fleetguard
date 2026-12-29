@@ -387,6 +387,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     import asyncio
     sweeper_task = None
     if os.environ.get("TESTING", "").lower() != "true":
+        try:
+            from services.maps_service import purge_poisoned_geocode_cache
+            async with async_session_factory() as s_db:
+                await purge_poisoned_geocode_cache(s_db)
+        except Exception as cleanup_err:
+            logger.warning(f"Geocode cache cleanup notice: {cleanup_err}")
         async def _periodic_compliance_sweeper():
             await asyncio.sleep(20)
             while True:

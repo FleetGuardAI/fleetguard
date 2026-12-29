@@ -21,6 +21,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from database import bind_session_tenant
 from models.fuel_domain import FuelSource, FuelState, FuelStateReliability
 from models.location_tracking import LocationSource, VehicleCurrentLocation
 from models.operational_event import EntityType, EventType, OperationalEvent
@@ -87,6 +88,7 @@ class TelemetryReplayService:
         device_id: Optional[str] = None,
         limit: int = 100,
     ) -> TelemetryDLQListResponse:
+        await bind_session_tenant(self.session, self.company_id)
         stmt = (
             select(TelemetryDeadLetterItem)
             .where(TelemetryDeadLetterItem.company_id == self.company_id)
@@ -115,6 +117,7 @@ class TelemetryReplayService:
         device_id: Optional[str] = None,
         limit: int = 100,
     ) -> DLQReplayResponse:
+        await bind_session_tenant(self.session, self.company_id)
         stmt = (
             select(TelemetryDeadLetterItem)
             .where(
@@ -199,6 +202,7 @@ class TelemetryReplayService:
         for `(company_id, vehicle_id)` from immutable `operational_events` ordered by
         `(occurred_at ASC, id ASC)` without mutating `operational_events`.
         """
+        await bind_session_tenant(self.session, self.company_id)
         vehicle = (
             await self.session.execute(
                 select(Vehicle).where(

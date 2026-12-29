@@ -1,16 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
+import * as apiClient from '@/api/client';
+import { useAuth } from '@/context/AuthContext';
 
 function getFleetAuthContext() {
   try {
     const rawUser =
-      localStorage.getItem('fleetguard_user') ||
-      sessionStorage.getItem('fleetguard_user');
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('fleetguard_user') : null) ||
+      (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('fleetguard_user') : null);
     const parsed = rawUser ? JSON.parse(rawUser) : null;
     const companyId = parsed?.company?.id || parsed?.user?.company_id || parsed?.company_id || null;
     return { companyId };
   } catch {
     return { companyId: null };
   }
+}
+
+function resolveCompanyId(authUser) {
+  const fromContext =
+    authUser?.company?.id || authUser?.user?.company_id || authUser?.company_id || null;
+  if (fromContext) return fromContext;
+  return getFleetAuthContext().companyId;
 }
 
 function buildFleetWsUrl(companyId) {
@@ -32,44 +41,100 @@ function buildFleetWsUrl(companyId) {
  * Fails gracefully in test environments or when auth is absent.
  */
 export function useFleetWebSocket(onEvent, { enabled = true } = {}) {
+  const { user } = useAuth();
   const [connected, setConnected] = useState(false);
+  const [companyId, setCompanyId] = useState(() => resolveCompanyId(user));
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
   useEffect(() => {
-    if (!enabled || typeof WebSocket === 'undefined') return undefined;
+    setCompanyId(resolveCompanyId(user));
+  }, [user]);
 
-    const { companyId } = getFleetAuthContext();
-    if (!companyId) return undefined;
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const syncAuthCompany = () => {
+      setCompanyId(resolveCompanyId(user));
+    };
+    window.addEventListener('fleetguard:auth-changed', syncAuthCompany);
+    window.addEventListener('storage', syncAuthCompany);
+    return () => {
+      window.removeEventListener('fleetguard:auth-changed', syncAuthCompany);
+      window.removeEventListener('storage', syncAuthCompany);
+    };
+  }, [user]);
+
+  useEffect(() => {
+    if (!enabled || !companyId || typeof WebSocket === 'undefined') {
+      setConnected(false);
+      return undefined;
+    }
 
     const url = buildFleetWsUrl(companyId);
     if (!url) return undefined;
 
     let ws = null;
     let pingTimer = null;
+    let pongTimeoutTimer = null;
     let reconnectTimer = null;
     let closedByCleanup = false;
     let attempt = 0;
 
+    const clearTimers = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (pongTimeoutTimer) {
+        clearTimeout(pongTimeoutTimer);
+        pongTimeoutTimer = null;
+      }
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const scheduleReconnect = (delayMs) => {
+      if (closedByCleanup) return;
+      reconnectTimer = setTimeout(connect, delayMs);
+    };
+
     const connect = () => {
       if (closedByCleanup) return;
+      clearTimers();
       try {
         ws = new WebSocket(url);
       } catch {
+        attempt += 1;
+        const delay = Math.min(15000, 2000 * Math.pow(1.5, Math.min(attempt, 5)));
+        scheduleReconnect(delay);
         return;
       }
 
       ws.onopen = () => {
-        attempt = 0;
-        setConnected(true);
         pingTimer = setInterval(() => {
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping' }));
+            if (pongTimeoutTimer) clearTimeout(pongTimeoutTimer);
+            pongTimeoutTimer = setTimeout(() => {
+              try {
+                ws?.close(4000, 'pong_timeout');
+              } catch {
+                // ignore
+              }
+            }, 15000);
           }
         }, 30000);
       };
 
       ws.onmessage = (evt) => {
+        if (pongTimeoutTimer) {
+          clearTimeout(pongTimeoutTimer);
+          pongTimeoutTimer = null;
+        }
+        attempt = 0;
+        setConnected(true);
         try {
           const msg = JSON.parse(evt.data);
           if (msg && msg.type && msg.type !== 'pong' && msg.type !== 'connection_established') {
@@ -80,14 +145,26 @@ export function useFleetWebSocket(onEvent, { enabled = true } = {}) {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = async (evt) => {
         setConnected(false);
-        if (pingTimer) clearInterval(pingTimer);
-        if (!closedByCleanup) {
-          attempt += 1;
-          const delay = Math.min(15000, 2000 * Math.pow(1.5, Math.min(attempt, 5)));
-          reconnectTimer = setTimeout(connect, delay);
+        clearTimers();
+        if (closedByCleanup) return;
+
+        attempt += 1;
+        if (evt?.code === 1008) {
+          const refreshFn =
+            typeof apiClient.refreshSessionCookie === 'function'
+              ? apiClient.refreshSessionCookie
+              : null;
+          if (!refreshFn) return;
+          const refreshed = await refreshFn().catch(() => false);
+          if (!refreshed || closedByCleanup) {
+            return;
+          }
         }
+
+        const delay = Math.min(15000, 2000 * Math.pow(1.5, Math.min(attempt, 5)));
+        scheduleReconnect(delay);
       };
 
       ws.onerror = () => {
@@ -104,15 +181,14 @@ export function useFleetWebSocket(onEvent, { enabled = true } = {}) {
     return () => {
       closedByCleanup = true;
       setConnected(false);
-      if (pingTimer) clearInterval(pingTimer);
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      clearTimers();
       try {
         ws?.close();
       } catch {
         // ignore
       }
     };
-  }, [enabled]);
+  }, [enabled, companyId]);
 
   return { connected };
 }

@@ -16,6 +16,7 @@ from __future__ import annotations
 import calendar
 import math
 import re
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
@@ -31,7 +32,7 @@ from models.fuel_anomaly import FuelAnomaly
 from models.fuel_domain import FuelTransaction, FuelTransactionType
 from models.fuel_financial_impact import FuelFinancialImpact
 from models.fuel_log import FuelLog
-from models.location_tracking import AlertType, DriverLocation, LocationAlert
+from models.location_tracking import AlertType, DriverLocation, LocationAlert, VehicleLocation
 from models.maintenance_domain import (
     BreakdownTicket,
     MaintenanceRecord,
@@ -750,6 +751,235 @@ def _compute_period_slice(
     }
 
 
+def _classify_gps_quality(has_gps: bool, distance_coverage_pct: Optional[float]) -> str:
+    """Classify GPS telemetry coverage using distance_coverage_pct thresholds."""
+    if not has_gps:
+        return "NONE"
+    if distance_coverage_pct is None:
+        return "PARTIAL"
+    if distance_coverage_pct >= 75.0:
+        return "GOOD"
+    if distance_coverage_pct >= 25.0:
+        return "PARTIAL"
+    return "POOR"
+
+
+def _compute_trip_distance_breakdown(trips: list[Trip]) -> dict[str, float]:
+    """Separate planned/route distance, recorded actual odometer distance, and legacy valid total."""
+    planned_km = 0.0
+    actual_odometer_km = 0.0
+    valid_total_km = 0.0
+    for t in trips:
+        if t.status == TripStatus.CANCELLED:
+            continue
+        p_val: Optional[float] = None
+        for cand in (t.route_distance_km, t.planned_distance):
+            if cand is not None and float(cand) > 0:
+                p_val = float(cand)
+                break
+        if p_val is not None:
+            planned_km += p_val
+        if t.actual_distance is not None and float(t.actual_distance) > 0:
+            actual_odometer_km += float(t.actual_distance)
+        valid_total_km += _trip_valid_distance(t)
+    return {
+        "planned_distance_km": round(planned_km, 2),
+        "actual_odometer_km": round(actual_odometer_km, 2),
+        "trip_distance_km": round(valid_total_km, 2),
+    }
+
+
+async def _load_reconciled_gps_metrics(
+    db: AsyncSession,
+    company_id: int,
+    ds: dict[str, Any],
+    start_dt: Optional[datetime],
+    end_dt: Optional[datetime],
+    vehicle_id: Optional[int] = None,
+    driver_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """
+    Reconcile GPS telemetry across VehicleLocation (hardware/canonical) and DriverLocation (phone)
+    strictly within [start_dt, end_dt].
+
+    - Recovers missing DriverLocation.vehicle_id via trip_id -> Trip.vehicle_id or driver_id -> Vehicle.assigned_driver_id.
+    - Deduplicates DriverLocation points already mirrored via VehicleLocation.original_driver_location_id
+      or falling within 15 seconds of a VehicleLocation point on the same vehicle so overlapping streams
+      never double-count distance while preserving dense single-stream hardware pings.
+    - Tracks >100 km jumps explicitly as signal_gap_km / signal_gap_count instead of silently dropping them.
+    """
+    trip_vehicle_map: dict[int, int] = {
+        t.id: t.vehicle_id for t in ds["trips"] if t.vehicle_id is not None
+    }
+    driver_vehicle_map: dict[int, int] = {
+        v.assigned_driver_id: v.id for v in ds["vehicles"] if v.assigned_driver_id is not None
+    }
+
+    vlog_q = select(
+        VehicleLocation.vehicle_id,
+        VehicleLocation.latitude,
+        VehicleLocation.longitude,
+        VehicleLocation.speed,
+        VehicleLocation.timestamp,
+        VehicleLocation.source,
+        VehicleLocation.original_driver_location_id,
+        VehicleLocation.driver_id,
+    ).where(VehicleLocation.company_id == company_id)
+    if vehicle_id is not None:
+        vlog_q = vlog_q.where(VehicleLocation.vehicle_id == vehicle_id)
+    if start_dt is not None:
+        vlog_q = vlog_q.where(VehicleLocation.timestamp >= start_dt)
+    if end_dt is not None:
+        vlog_q = vlog_q.where(VehicleLocation.timestamp <= end_dt)
+    vlog_rows = (await db.execute(vlog_q.order_by(VehicleLocation.vehicle_id.asc(), VehicleLocation.timestamp.asc()))).all()
+
+    dloc_q = select(
+        DriverLocation.id,
+        DriverLocation.vehicle_id,
+        DriverLocation.trip_id,
+        DriverLocation.driver_id,
+        DriverLocation.latitude,
+        DriverLocation.longitude,
+        DriverLocation.speed,
+        DriverLocation.timestamp,
+    ).where(DriverLocation.company_id == company_id)
+    if driver_id is not None:
+        dloc_q = dloc_q.where(DriverLocation.driver_id == driver_id)
+    if start_dt is not None:
+        dloc_q = dloc_q.where(DriverLocation.timestamp >= start_dt)
+    if end_dt is not None:
+        dloc_q = dloc_q.where(DriverLocation.timestamp <= end_dt)
+    dloc_rows = (await db.execute(dloc_q.order_by(DriverLocation.timestamp.asc()))).all()
+
+    # Track VehicleLocation points per vehicle and dedupe identical timestamps (HARDWARE_GPS wins)
+    vlogs_by_veh: dict[int, list[tuple[datetime, int, float, float, Optional[float]]]] = defaultdict(list)
+    orig_driver_loc_ids: set[int] = set()
+    assigned_vid_for_filter = driver_vehicle_map.get(driver_id) if driver_id is not None else None
+
+    for vid, lat, lng, spd, ts, src, orig_dl_id, vl_drv_id in vlog_rows:
+        if orig_dl_id is not None:
+            orig_driver_loc_ids.add(orig_dl_id)
+        if driver_id is not None and vl_drv_id != driver_id and vid != assigned_vid_for_filter:
+            continue
+        if lat is None or lng is None or (abs(float(lat)) < 1e-6 and abs(float(lng)) < 1e-6):
+            continue
+        ts_u = _as_utc(ts)
+        if ts_u is None or not _in_window(ts_u, start_dt, end_dt):
+            continue
+        src_val = src.value if hasattr(src, "value") else str(src or "")
+        prio = 0 if "HARDWARE" in src_val.upper() else 1
+        vlogs_by_veh[vid].append((ts_u, prio, float(lat), float(lng), float(spd) if spd is not None else None))
+
+    merged_by_veh: dict[int, list[tuple[datetime, int, float, float, Optional[float]]]] = defaultdict(list)
+    vlog_epochs_by_veh: dict[int, list[float]] = {}
+    for vid, pts in vlogs_by_veh.items():
+        pts.sort(key=lambda p: (p[0], p[1]))
+        deduped: list[tuple[datetime, int, float, float, Optional[float]]] = []
+        for pt in pts:
+            if deduped and deduped[-1][0] == pt[0]:
+                continue
+            deduped.append(pt)
+        merged_by_veh[vid].extend(deduped)
+        vlog_epochs_by_veh[vid] = [p[0].timestamp() for p in deduped]
+
+    # Recover DriverLocation.vehicle_id and merge non-overlapping phone points
+    dlocs_by_veh: dict[int, list[tuple[datetime, int, float, float, Optional[float]]]] = defaultdict(list)
+    for dl_id, dl_vid, dl_trip_id, dl_drv_id, lat, lng, spd, ts in dloc_rows:
+        if dl_id in orig_driver_loc_ids:
+            continue
+        eff_vid = (
+            dl_vid
+            or (trip_vehicle_map.get(dl_trip_id) if dl_trip_id else None)
+            or (driver_vehicle_map.get(dl_drv_id) if dl_drv_id else None)
+        )
+        if not eff_vid:
+            continue
+        if vehicle_id is not None and eff_vid != vehicle_id:
+            continue
+        if lat is None or lng is None or (abs(float(lat)) < 1e-6 and abs(float(lng)) < 1e-6):
+            continue
+        ts_u = _as_utc(ts)
+        if ts_u is None or not _in_window(ts_u, start_dt, end_dt):
+            continue
+        t_ep = ts_u.timestamp()
+        v_eps = vlog_epochs_by_veh.get(eff_vid)
+        if v_eps:
+            pos = bisect_left(v_eps, t_ep)
+            if (pos < len(v_eps) and abs(v_eps[pos] - t_ep) <= 15.0) or (
+                pos > 0 and abs(t_ep - v_eps[pos - 1]) <= 15.0
+            ):
+                continue
+        dlocs_by_veh[eff_vid].append((ts_u, 2, float(lat), float(lng), float(spd) if spd is not None else None))
+
+    for vid, pts in dlocs_by_veh.items():
+        pts.sort(key=lambda p: p[0])
+        deduped_dl: list[tuple[datetime, int, float, float, Optional[float]]] = []
+        for pt in pts:
+            if deduped_dl and deduped_dl[-1][0] == pt[0]:
+                continue
+            deduped_dl.append(pt)
+        merged_by_veh[vid].extend(deduped_dl)
+
+    by_vehicle: dict[int, dict[str, Any]] = {}
+    total_gps_km = 0.0
+    total_gap_km = 0.0
+    total_gap_count = 0
+    total_idle_hours = 0.0
+    total_moving_hours = 0.0
+    total_points = 0
+
+    for vid, pts in merged_by_veh.items():
+        pts.sort(key=lambda p: (p[0], p[1]))
+        total_points += len(pts)
+        acc_km = 0.0
+        gap_km = 0.0
+        gap_count = 0
+        idle_s = 0.0
+        move_s = 0.0
+        for idx in range(1, len(pts)):
+            ts1, _, lat1, lng1, _ = pts[idx - 1]
+            ts2, _, lat2, lng2, spd2 = pts[idx]
+            seg = _haversine_km(lat1, lng1, lat2, lng2)
+            if seg < 100.0:
+                acc_km += seg
+            else:
+                gap_km += seg
+                gap_count += 1
+            dt_s = (ts2 - ts1).total_seconds()
+            if 0 < dt_s <= 3600:
+                if (spd2 if spd2 is not None else 0.0) <= 0.5:
+                    idle_s += dt_s
+                else:
+                    move_s += dt_s
+        idle_h = round(idle_s / 3600.0, 2)
+        move_h = round(move_s / 3600.0, 2)
+        by_vehicle[vid] = {
+            "point_count": len(pts),
+            "gps_km": acc_km,
+            "signal_gap_km": round(gap_km, 2),
+            "signal_gap_count": gap_count,
+            "idle_hours": idle_h,
+            "moving_hours": move_h,
+        }
+        total_gps_km += acc_km
+        total_gap_km += gap_km
+        total_gap_count += gap_count
+        total_idle_hours += idle_h
+        total_moving_hours += move_h
+
+    return {
+        "has_gps": total_points > 0,
+        "total_points": total_points,
+        "active_vehicle_ids": set(by_vehicle.keys()),
+        "total_gps_km": round(total_gps_km, 2) if total_points > 0 else None,
+        "signal_gap_km": round(total_gap_km, 2),
+        "signal_gap_count": total_gap_count,
+        "total_idle_hours": round(total_idle_hours, 2) if total_points > 0 else None,
+        "total_moving_hours": round(total_moving_hours, 2) if total_points > 0 else None,
+        "by_vehicle": by_vehicle,
+    }
+
+
 # ---------------------------------------------------------------------------
 # 1. Executive Overview (All 18 KPIs + Core Charts)
 # ---------------------------------------------------------------------------
@@ -977,34 +1207,13 @@ async def get_executive_overview(
             "net_cashflow": round(b["cash_in"] - b["cash_out"], 2),
         })
 
-    # Compliance snapshot + lightweight telemetry diagnostics for overview
+    # Compliance snapshot + reconciled telemetry diagnostics for overview
     compliance_data = await get_compliance_analytics(db, company_id, vehicle_id=vehicle_id, driver_id=driver_id)
 
-    loc_q = select(
-        DriverLocation.vehicle_id,
-        DriverLocation.latitude,
-        DriverLocation.longitude,
-        DriverLocation.timestamp,
-    ).where(DriverLocation.company_id == company_id)
-    if vehicle_id is not None:
-        loc_q = loc_q.where(DriverLocation.vehicle_id == vehicle_id)
-    if win["start_dt"] is not None:
-        loc_q = loc_q.where(DriverLocation.timestamp >= win["start_dt"])
-    loc_rows = (await db.execute(loc_q.order_by(DriverLocation.vehicle_id.asc(), DriverLocation.timestamp.asc()))).all()
-
-    gps_vids: set[int] = set()
-    gps_total_km = 0.0
-    prev_by_vid: dict[int, tuple[float, float]] = {}
-    for l_vid, l_lat, l_lng, _ in loc_rows:
-        if l_vid:
-            gps_vids.add(l_vid)
-            if l_vid in prev_by_vid and l_lat is not None and l_lng is not None:
-                plat, plng = prev_by_vid[l_vid]
-                seg = _haversine_km(plat, plng, l_lat, l_lng)
-                if seg < 100.0:
-                    gps_total_km += seg
-            if l_lat is not None and l_lng is not None:
-                prev_by_vid[l_vid] = (l_lat, l_lng)
+    gps_metrics = await _load_reconciled_gps_metrics(
+        db, company_id, ds, win["start_dt"], win["end_dt"], vehicle_id=vehicle_id, driver_id=driver_id
+    )
+    dist_bd = _compute_trip_distance_breakdown(curr["completed_trips"])
 
     comp_dist_by_vid: dict[int, float] = defaultdict(float)
     for t in curr["completed_trips"]:
@@ -1020,9 +1229,19 @@ async def get_executive_overview(
         for p in curr["completed_payments"]
         if p.reconciliation_status in (ReconciliationStatus.UNRECONCILED, ReconciliationStatus.DISCREPANCY)
     ]
+    gps_vids = gps_metrics["active_vehicle_ids"]
     telemetry_cov_pct = round((len(gps_vids) / len(vehicles_scoped)) * 100.0, 1) if vehicles_scoped else None
-    trip_dist_total = round(curr["valid_distance_km"], 2)
-    gps_dist_rounded = round(gps_total_km, 2) if loc_rows else None
+    trip_dist_total = dist_bd["trip_distance_km"]
+    planned_dist_total = dist_bd["planned_distance_km"]
+    actual_odometer_total = dist_bd["actual_odometer_km"]
+    gps_dist_rounded = gps_metrics["total_gps_km"]
+    cov_denom = planned_dist_total if planned_dist_total > 0 else actual_odometer_total
+    distance_cov_pct = (
+        round(min(100.0, (gps_dist_rounded / cov_denom) * 100.0), 1)
+        if (gps_dist_rounded is not None and cov_denom > 0)
+        else (0.0 if cov_denom > 0 else None)
+    )
+    gps_quality = _classify_gps_quality(gps_metrics["has_gps"], distance_cov_pct)
     gps_gap_pct = (
         round(abs(trip_dist_total - gps_dist_rounded) / trip_dist_total * 100.0, 1)
         if (gps_dist_rounded is not None and trip_dist_total > 0)
@@ -1076,8 +1295,15 @@ async def get_executive_overview(
             "pending_approvals_count": len(curr["pending_exps"]),
             "unallocated_overhead": round(curr["unallocated_overhead"], 2),
             "telemetry_coverage_pct": telemetry_cov_pct,
+            "distance_coverage_pct": distance_cov_pct,
+            "gps_data_quality": gps_quality,
             "gps_distance_km": gps_dist_rounded,
+            "gps_tracked_distance_km": gps_dist_rounded,
             "trip_distance_km": trip_dist_total,
+            "planned_distance_km": planned_dist_total,
+            "actual_odometer_km": actual_odometer_total,
+            "signal_gap_km": gps_metrics["signal_gap_km"],
+            "signal_gap_count": gps_metrics["signal_gap_count"],
             "gps_vs_trip_gap_pct": gps_gap_pct,
         },
         "compliance_summary": compliance_data["summary"],
@@ -1430,18 +1656,10 @@ async def get_fleet_vehicles_analytics(
     curr = _compute_period_slice(ds, win["start_dt"], win["end_dt"], vehicle_id=vehicle_id)
     trip_vehicle_map = curr["trip_vehicle_map"]
 
-    # Load telemetry idle stats per vehicle when available
-    loc_q = select(DriverLocation).where(DriverLocation.company_id == company_id)
-    if vehicle_id is not None:
-        loc_q = loc_q.where(DriverLocation.vehicle_id == vehicle_id)
-    if win["start_dt"] is not None:
-        loc_q = loc_q.where(DriverLocation.timestamp >= win["start_dt"])
-    locs = list((await db.execute(loc_q.order_by(DriverLocation.vehicle_id.asc(), DriverLocation.timestamp.asc()))).scalars().all())
-
-    locs_by_veh: dict[int, list[DriverLocation]] = defaultdict(list)
-    for l in locs:
-        if l.vehicle_id:
-            locs_by_veh[l.vehicle_id].append(l)
+    # Load reconciled telemetry idle stats per vehicle when available
+    gps_metrics = await _load_reconciled_gps_metrics(
+        db, company_id, ds, win["start_dt"], win["end_dt"], vehicle_id=vehicle_id
+    )
 
     today_str = _utcnow().strftime("%Y-%m-%d")
     window_hours = (
@@ -1497,15 +1715,8 @@ async def get_fleet_vehicles_analytics(
         active_days = len(veh_active_dates.get(v.id, set()))
         util_pct = min(100.0, round((active_days / window_days) * 100.0, 1)) if window_days > 0 else 0.0
 
-        v_locs = locs_by_veh.get(v.id, [])
-        idle_hours: Optional[float] = None
-        if len(v_locs) >= 2:
-            idle_sec = 0.0
-            for idx in range(1, len(v_locs)):
-                dt_sec = (_as_utc(v_locs[idx].timestamp) - _as_utc(v_locs[idx - 1].timestamp)).total_seconds()  # type: ignore[operator]
-                if 0 < dt_sec <= 3600 and (v_locs[idx].speed or 0.0) <= 0.5:
-                    idle_sec += dt_sec
-            idle_hours = round(idle_sec / 3600.0, 2)
+        v_gps = gps_metrics["by_vehicle"].get(v.id)
+        idle_hours: Optional[float] = v_gps["idle_hours"] if (v_gps and v_gps["point_count"] >= 2) else None
 
         # Compliance check on vehicle dates + uploaded docs
         expiries = [v.insurance_expiry, v.puc_expiry, v.fitness_expiry, v.permit_expiry]
@@ -1584,6 +1795,8 @@ async def get_drivers_analytics(
         dev_q = dev_q.where(RouteDeviationEvent.detected_at >= win["start_dt"]) if hasattr(RouteDeviationEvent, "detected_at") else dev_q
         alert_q = alert_q.where(LocationAlert.created_at >= win["start_dt"])
         loc_q = loc_q.where(DriverLocation.timestamp >= win["start_dt"])
+    if win["end_dt"] is not None:
+        loc_q = loc_q.where(DriverLocation.timestamp <= win["end_dt"])
 
     deviations = list((await db.execute(dev_q)).scalars().all())
     loc_alerts = list((await db.execute(alert_q)).scalars().all())
@@ -1743,12 +1956,9 @@ async def get_fuel_telematics_analytics(
     if vehicle_id is not None:
         assets = [a for a in assets if a.current_vehicle_id == vehicle_id]
 
-    loc_q = select(DriverLocation).where(DriverLocation.company_id == company_id)
-    if vehicle_id is not None:
-        loc_q = loc_q.where(DriverLocation.vehicle_id == vehicle_id)
-    if win["start_dt"] is not None:
-        loc_q = loc_q.where(DriverLocation.timestamp >= win["start_dt"])
-    locs = list((await db.execute(loc_q.order_by(DriverLocation.vehicle_id.asc(), DriverLocation.timestamp.asc()))).scalars().all())
+    gps_metrics = await _load_reconciled_gps_metrics(
+        db, company_id, ds, win["start_dt"], win["end_dt"], vehicle_id=vehicle_id
+    )
 
     anomalies: list[FuelAnomaly] = []
     impacts: list[FuelFinancialImpact] = []
@@ -1821,61 +2031,70 @@ async def get_fuel_telematics_analytics(
             unallocated_fuel_cost += cs
             unallocated_fuel_liters += lt
 
-    # Vehicle-wise fuel mileage + GPS vs Trip distance
-    locs_by_veh: dict[int, list[DriverLocation]] = defaultdict(list)
-    for l in locs:
-        if l.vehicle_id:
-            locs_by_veh[l.vehicle_id].append(l)
-
+    # Vehicle-wise fuel mileage + reconciled GPS vs Trip distance breakdown
+    gps_by_veh = gps_metrics["by_vehicle"]
     vehicle_fuel_rows = []
-    total_gps_km = 0.0
-    total_moving_hours = 0.0
-    total_idle_hours = 0.0
-
     for vid, v in v_map.items():
         if vehicle_id is not None and vid != vehicle_id:
             continue
         v_comp = [t for t in curr["completed_trips"] if t.vehicle_id == vid]
-        trip_dist = sum(_trip_valid_distance(t) for t in v_comp)
+        v_dist_bd = _compute_trip_distance_breakdown(v_comp)
+        trip_dist = v_dist_bd["trip_distance_km"]
+        v_planned_dist = v_dist_bd["planned_distance_km"]
+        v_actual_odom = v_dist_bd["actual_odometer_km"]
         liters = veh_fuel_liters.get(vid, 0.0)
         cost = veh_fuel_cost.get(vid, 0.0)
 
-        v_locs = locs_by_veh.get(vid, [])
-        gps_km: Optional[float] = None
-        if len(v_locs) >= 2:
-            acc_km = 0.0
-            idle_s = 0.0
-            move_s = 0.0
-            for idx in range(1, len(v_locs)):
-                p1, p2 = v_locs[idx - 1], v_locs[idx]
-                seg = _haversine_km(p1.latitude, p1.longitude, p2.latitude, p2.longitude)
-                if seg < 100.0:  # ignore unrealistic teleport jump
-                    acc_km += seg
-                dt_s = (_as_utc(p2.timestamp) - _as_utc(p1.timestamp)).total_seconds()  # type: ignore[operator]
-                if 0 < dt_s <= 3600:
-                    if (p2.speed or 0.0) <= 0.5:
-                        idle_s += dt_s
-                    else:
-                        move_s += dt_s
-            gps_km = round(acc_km, 2)
-            total_gps_km += acc_km
-            total_idle_hours += idle_s / 3600.0
-            total_moving_hours += move_s / 3600.0
+        v_gps = gps_by_veh.get(vid)
+        v_has_gps = bool(v_gps and v_gps["point_count"] > 0)
+        gps_km: Optional[float] = round(v_gps["gps_km"], 2) if (v_gps and v_gps["point_count"] >= 2) else (0.0 if v_has_gps else None)
+        v_cov_denom = v_planned_dist if v_planned_dist > 0 else v_actual_odom
+        v_dist_cov_pct = (
+            round(min(100.0, (gps_km / v_cov_denom) * 100.0), 1)
+            if (gps_km is not None and v_cov_denom > 0)
+            else (0.0 if v_cov_denom > 0 else None)
+        )
+        v_gps_quality = _classify_gps_quality(v_has_gps, v_dist_cov_pct)
 
         vehicle_fuel_rows.append({
             "vehicle_id": vid,
             "registration_number": v.registration_number,
             "purchased_liters": round(liters, 2),
             "fuel_cost": round(cost, 2),
-            "trip_distance_km": round(trip_dist, 2),
+            "trip_distance_km": trip_dist,
+            "planned_distance_km": v_planned_dist,
+            "actual_odometer_km": v_actual_odom,
             "gps_distance_km": gps_km,
+            "gps_tracked_distance_km": gps_km,
+            "distance_coverage_pct": v_dist_cov_pct,
+            "gps_data_quality": v_gps_quality,
+            "signal_gap_km": v_gps["signal_gap_km"] if v_gps else 0.0,
+            "signal_gap_count": v_gps["signal_gap_count"] if v_gps else 0,
             "gps_vs_trip_diff_km": round(gps_km - trip_dist, 2) if (gps_km is not None and trip_dist > 0) else None,
             "actual_mileage_kmpl": round(trip_dist / liters, 2) if (trip_dist > 0 and liters > 0) else None,
             "gps_derived_mileage_kmpl": round(gps_km / liters, 2) if (gps_km and liters > 0) else None,
         })
 
     connected_assets = sum(1 for a in assets if (a.connection_status or "").upper() == ConnectionStatus.CONNECTED.value)
-    telemetry_coverage_pct = round((len(locs_by_veh) / len(v_map)) * 100.0, 1) if v_map else None
+    scoped_vehicle_count = 1 if (vehicle_id is not None and vehicle_id in v_map) else len(v_map)
+    telemetry_coverage_pct = (
+        round((len(gps_metrics["active_vehicle_ids"]) / scoped_vehicle_count) * 100.0, 1)
+        if scoped_vehicle_count > 0
+        else None
+    )
+    summary_dist_bd = _compute_trip_distance_breakdown(curr["completed_trips"])
+    summary_gps_km = gps_metrics["total_gps_km"]
+    summary_cov_denom = (
+        summary_dist_bd["planned_distance_km"]
+        if summary_dist_bd["planned_distance_km"] > 0
+        else summary_dist_bd["actual_odometer_km"]
+    )
+    distance_coverage_pct = (
+        round(min(100.0, (summary_gps_km / summary_cov_denom) * 100.0), 1)
+        if (summary_gps_km is not None and summary_cov_denom > 0)
+        else (0.0 if summary_cov_denom > 0 else None)
+    )
+    gps_data_quality = _classify_gps_quality(gps_metrics["has_gps"], distance_coverage_pct)
 
     return {
         "period_label": win["label"],
@@ -1891,15 +2110,21 @@ async def get_fuel_telematics_analytics(
             "fuel_discrepancy_count": discrepancy_count,
             "total_variance_liters": round(total_variance_liters, 2),
             "estimated_financial_exposure": round(sum(float(i.estimated_financial_exposure or 0.0) for i in impacts), 2),
-            "gps_available": len(locs) > 0,
-            "gps_distance_km": round(total_gps_km, 2) if locs else None,
-            "trip_distance_km": round(curr["valid_distance_km"], 2),
-            "ignition_moving_hours": round(total_moving_hours, 2) if locs else None,
-            "vehicle_idle_hours": round(total_idle_hours, 2) if locs else None,
+            "gps_available": gps_metrics["has_gps"],
+            "gps_distance_km": summary_gps_km,
+            "gps_tracked_distance_km": summary_gps_km,
+            "trip_distance_km": summary_dist_bd["trip_distance_km"],
+            "planned_distance_km": summary_dist_bd["planned_distance_km"],
+            "actual_odometer_km": summary_dist_bd["actual_odometer_km"],
+            "signal_gap_km": gps_metrics["signal_gap_km"],
+            "signal_gap_count": gps_metrics["signal_gap_count"],
+            "ignition_moving_hours": gps_metrics["total_moving_hours"],
+            "vehicle_idle_hours": gps_metrics["total_idle_hours"],
             "gps_devices_total": len(assets),
             "gps_devices_connected": connected_assets,
             "telemetry_coverage_pct": telemetry_coverage_pct,
-            "gps_data_quality": "HIGH" if (locs and telemetry_coverage_pct and telemetry_coverage_pct >= 70) else ("PARTIAL" if locs else "UNAVAILABLE"),
+            "distance_coverage_pct": distance_coverage_pct,
+            "gps_data_quality": gps_data_quality,
         },
         "trends": [
             {"period": k, "liters": round(fuel_trend[k]["liters"], 2), "cost": round(fuel_trend[k]["cost"], 2)}
