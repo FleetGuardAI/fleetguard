@@ -294,6 +294,53 @@ void main() {
       expect(find.text('Namaste! Aaj koi pending bill nahi hai.'), findsOneWidget);
       expect(find.text('Open Vahan Copilot'), findsOneWidget);
     });
+
+    testWidgets(
+        'falls back to _MorningBriefingSheet when audio fetch throws error',
+        (WidgetTester tester) async {
+      final repoFail = _FakeTodayRepository(
+        failAudio: true,
+        todayScript: 'Namaste! Audio fail hone par text brief.',
+        feed: const TodayFeedData(
+          summary: TodaySummary(
+            leaksCaughtMtdInr: 500,
+            pendingCount: 1,
+            activeTrucks: 2,
+            totalTrucks: 4,
+            briefingAudioUrl: '/api/v1/copilot/morning-briefing/audio?lang=hinglish',
+            briefingPreviewText: 'Aaj 2 gaadiyaan chal rahi hain.',
+          ),
+          actionCards: [],
+          activeTripsPreview: [],
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            todayRepositoryProvider.overrideWithValue(repoFail),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: TodayScreen(audioPlayer: _FakeBriefingAudioPlayer()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('briefing_play_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Audio unavailable right now — showing text briefing'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Namaste! Audio fail hone par text brief.'),
+        findsOneWidget,
+      );
+      expect(find.text('Open Vahan Copilot'), findsOneWidget);
+    });
   });
 }
 
