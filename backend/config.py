@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     OPENAI_VISION_MODEL: Optional[str] = None
     OPENAI_STT_MODEL: str = "gpt-4o-mini-transcribe"
     OPENAI_TTS_MODEL: str = "gpt-4o-mini-tts"
+    GOOGLE_TTS_API_KEY: Optional[str] = None
     LLM_BASE_URL: Optional[str] = None
     OCR_PROVIDER: str = "ocr_space"
     OCR_SPACE_API_KEY: Optional[str] = None

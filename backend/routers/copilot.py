@@ -9,6 +9,8 @@ import hashlib
 import inspect
 import json
 import logging
+import os
+import sys
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -88,6 +90,80 @@ _COPILOT_ROLES = (
 )
 
 
+_BRIEF_TEXT_TTL_SECONDS = 300
+_brief_text_mem_cache: dict[str, tuple[float, dict]] = {}
+
+
+def _brief_text_cache_enabled() -> bool:
+    if os.environ.get("ENABLE_BRIEFING_CACHE_IN_TESTS") == "1":
+        return True
+    if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    return True
+
+
+async def _get_cached_briefing(company_id: int, limit: int) -> Optional[MorningBriefingResponse]:
+    if not _brief_text_cache_enabled():
+        return None
+    cache_key = f"company:{int(company_id)}:brief_text:{int(limit)}"
+    redis_client = getattr(cache_service, "redis_client", None)
+    if redis_client is not None:
+        try:
+            raw = redis_client.get(cache_key)
+            if inspect.isawaitable(raw):
+                raw = await raw
+            if raw:
+                data = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw)
+                return MorningBriefingResponse.model_validate(data)
+        except Exception:
+            pass
+
+    entry = _brief_text_mem_cache.get(cache_key)
+    if entry is not None:
+        exp, payload = entry
+        if time.monotonic() < exp:
+            return MorningBriefingResponse.model_validate(payload)
+        _brief_text_mem_cache.pop(cache_key, None)
+    return None
+
+
+async def _set_cached_briefing(company_id: int, limit: int, briefing: MorningBriefingResponse) -> None:
+    if not _brief_text_cache_enabled():
+        return
+    cache_key = f"company:{int(company_id)}:brief_text:{int(limit)}"
+    payload = briefing.model_dump(mode="json")
+    redis_client = getattr(cache_service, "redis_client", None)
+    if redis_client is not None:
+        try:
+            res = redis_client.set(
+                cache_key,
+                json.dumps(payload),
+                ex=_BRIEF_TEXT_TTL_SECONDS,
+            )
+            if inspect.isawaitable(res):
+                await res
+        except Exception:
+            pass
+    if len(_brief_text_mem_cache) >= 256:
+        _brief_text_mem_cache.clear()
+    _brief_text_mem_cache[cache_key] = (time.monotonic() + _BRIEF_TEXT_TTL_SECONDS, payload)
+
+
+async def _invalidate_briefing_cache(company_id: int) -> None:
+    prefix = f"company:{int(company_id)}:brief_text:"
+    for k in [k for k in list(_brief_text_mem_cache.keys()) if k.startswith(prefix)]:
+        _brief_text_mem_cache.pop(k, None)
+    redis_client = getattr(cache_service, "redis_client", None)
+    if redis_client is not None:
+        for lim in range(1, 11):
+            try:
+                res = redis_client.delete(f"{prefix}{lim}")
+                if inspect.isawaitable(res):
+                    await res
+            except Exception:
+                pass
+
+
 @router.get(
     "/morning-briefing",
     response_model=MorningBriefingResponse,
@@ -105,8 +181,12 @@ async def get_morning_briefing(
             detail="User is not associated with a company.",
         )
 
-    service = MorningBriefingService(db=uow, company_id=current_user.company_id)
-    briefing = await service.generate_briefing(limit=limit)
+    briefing = await _get_cached_briefing(current_user.company_id, limit)
+    if briefing is None:
+        service = MorningBriefingService(db=uow, company_id=current_user.company_id)
+        briefing = await service.generate_briefing(limit=limit)
+        await _set_cached_briefing(current_user.company_id, limit, briefing)
+
     today_feed = await OwnerTodayService(uow, company_id=current_user.company_id).get_today_feed()
     briefing.today_script = MorningBriefingService.build_today_audio_script(
         today_feed,
@@ -293,6 +373,7 @@ async def upsert_finding_resolution(
     await session.flush()
     await uow.commit()
     await session.refresh(row)
+    await _invalidate_briefing_cache(current_user.company_id)
     return _to_resolution_out(row)
 
 
@@ -362,6 +443,7 @@ async def delete_finding_resolution(
         )
 
     await uow.commit()
+    await _invalidate_briefing_cache(current_user.company_id)
     return DeleteFindingResolutionResponse(success=True, finding_key=finding_key)
 
 

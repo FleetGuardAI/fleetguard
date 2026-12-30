@@ -664,99 +664,103 @@ async def test_morning_briefing_audio_deterministic_hinglish_caching_and_rbac():
 
         synth_calls = []
 
-        class _FakeCommunicate:
-            def __init__(self, text, voice, *, rate="+0%"):
-                synth_calls.append({"text": text, "voice": voice, "rate": rate})
+        class _FakeGtts:
+            def __init__(self, text, lang="en", tld="co.in", slow=False, **_kwargs):
+                synth_calls.append({"provider": "gtts", "text": text, "lang": lang, "tld": tld, "slow": slow})
 
-            async def stream(self):
-                yield {"type": "audio", "data": b"ID3_EDGE_"}
-                yield {"type": "WordBoundary", "text": "skip"}
-                yield {"type": "audio", "data": b"MP3_BYTES"}
+            def write_to_fp(self, fp):
+                fp.write(b"ID3_GTTS_MP3_BYTES")
 
-        with patch("edge_tts.Communicate", _FakeCommunicate):
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # DRIVER -> 403 Forbidden
-                drv_res = await client.get(
-                    "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
-                    headers={"Authorization": f"Bearer {data['tok_drv_a']}"},
-                )
-                assert drv_res.status_code == 403
+        orig_google_tts_key = getattr(settings, "GOOGLE_TTS_API_KEY", None)
+        orig_openai_key = settings.OPENAI_API_KEY
+        settings.GOOGLE_TTS_API_KEY = None
+        settings.OPENAI_API_KEY = ""
 
-                # Tenant A 1st call -> MISS (verify OPENAI_API_KEY="" still succeeds via edge-tts)
-                orig_openai_key = settings.OPENAI_API_KEY
-                settings.OPENAI_API_KEY = ""
-                try:
+        try:
+            with patch("gtts.gTTS", _FakeGtts):
+                transport = ASGITransport(app=app)
+                async with AsyncClient(transport=transport, base_url="http://test") as client:
+                    # DRIVER -> 403 Forbidden
+                    drv_res = await client.get(
+                        "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
+                        headers={"Authorization": f"Bearer {data['tok_drv_a']}"},
+                    )
+                    assert drv_res.status_code == 403
+
+                    # Tenant A 1st call -> MISS (zero-key gTTS fallback works with both keys unset)
                     res1 = await client.get(
                         "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
                         headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
                     )
-                finally:
-                    settings.OPENAI_API_KEY = orig_openai_key
 
-                assert res1.status_code == 200, res1.text
-                assert res1.headers["content-type"].startswith("audio/mpeg")
-                assert res1.headers.get("X-Audio-Cache") == "MISS"
-                assert res1.content == b"ID3_EDGE_MP3_BYTES"
-                assert len(synth_calls) == 1
-                assert synth_calls[0]["voice"] == "hi-IN-MadhurNeural"
+                    assert res1.status_code == 200, res1.text
+                    assert res1.headers["content-type"].startswith("audio/mpeg")
+                    assert res1.headers.get("X-Audio-Cache") == "MISS"
+                    assert res1.content == b"ID3_GTTS_MP3_BYTES"
+                    assert len(synth_calls) == 1
+                    assert synth_calls[0]["lang"] == "hi"
+                    assert synth_calls[0]["tld"] == "co.in"
 
-                spoken_script = synth_calls[0]["text"]
-                assert "Namaste!" in spoken_script
-                assert "2,501 rupaye" in spoken_script or "2,500 rupaye" in spoken_script
-                assert "hold ke liye ready hai" in spoken_script
+                    spoken_script = synth_calls[0]["text"]
+                    assert "Namaste!" in spoken_script
+                    assert "2,501 rupaye" in spoken_script or "2,500 rupaye" in spoken_script
+                    assert "hold ke liye ready hai" in spoken_script
 
-                # Verify text endpoint includes matching today_script
-                text_res = await client.get(
-                    "/api/v1/copilot/morning-briefing",
-                    headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
-                )
-                assert text_res.status_code == 200
-                text_body = text_res.json()
-                assert text_body.get("today_script")
-                assert "hold ke liye ready hai" in text_body["today_script"]
+                    # Verify text endpoint includes matching today_script
+                    text_res = await client.get(
+                        "/api/v1/copilot/morning-briefing",
+                        headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
+                    )
+                    assert text_res.status_code == 200
+                    text_body = text_res.json()
+                    assert text_body.get("today_script")
+                    assert "hold ke liye ready hai" in text_body["today_script"]
 
-                # Tenant A 2nd call -> HIT (edge-tts NOT called again)
-                res2 = await client.get(
-                    "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
-                    headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
-                )
-                assert res2.status_code == 200
-                assert res2.headers.get("X-Audio-Cache") == "HIT"
-                assert res2.content == b"ID3_EDGE_MP3_BYTES"
-                assert len(synth_calls) == 1
+                    # Tenant A 2nd call -> HIT (gTTS NOT called again)
+                    res2 = await client.get(
+                        "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
+                        headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
+                    )
+                    assert res2.status_code == 200
+                    assert res2.headers.get("X-Audio-Cache") == "HIT"
+                    assert res2.content == b"ID3_GTTS_MP3_BYTES"
+                    assert len(synth_calls) == 1
 
-                # Cookie auth on Tenant A also hits cache cleanly
-                res_cookie = await client.get(
-                    "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
-                    cookies={settings.AUTH_COOKIE_NAME: data["tok_mgr_a"]},
-                )
-                assert res_cookie.status_code == 200
-                assert res_cookie.headers.get("X-Audio-Cache") == "HIT"
-                assert len(synth_calls) == 1
+                    # Cookie auth on Tenant A also hits cache cleanly
+                    res_cookie = await client.get(
+                        "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
+                        cookies={settings.AUTH_COOKIE_NAME: data["tok_mgr_a"]},
+                    )
+                    assert res_cookie.status_code == 200
+                    assert res_cookie.headers.get("X-Audio-Cache") == "HIT"
+                    assert len(synth_calls) == 1
 
-                # Tenant B (0 exceptions, 0 pending approvals) -> separate tenant cache key & all-clear Hinglish
-                res_b = await client.get(
-                    "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
-                    headers={"Authorization": f"Bearer {data['tok_mgr_b']}"},
-                )
-                assert res_b.status_code == 200
-                assert res_b.headers.get("X-Audio-Cache") == "MISS"
-                assert len(synth_calls) == 2
+                    # Tenant B (0 exceptions, 0 pending approvals) -> separate tenant cache key & all-clear Hinglish
+                    res_b = await client.get(
+                        "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
+                        headers={"Authorization": f"Bearer {data['tok_mgr_b']}"},
+                    )
+                    assert res_b.status_code == 200
+                    assert res_b.headers.get("X-Audio-Cache") == "MISS"
+                    assert len(synth_calls) == 2
 
-                script_b = synth_calls[1]["text"]
-                assert "Namaste!" in script_b
-                assert "koi pending bill ya cash leak alert nahi hai" in script_b
+                    script_b = synth_calls[1]["text"]
+                    assert "Namaste!" in script_b
+                    assert "koi pending bill ya cash leak alert nahi hai" in script_b
 
-                # English language routes to en-IN-PrabhatNeural
-                res_en = await client.get(
-                    "/api/v1/copilot/morning-briefing/audio?lang=en",
-                    headers={"Authorization": f"Bearer {data['tok_mgr_b']}"},
-                )
-                assert res_en.status_code == 200
-                assert res_en.headers.get("X-Audio-Cache") == "MISS"
-                assert len(synth_calls) == 3
-                assert synth_calls[2]["voice"] == "en-IN-PrabhatNeural"
+                    # English language routes to lang='en' with tld='co.in'
+                    res_en = await client.get(
+                        "/api/v1/copilot/morning-briefing/audio?lang=en",
+                        headers={"Authorization": f"Bearer {data['tok_mgr_b']}"},
+                    )
+                    assert res_en.status_code == 200
+                    assert res_en.headers.get("X-Audio-Cache") == "MISS"
+                    assert len(synth_calls) == 3
+                    assert synth_calls[2]["lang"] == "en"
+                    assert synth_calls[2]["tld"] == "co.in"
+        finally:
+            settings.GOOGLE_TTS_API_KEY = orig_google_tts_key
+            settings.OPENAI_API_KEY = orig_openai_key
 
         yyyy_mm_dd = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         keys_a = [
@@ -868,13 +872,17 @@ def test_build_today_audio_script_all_card_types_and_empty():
 
 
 @pytest.mark.asyncio
-async def test_edge_tts_failure_returns_503_and_gemini_default_when_openai_unset(monkeypatch):
+async def test_google_cloud_tts_primary_gtts_fallback_and_double_failure_503(monkeypatch):
     """
     Verify:
-      1) edge-tts failure cleanly surfaces HTTP 503 so owner_app triggers transcript fallback.
-      2) GEMINI_API_KEY powers OpenAIProvider & AIExtractionService cleanly when OPENAI_API_KEY="".
-      3) today-feed still advertises briefing_audio_url when OPENAI_API_KEY="".
+      1) When GOOGLE_TTS_API_KEY is set, Google Cloud TTS REST API is called first
+         with Neural2 Indian voices and returns decoded audio/mpeg MP3 bytes.
+      2) When Google Cloud TTS errors, synthesize_speech falls back cleanly to gTTS.
+      3) When both Google Cloud TTS and gTTS fail, audio endpoint returns HTTP 503.
+      4) GEMINI_API_KEY powers OpenAIProvider & AIExtractionService cleanly when OPENAI_API_KEY="".
+      5) today-feed still advertises briefing_audio_url when OPENAI_API_KEY="".
     """
+    import base64
     from services.ai_extraction_service import AIExtractionService
 
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key")
@@ -896,17 +904,69 @@ async def test_edge_tts_failure_returns_503_and_gemini_default_when_openai_unset
     fake_redis = FakeAsyncRedis()
     orig_redis = cache_service.redis_client
 
-    class _FailingCommunicate:
-        def __init__(self, text, voice, *, rate="+0%"):
+    google_calls = []
+
+    class _FakeHttpxResp:
+        def __init__(self, b64_audio: str, status_code: int = 200):
+            self._b64 = b64_audio
+            self.status_code = status_code
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return {"audioContent": self._b64}
+
+    class _FakeAsyncClientSuccess:
+        def __init__(self, *args, **kwargs):
             pass
 
-        async def stream(self):
-            raise RuntimeError("Simulated edge-tts network outage")
-            yield  # pragma: no cover
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, params=None, json=None):
+            google_calls.append({"url": url, "params": params, "json": json})
+            return _FakeHttpxResp(base64.b64encode(b"ID3_GOOGLE_NEURAL2_MP3").decode("ascii"))
+
+    class _FakeAsyncClientFail:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, params=None, json=None):
+            raise RuntimeError("Simulated Google Cloud TTS 500")
+
+    gtts_calls = []
+
+    class _FakeGttsSuccess:
+        def __init__(self, text, lang="en", tld="co.in", slow=False, **_kwargs):
+            gtts_calls.append({"text": text, "lang": lang, "tld": tld})
+
+        def write_to_fp(self, fp):
+            fp.write(b"ID3_GTTS_FALLBACK_MP3")
+
+    class _FailingGtts:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def write_to_fp(self, fp):
+            raise RuntimeError("Simulated gTTS network outage")
 
     try:
         cache_service.redis_client = fake_redis
-        with patch("edge_tts.Communicate", _FailingCommunicate):
+
+        # 1) Google Cloud TTS primary succeeds when GOOGLE_TTS_API_KEY is set
+        monkeypatch.setattr(settings, "GOOGLE_TTS_API_KEY", "fake-google-tts-key")
+        with patch("infrastructure.llm.openai_provider.httpx.AsyncClient", _FakeAsyncClientSuccess):
             transport = ASGITransport(app=app)
             async with AsyncClient(transport=transport, base_url="http://test") as client:
                 feed_res = await client.get(
@@ -919,6 +979,42 @@ async def test_edge_tts_failure_returns_503_and_gemini_default_when_openai_unset
                     == "/api/v1/copilot/morning-briefing/audio?lang=hinglish"
                 )
 
+                res_google = await client.get(
+                    "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
+                    headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
+                )
+                assert res_google.status_code == 200
+                assert res_google.headers["content-type"].startswith("audio/mpeg")
+                assert res_google.content == b"ID3_GOOGLE_NEURAL2_MP3"
+                assert len(google_calls) == 1
+                assert google_calls[0]["params"]["key"] == "fake-google-tts-key"
+                assert google_calls[0]["json"]["voice"]["languageCode"] == "hi-IN"
+                assert google_calls[0]["json"]["voice"]["name"] == "hi-IN-Neural2-B"
+                assert google_calls[0]["json"]["audioConfig"]["audioEncoding"] == "MP3"
+                assert google_calls[0]["json"]["audioConfig"]["speakingRate"] == 1.05
+
+        # 2) Google Cloud TTS failure falls back cleanly to gTTS on English request (cache miss)
+        with patch("infrastructure.llm.openai_provider.httpx.AsyncClient", _FakeAsyncClientFail), \
+             patch("gtts.gTTS", _FakeGttsSuccess):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                res_fb = await client.get(
+                    "/api/v1/copilot/morning-briefing/audio?lang=en",
+                    headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},
+                )
+                assert res_fb.status_code == 200
+                assert res_fb.headers["content-type"].startswith("audio/mpeg")
+                assert res_fb.content == b"ID3_GTTS_FALLBACK_MP3"
+                assert len(gtts_calls) == 1
+                assert gtts_calls[0]["lang"] == "en"
+                assert gtts_calls[0]["tld"] == "co.in"
+
+        # 3) Double failure (Google TTS error + gTTS error) returns HTTP 503 cleanly
+        fake_redis.store.clear()
+        with patch("infrastructure.llm.openai_provider.httpx.AsyncClient", _FakeAsyncClientFail), \
+             patch("gtts.gTTS", _FailingGtts):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
                 err_res = await client.get(
                     "/api/v1/copilot/morning-briefing/audio?lang=hinglish",
                     headers={"Authorization": f"Bearer {data['tok_mgr_a']}"},

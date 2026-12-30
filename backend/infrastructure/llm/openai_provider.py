@@ -1,10 +1,13 @@
+import asyncio
 import base64
 import inspect
+import io
 import json
 import logging
 import re
 from datetime import datetime
 from typing import List, Dict, Any, Optional, AsyncIterator, Type
+import httpx
 from pydantic import BaseModel, ValidationError
 import openai
 from openai import AsyncOpenAI
@@ -419,11 +422,7 @@ class OpenAIProvider(LLMProvider):
             "duration_sec": float(duration) if duration is not None else None,
         }
 
-    _EDGE_TTS_VOICES: Dict[str, str] = {
-        "hinglish": "hi-IN-MadhurNeural",
-        "hi": "hi-IN-MadhurNeural",
-        "en": "en-IN-PrabhatNeural",
-    }
+    _GOOGLE_TTS_URL = "https://texttospeech.googleapis.com/v1/text:synthesize"
 
     async def synthesize_speech(
         self,
@@ -432,40 +431,75 @@ class OpenAIProvider(LLMProvider):
         response_format: str = "mp3",
         *,
         lang: str = "hinglish",
-        rate: str = "+5%",
+        speaking_rate: float = 1.05,
     ) -> bytes:
         """
-        Synthesize spoken audio in memory as MP3 bytes using free `edge-tts`
-        (`hi-IN-MadhurNeural` for Hinglish/Hindi, `en-IN-PrabhatNeural` for English).
-        Zero API key required; raises `LLMServiceUnavailableError` on network/stream errors.
+        Synthesize spoken audio in memory as MP3 bytes using:
+          1) Google Cloud Text-to-Speech REST API (when `GOOGLE_TTS_API_KEY` is configured)
+          2) `gTTS` (`tld="co.in"`, zero API key fallback)
+        Raises `LLMServiceUnavailableError` (HTTP 503) if both fail.
         """
-        try:
-            import edge_tts
-        except ImportError as exc:
-            raise LLMServiceUnavailableError(
-                "edge-tts package is not installed on the server."
-            ) from exc
-
         norm_lang = (lang or "hinglish").strip().lower()
-        selected_voice = voice or self._EDGE_TTS_VOICES.get(
-            norm_lang, "en-IN-PrabhatNeural"
-        )
+        is_hi = norm_lang in ("hinglish", "hi")
+
+        google_tts_key = (getattr(settings, "GOOGLE_TTS_API_KEY", None) or "").strip()
+        if google_tts_key:
+            language_code = "hi-IN" if is_hi else "en-IN"
+            voice_name = voice or ("hi-IN-Neural2-B" if is_hi else "en-IN-Neural2-B")
+            payload = {
+                "input": {"text": text},
+                "voice": {
+                    "languageCode": language_code,
+                    "name": voice_name,
+                },
+                "audioConfig": {
+                    "audioEncoding": "MP3",
+                    "speakingRate": speaking_rate,
+                },
+            }
+            try:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.post(
+                        self._GOOGLE_TTS_URL,
+                        params={"key": google_tts_key},
+                        json=payload,
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    audio_b64 = data.get("audioContent") if isinstance(data, dict) else None
+                    if not audio_b64:
+                        raise RuntimeError("Google Cloud TTS response missing audioContent.")
+                    audio_bytes = base64.b64decode(audio_b64)
+                    if not audio_bytes:
+                        raise RuntimeError("Google Cloud TTS returned empty decoded audio bytes.")
+                    return audio_bytes
+            except Exception as exc:
+                logger.warning(
+                    "Google Cloud TTS synthesis failed, falling back to gTTS: %s",
+                    exc,
+                )
+
+        # Fallback: gTTS (zero API key required)
+        def _run_gtts() -> bytes:
+            from gtts import gTTS
+
+            buf = io.BytesIO()
+            tts = gTTS(
+                text=text,
+                lang="hi" if is_hi else "en",
+                tld="co.in",
+                slow=False,
+            )
+            tts.write_to_fp(buf)
+            return buf.getvalue()
+
         try:
-            communicate = edge_tts.Communicate(text, selected_voice, rate=rate)
-            chunks = bytearray()
-            async for chunk in communicate.stream():
-                if isinstance(chunk, dict) and chunk.get("type") == "audio":
-                    data = chunk.get("data")
-                    if data:
-                        chunks.extend(data)
-            audio_bytes = bytes(chunks)
+            audio_bytes = await asyncio.to_thread(_run_gtts)
             if not audio_bytes:
-                raise RuntimeError("edge-tts returned empty audio stream.")
+                raise RuntimeError("gTTS returned empty audio buffer.")
             return audio_bytes
-        except LLMServiceUnavailableError:
-            raise
         except Exception as exc:
-            logger.warning("edge-tts speech synthesis failed cleanly: %s", exc)
+            logger.warning("gTTS speech synthesis failed cleanly: %s", exc)
             raise LLMServiceUnavailableError(
                 "Morning audio briefing TTS service is temporarily unavailable."
             ) from exc
