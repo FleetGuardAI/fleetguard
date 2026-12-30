@@ -19,7 +19,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 _INDEX_SPECS = (
     ("ix_trips_company_status", "trips", ["company_id", "status"]),
-    ("ix_trips_company_created_at", "trips", ["company_id", "created_at"]),
+    ("ix_trips_company_actual_start_time", "trips", ["company_id", "actual_start_time"]),
     ("ix_expenses_company_status", "expenses", ["company_id", "status"]),
     ("ix_expenses_company_created_at", "expenses", ["company_id", "created_at"]),
     ("ix_expenses_trip_expense_date", "expenses", ["trip_id", "expense_date"]),
@@ -36,17 +36,30 @@ def upgrade() -> None:
     bind = op.get_bind()
     inspector = sa.inspect(bind)
     existing_tables = set(inspector.get_table_names())
+    cols_by_table: dict[str, set[str]] = {}
     existing_by_table: dict[str, set[str]] = {}
 
     for idx_name, table_name, cols in _INDEX_SPECS:
         if table_name not in existing_tables:
+            continue
+        if table_name not in cols_by_table:
+            cols_by_table[table_name] = {
+                c.get("name") for c in inspector.get_columns(table_name) if c.get("name")
+            }
+        if not all(col in cols_by_table[table_name] for col in cols):
             continue
         if table_name not in existing_by_table:
             existing_by_table[table_name] = {
                 ix.get("name") for ix in inspector.get_indexes(table_name) if ix.get("name")
             }
         if idx_name not in existing_by_table[table_name]:
-            op.create_index(idx_name, table_name, cols, unique=False)
+            op.create_index(
+                idx_name,
+                table_name,
+                cols,
+                unique=False,
+                if_not_exists=True,
+            )
             existing_by_table[table_name].add(idx_name)
 
 
@@ -64,4 +77,8 @@ def downgrade() -> None:
                 ix.get("name") for ix in inspector.get_indexes(table_name) if ix.get("name")
             }
         if idx_name in existing_by_table[table_name]:
-            op.drop_index(idx_name, table_name=table_name)
+            op.drop_index(
+                idx_name,
+                table_name=table_name,
+                if_exists=True,
+            )
