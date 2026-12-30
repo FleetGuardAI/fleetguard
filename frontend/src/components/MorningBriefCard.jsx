@@ -49,16 +49,16 @@ export function isStaleOverdueTrip(item) {
 }
 
 const SEVERITY_BADGE_CLASSES = {
-  critical: 'bg-rose-50 text-rose-700 border-rose-200',
-  high: 'bg-amber-50 text-amber-700 border-amber-200',
-  medium: 'bg-sky-50 text-sky-700 border-sky-200',
+  critical: 'bg-[#B91C1C]/[0.06] text-[#B91C1C] border-[#B91C1C]/30',
+  high: 'bg-[#B45309]/[0.07] text-[#B45309] border-[#B45309]/30',
+  medium: 'bg-[#2B4C7E]/[0.07] text-[#2B4C7E] border-[#2B4C7E]/25',
 };
 
 const DOMAIN_META = {
-  fuel: { label: 'Fuel', Icon: Fuel, iconClass: 'text-amber-600' },
-  maintenance: { label: 'Maintenance', Icon: Wrench, iconClass: 'text-rose-600' },
-  trip: { label: 'Trip', Icon: RouteIcon, iconClass: 'text-blue-600' },
-  document: { label: 'Compliance', Icon: FileWarning, iconClass: 'text-purple-600' },
+  fuel: { label: 'Fuel', Icon: Fuel, iconClass: 'text-[#B45309]' },
+  maintenance: { label: 'Maintenance', Icon: Wrench, iconClass: 'text-[#B91C1C]' },
+  trip: { label: 'Trip', Icon: RouteIcon, iconClass: 'text-[#2B4C7E]' },
+  document: { label: 'Compliance', Icon: FileWarning, iconClass: 'text-[#525860]' },
 };
 
 const ALLOWED_COPILOT_ENTITY_TYPES = new Set([
@@ -261,32 +261,32 @@ export default function MorningBriefCard({
       <div
         key={item.id}
         className={cn(
-          'rounded-xl border border-border/80 bg-surface/40 hover:bg-surface-secondary/40 transition-colors',
-          compact ? 'p-2.5 space-y-1.5' : 'p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3'
+          'rounded-[8px] border border-[#E5E2DA] bg-[#F5F4F0]/60 hover:bg-[#F5F4F0] transition-colors',
+          compact ? 'p-3 space-y-1.5' : 'p-3.5 flex flex-col md:flex-row md:items-center md:justify-between gap-3'
         )}
       >
         <div className="space-y-1 min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={cn(
-                'text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border',
+                'text-[10px] font-medium px-2 py-0.5 rounded-[5px] border capitalize',
                 severityClass
               )}
             >
               {severityKey}
             </span>
-            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-content-secondary bg-white border border-border/70 px-2 py-0.5 rounded-full">
+            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#525860] bg-[#FFFFFF] border border-[#E2DFD7] px-2 py-0.5 rounded-[5px]">
               <DomainIcon className={cn('w-3 h-3', domainMeta.iconClass)} />
               {domainMeta.label}
             </span>
             {itemInr && (
-              <span className="text-[10px] font-semibold font-mono text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full">
+              <span className="text-[10px] font-semibold font-tabular-mono text-[#B91C1C] bg-[#B91C1C]/[0.06] border border-[#B91C1C]/30 px-2 py-0.5 rounded-[5px]">
                 {itemInr}
               </span>
             )}
             {item.follow_up_due && (
-              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
-                Follow-up Due
+              <span className="text-[10px] font-medium px-2 py-0.5 rounded-[5px] bg-[#2B4C7E]/[0.07] text-[#2B4C7E] border border-[#2B4C7E]/25">
+                Follow-up due
               </span>
             )}
           </div>
@@ -322,9 +322,9 @@ export default function MorningBriefCard({
           <button
             type="button"
             onClick={() => handleAsk(item)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-medium transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[6px] bg-[#ECEAE4] hover:bg-[#E4E1D9] text-[#1C1F22] border border-[#E2DFD7] text-[11px] font-medium transition-colors cursor-pointer"
           >
-            <Sparkles className="w-3 h-3 text-[#16A34A]" />
+            <Sparkles className="w-3 h-3 text-[#2B4C7E]" />
             Ask Copilot
           </button>
 
@@ -377,8 +377,8 @@ export default function MorningBriefCard({
       <section
         aria-label="Live Ops Briefing"
         className={cn(
-          'rounded-2xl border border-border bg-white shadow-sm overflow-visible text-left',
-          compact ? 'p-3 space-y-2.5' : 'p-4 lg:p-5 space-y-3.5',
+          'rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] shadow-v2-card overflow-visible text-left font-v2',
+          compact ? 'p-3.5 space-y-2.5' : 'p-4 lg:p-5 space-y-3.5',
           className
         )}
       >
@@ -386,22 +386,22 @@ export default function MorningBriefCard({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-1 min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#16A34A] bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                <Sparkles className="w-3 h-3 text-[#16A34A]" />
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#1C1F22] bg-[#ECEAE4] border border-[#E2DFD7] px-2.5 py-0.5 rounded-[5px]">
+                <Sparkles className="w-3 h-3 text-[#2B4C7E]" />
                 <span>{timeBriefingLabel}</span>
-                <span className="text-[10px] font-medium text-emerald-700/80 normal-case tracking-normal">· Live Ops</span>
+                <span className="text-[10px] font-normal text-[#525860]">· Live Ops</span>
               </span>
               {totalInrLabel ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold font-tabular-mono px-2.5 py-0.5 rounded-[5px] bg-[#B91C1C]/[0.06] text-[#B91C1C] border border-[#B91C1C]/30">
                   {totalInrLabel} ₹ at risk
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-[5px] bg-[#166534]/[0.07] text-[#166534] border border-[#166534]/25">
                   {briefing.total_exceptions || 0} active
                 </span>
               )}
               {totalSuppressed > 0 && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-[5px] bg-[#ECEAE4] text-[#525860] border border-[#E2DFD7]">
                   {totalSuppressed} snoozed/resolved
                 </span>
               )}

@@ -42,13 +42,13 @@ export function Table({
     <div className={cn('overflow-x-auto', className)}>
       <table className="w-full">
         <thead>
-          <tr className="border-b border-border">
+          <tr className="border-b border-[#E5E2DA] bg-[#F5F4F0]/60">
             {columns.map(col => (
               <th
                 key={col.key}
                 className={cn(
-                  'px-4 py-3 text-left text-xs font-semibold text-content-secondary uppercase tracking-wider',
-                  col.sortable && 'cursor-pointer select-none hover:text-content',
+                  'px-4 py-3 text-left text-[12px] font-medium text-[#525860]',
+                  col.sortable && 'cursor-pointer select-none hover:text-[#1C1F22]',
                   col.className
                 )}
                 onClick={() => col.sortable && onSort?.(col.key)}

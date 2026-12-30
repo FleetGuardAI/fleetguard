@@ -17,6 +17,7 @@ import { ErrorState } from '@/components/shared/ErrorState';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { useToast } from '@/components/ui/Toast';
 import { usePagination } from '@/hooks/usePagination';
+import { PlateBadge } from '@/components/ui/PlateBadge';
 import { cn } from '@/utils/cn';
 
 export default function TripList() {
@@ -36,6 +37,7 @@ export default function TripList() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
+  const [selectedTripId, setSelectedTripId] = useState(null);
   const lastWsSyncRef = useRef(0);
 
   const loadTrips = useCallback(async (silent = false) => {
@@ -203,7 +205,12 @@ export default function TripList() {
     {
       key: 'truck_plate',
       label: 'Vehicle',
-      render: (t) => <span className="font-mono text-xs bg-surface-secondary px-2 py-1 rounded border border-border">{t.truck_plate || 'Unassigned'}</span>
+      render: (t) =>
+        t.truck_plate ? (
+          <PlateBadge plate={t.truck_plate} size="sm" />
+        ) : (
+          <span className="text-xs text-[#6E747C]">Unassigned</span>
+        )
     },
     {
       key: 'driver_name',
@@ -305,6 +312,13 @@ export default function TripList() {
           <Button
             variant="ghost"
             size="sm"
+            title="Quick inspect trip"
+            icon={<Route className="h-4 w-4 text-[#2B4C7E]" />}
+            onClick={() => setSelectedTripId(t.id)}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
             title="GPS Tracking & Route Playback"
             icon={<Navigation className="h-4 w-4 text-brand-600" />}
             onClick={() => navigate(`/dashboard?driver_id=${t.driver_id || ''}&trip_id=${t.trip_id || t.id}&expand=true`)}
@@ -312,6 +326,7 @@ export default function TripList() {
           <Button
             variant="ghost"
             size="sm"
+            title="Open full trip detail"
             icon={<Eye className="h-4 w-4" />}
             onClick={() => navigate(`/dashboard/trips/${t.id}`)}
           />
@@ -340,12 +355,12 @@ export default function TripList() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 font-v2">
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content">Dispatch Trips</h1>
-          <p className="text-sm text-content-secondary mt-0.5">Plan, dispatch, and track cargo routes across the country.</p>
+          <h1 className="text-2xl font-semibold text-[#1C1F22] tracking-[-0.015em]">Dispatch trips</h1>
+          <p className="text-sm text-[#525860] mt-0.5">Plan, dispatch, and track cargo routes across the country.</p>
         </div>
         <div className="flex items-center gap-2">
           {wsConnected && (
@@ -507,40 +522,119 @@ export default function TripList() {
         </div>
       </Card>
 
-      {/* Main Table */}
-      <Card padding="none" className="overflow-hidden">
-        {loading ? (
-          <div className="p-6">
-            <SkeletonTable rows={5} cols={6} />
-          </div>
-        ) : filteredTrips.length === 0 ? (
-          <EmptyState
-            title="No Trips Recorded"
-            description="There are no dispatches matching the filter selections."
-            actionLabel="Dispatch Cargo"
-            onAction={() => navigate('/dashboard/trips/new')}
-          />
-        ) : (
-          <>
-            <Table
-              columns={columns}
-              data={paginatedTrips}
-              keyExtractor={(t) => t.id}
-              onRowClick={(t) => navigate(`/dashboard/trips/${t.id}`)}
-            />
-            <div className="border-t border-border px-6">
-              <Pagination
-                page={page}
-                totalPages={totalPages}
-                pageSize={pageSize}
-                totalItems={filteredTrips.length}
-                onPageChange={goToPage}
-                onPageSizeChange={changePageSize}
-              />
+      {/* Main Master-Detail Table + Trip Inspector */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <Card padding="none" className={cn('overflow-hidden', paginatedTrips.length > 0 ? 'xl:col-span-8' : 'xl:col-span-12')}>
+          {loading ? (
+            <div className="p-6">
+              <SkeletonTable rows={5} cols={6} />
             </div>
-          </>
-        )}
-      </Card>
+          ) : filteredTrips.length === 0 ? (
+            <EmptyState
+              title="No Trips Recorded"
+              description="There are no dispatches matching the filter selections."
+              actionLabel="Dispatch Cargo"
+              onAction={() => navigate('/dashboard/trips/new')}
+            />
+          ) : (
+            <>
+              <Table
+                columns={columns}
+                data={paginatedTrips}
+                keyExtractor={(t) => t.id}
+                onRowClick={(t) => navigate(`/dashboard/trips/${t.id}`)}
+              />
+              <div className="border-t border-[#E5E2DA] px-6">
+                <Pagination
+                  page={page}
+                  totalPages={totalPages}
+                  pageSize={pageSize}
+                  totalItems={filteredTrips.length}
+                  onPageChange={goToPage}
+                  onPageSizeChange={changePageSize}
+                />
+              </div>
+            </>
+          )}
+        </Card>
+
+        {!loading && paginatedTrips.length > 0 && (() => {
+          const activeTrip =
+            filteredTrips.find((t) => t.id === selectedTripId) || paginatedTrips[0];
+          if (!activeTrip) return null;
+          return (
+            <Card className="xl:col-span-4 p-4 space-y-4">
+              <div className="flex items-start justify-between gap-2 border-b border-[#E5E2DA] pb-3">
+                <div className="space-y-1 min-w-0">
+                  <span className="text-[11px] font-medium text-[#6E747C]">Trip inspector</span>
+                  <h2 className="text-[15px] font-semibold text-[#1C1F22] truncate">
+                    {activeTrip.route_name || activeTrip.trip_id}
+                  </h2>
+                </div>
+                <Badge variant={getStatusVariant(activeTrip.status)}>
+                  {getStatusLabel(activeTrip.status)}
+                </Badge>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                {activeTrip.truck_plate ? (
+                  <PlateBadge plate={activeTrip.truck_plate} size="sm" commercial />
+                ) : (
+                  <span className="text-xs text-[#6E747C]">No truck assigned</span>
+                )}
+                <span className="text-xs text-[#525860] truncate">
+                  {activeTrip.driver_name || 'Unassigned driver'}
+                </span>
+              </div>
+
+              <div className="rounded-[8px] border border-[#E5E2DA] bg-[#F5F4F0] p-3 space-y-2 text-[12px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#525860]">Route distance</span>
+                  <span className="font-tabular-mono font-semibold text-[#1C1F22]">
+                    {activeTrip.distance_km != null ? `${activeTrip.distance_km} km` : '—'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#525860]">Freight revenue</span>
+                  <span className="font-tabular-mono font-semibold text-[#1C1F22]">
+                    ₹{Math.round(Number(activeTrip.expected_revenue || activeTrip.freight_amount || 0)).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#525860]">Expected margin</span>
+                  <span className="font-tabular-mono font-semibold text-[#166534]">
+                    {activeTrip.expected_margin != null ? `${Number(activeTrip.expected_margin).toFixed(1)}%` : '—'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="flex-1"
+                  icon={<Navigation className="h-3.5 w-3.5" />}
+                  onClick={() =>
+                    navigate(
+                      `/dashboard?driver_id=${activeTrip.driver_id || ''}&trip_id=${activeTrip.trip_id || activeTrip.id}&expand=true`
+                    )
+                  }
+                >
+                  Live GPS
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="flex-1"
+                  onClick={() => navigate(`/dashboard/trips/${activeTrip.id}`)}
+                >
+                  Open trip & khata →
+                </Button>
+              </div>
+            </Card>
+          );
+        })()}
+      </div>
     </div>
   );
 }

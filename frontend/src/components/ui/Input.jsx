@@ -25,7 +25,7 @@ export const Input = React.forwardRef(
               'w-full h-10 px-3 rounded-lg border bg-surface text-content text-sm',
               'transition-all duration-200',
               'placeholder:text-content-muted',
-              'focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500',
+              'focus:outline-none focus:ring-2 focus:ring-[#2B4C7E]/25 focus:border-[#2B4C7E]',
               'disabled:opacity-50 disabled:cursor-not-allowed',
               icon && 'pl-10',
               iconRight && 'pr-10',
@@ -94,7 +94,7 @@ export const Select = React.forwardRef(
             className={cn(
               'w-full h-10 pl-3 pr-10 rounded-lg border bg-surface text-content text-sm appearance-none',
               'transition-all duration-200 cursor-pointer',
-              'focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500',
+              'focus:outline-none focus:ring-2 focus:ring-[#2B4C7E]/25 focus:border-[#2B4C7E]',
               error ? 'border-red-500' : 'border-border',
               className
             )}

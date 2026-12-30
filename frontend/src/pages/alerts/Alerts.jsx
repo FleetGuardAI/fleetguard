@@ -14,6 +14,7 @@ import { useToast } from '@/components/ui/Toast';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
+import { FleetSubNav } from '@/components/shared/WorkspaceSubNav';
 import { cn } from '@/utils/cn';
 
 export default function Alerts() {
@@ -200,11 +201,12 @@ export default function Alerts() {
   const resolvedCount = alerts.filter(a => a.resolved).length;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 font-v2">
+      <FleetSubNav />
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content">Telematics Alerts</h1>
+          <h1 className="text-2xl font-semibold text-[#1C1F22]">Telematics Alerts</h1>
           <p className="text-sm text-content-secondary mt-0.5">Audit live speeding alarms, geofence breaches, and fuel drop triggers.</p>
         </div>
       </div>

@@ -6,6 +6,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { FleetSubNav } from '@/components/shared/WorkspaceSubNav';
 import { OpportunityCard } from './OpportunityCard';
 import { OpportunityFilters } from './OpportunityFilters';
 import { OpportunityStats } from './OpportunityStats';
@@ -190,11 +191,12 @@ export default function OpportunityFeedPage() {
 
   // ─── Render ────────────────────────────────────────
   return (
-    <div className="min-h-screen animate-fade-in">
+    <div className="min-h-screen animate-fade-in font-v2">
+      <FleetSubNav />
       {/* Page header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-2xl font-bold text-content tracking-tight">
+          <h1 className="text-2xl font-semibold text-[#1C1F22] tracking-tight">
             Opportunity Feed
           </h1>
           <p className="text-sm text-content-secondary mt-1">

@@ -1119,11 +1119,11 @@ export function FleetMap({
           </SafeGoogleMapGuard>
 
           {/* ── Top-Right Map Controls ───────────────────────────────────────── */}
-          <div className="absolute top-4 right-4 z-10 flex items-center gap-2">
+          <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
             <button
               onClick={isExpanded ? loadHistoricalTelemetry : onRefresh}
               disabled={isRefreshing || (isExpanded && (isLoadingLocations || isLoadingTrips))}
-              className="p-2.5 bg-white/95 backdrop-blur-xs border border-slate-200 rounded-xl shadow-md text-slate-600 hover:text-brand-600 hover:border-brand-300 transition-all focus:outline-none disabled:opacity-50"
+              className="p-2 bg-[#FFFFFF]/95 backdrop-blur-xs border border-[#E5E2DA] rounded-[8px] shadow-v2-card text-[#525860] hover:text-[#1C1F22] hover:bg-[#ECEAE4] transition-all focus:outline-none disabled:opacity-50"
               title="Refresh Telemetry"
             >
               <RefreshCw
@@ -1137,10 +1137,10 @@ export function FleetMap({
             <button
               onClick={toggleExpanded}
               className={cn(
-                'flex items-center gap-1.5 py-2.5 px-3 bg-white/95 backdrop-blur-xs border rounded-xl shadow-md transition-all focus:outline-none text-xs font-semibold',
+                'flex items-center gap-1.5 py-2 px-3 bg-[#FFFFFF]/95 backdrop-blur-xs border rounded-[8px] shadow-v2-card transition-all focus:outline-none text-[12px] font-medium',
                 isExpanded
-                  ? 'border-slate-300 text-slate-700 hover:bg-slate-50'
-                  : 'border-brand-300 text-brand-700 bg-brand-50/80 hover:bg-brand-100/80'
+                  ? 'border-[#E5E2DA] text-[#1C1F22] hover:bg-[#ECEAE4]'
+                  : 'border-[#E5E2DA] text-[#1C1F22] hover:border-[#2B4C7E] hover:bg-[#F5F4F0]'
               )}
               title={
                 isExpanded ? 'Collapse to Dashboard (Esc)' : 'Expand GPS Trip History Workspace'
@@ -1148,13 +1148,13 @@ export function FleetMap({
             >
               {isExpanded ? (
                 <>
-                  <Minimize2 className="w-4 h-4 text-slate-600" />
+                  <Minimize2 className="w-3.5 h-3.5 text-[#525860]" />
                   <span className="hidden sm:inline">Collapse</span>
                 </>
               ) : (
                 <>
-                  <Maximize2 className="w-4 h-4 text-brand-600" />
-                  <span>Expand History</span>
+                  <Maximize2 className="w-3.5 h-3.5 text-[#2B4C7E]" />
+                  <span>Expand history</span>
                 </>
               )}
             </button>

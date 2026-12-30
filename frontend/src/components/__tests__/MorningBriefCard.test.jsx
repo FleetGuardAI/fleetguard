@@ -214,7 +214,7 @@ describe('MorningBriefCard Component', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Follow-up Due')).toBeInTheDocument();
+      expect(screen.getByText(/Follow-up due/i)).toBeInTheDocument();
     });
     expect(screen.getByText(/Driver explained: AC repair/)).toBeInTheDocument();
 

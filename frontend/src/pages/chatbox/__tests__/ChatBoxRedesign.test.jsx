@@ -80,7 +80,7 @@ describe('the vahan AI Co-Pilot Redesign & Navigation Entry Points', () => {
     dashboardApi.getUpcomingAlerts.mockResolvedValue([]);
   });
 
-  it('shows AI Co-Pilot in Sidebar under OVERVIEW right below Dashboard', async () => {
+  it('shows AI Co-Pilot in Sidebar under Overview right below Today', async () => {
     renderWithMemoryRouter(
       <Sidebar collapsed={false} onToggle={() => {}} mobileOpen={false} onMobileClose={() => {}} />,
       { initialEntries: ['/dashboard'] }

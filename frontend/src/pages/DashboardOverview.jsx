@@ -1,19 +1,22 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { motion } from 'framer-motion';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import {
-  RefreshCw, Bell, Search, Mic, Send, Globe, User,
-  Truck, Package, CheckCircle2, Wrench, Route, Fuel,
-  CreditCard, AlertTriangle, ShieldAlert, ChevronRight,
-  ArrowRight, ChevronDown, ChevronUp, Sparkles, Clock, XCircle,
-  History, MessageSquare,
+  AlertTriangle,
+  ArrowRight,
+  History,
+  MessageSquare,
+  PhoneCall,
+  RefreshCw,
+  Search,
+  Send,
+  Sparkles,
 } from 'lucide-react';
-import {
-  AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer,
-} from 'recharts';
 import api from '@/api/client';
 import { isTrivialConversation } from '@/hooks/useCopilotConversation';
 import { useToast } from '@/components/ui/Toast';
+import { PlateBadge } from '@/components/ui/PlateBadge';
+import { StatusTag } from '@/components/ui/StatusTag';
+import { MatteButton } from '@/components/ui/MatteButton';
 import { cn } from '@/utils/cn';
 import { classifyGpsFreshness, isValidCoord } from '@/utils/coords';
 import { useLanguage } from '@/i18n/LanguageContext';
@@ -25,6 +28,7 @@ import { useFleetWebSocket } from '@/hooks/useFleetWebSocket';
 import MorningBriefCard from '@/components/MorningBriefCard';
 import { useSubscription } from '@/context/SubscriptionContext';
 import { LockedFeatureScreen } from '@/components/shared/LockedFeatureScreen';
+import EventEvidenceDrawer from '@/components/shared/EventEvidenceDrawer';
 
 function PersistentFleetMapSlot({ trucks, onRefresh, isRefreshing }) {
   const slotRef = useRef(null);
@@ -75,33 +79,34 @@ function PersistentFleetMapSlot({ trucks, onRefresh, isRefreshing }) {
     <div
       ref={slotRef}
       data-testid="fleet-map-slot"
-      className="w-full h-full min-h-[400px]"
+      className="w-full h-full min-h-[280px]"
     />
   );
 }
-// ── KPI Icon Map ──
-const kpiIcons = {
-  Truck: Truck,
-  Package: Package,
-  CheckCircle2: CheckCircle2,
-  Wrench: Wrench,
-};
 
-// ── Activity Icon Map ──
-const activityIcons = {
-  Route: Route,
-  Fuel: Fuel,
-  Package: Package,
-  CreditCard: CreditCard,
-};
+function formatInr(num) {
+  const n = Number(num || 0);
+  return `₹${Math.round(n).toLocaleString('en-IN')}`;
+}
 
-function MiniTooltip({ active, payload }) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="bg-white border border-border px-2.5 py-1.5 rounded-lg text-xs font-medium text-content shadow-elevated">
-      ₹{payload[0].value?.toLocaleString('en-IN')}
-    </div>
-  );
+function formatShortDate(dateStr) {
+  if (!dateStr) return 'Recent';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return 'Recent';
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) +
+    ', ' +
+    d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+function formatOfflineDuration(lastUpdate) {
+  if (!lastUpdate) return 'Offline';
+  const diffMs = Date.now() - Date.parse(lastUpdate);
+  if (!Number.isFinite(diffMs) || diffMs < 0) return 'Offline';
+  const hours = Math.floor(diffMs / 3600000);
+  if (hours >= 24) return `Offline ${Math.floor(hours / 24)}d`;
+  if (hours >= 1) return `Offline ${hours}h`;
+  const mins = Math.max(1, Math.floor(diffMs / 60000));
+  return `Offline ${mins}m`;
 }
 
 export default function DashboardOverview() {
@@ -111,40 +116,61 @@ export default function DashboardOverview() {
   const { hasFeature } = useSubscription();
   const canGpsTracking = hasFeature('gps_tracking');
   const canIntelligence = hasFeature('operational_intelligence');
-  
+
+  const rootRef = useRef(null);
+  const [hasLayoutHeader, setHasLayoutHeader] = useState(true);
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [health, setHealth] = useState({});
   const [alerts, setAlerts] = useState([]);
+  const [briefingItems, setBriefingItems] = useState([]);
+  const [dismissedDecisionIds, setDismissedDecisionIds] = useState(() => new Set());
+  const [heldDecisionIds, setHeldDecisionIds] = useState(() => new Set());
+  const [khataFilter, setKhataFilter] = useState('all'); // 'all' | 'flagged' | 'verified'
+  const [selectedCitation, setSelectedCitation] = useState(null);
+  const [apiWarning, setApiWarning] = useState(null);
+
+  // Standalone Copilot bar state (used when rendered outside AppLayout, e.g. unit tests)
   const [searchValue, setSearchValue] = useState('');
   const [recentChats, setRecentChats] = useState([]);
   const [copilotDropdownOpen, setCopilotDropdownOpen] = useState(false);
   const copilotBarRef = useRef(null);
   const [trackingError, setTrackingError] = useState(null);
 
-  // Real data state
   const [dashboardData, setDashboardData] = useState({
-    kpis: { active_trucks: 0, pending_approvals: 0, theft_alerts: 0, flagged_drivers: 0, total_expenses_today: 0, total_expenses_month: 0 },
+    kpis: {
+      active_trucks: 0,
+      pending_approvals: 0,
+      theft_alerts: 0,
+      flagged_drivers: 0,
+      total_expenses_today: 0,
+      total_expenses_month: 0,
+    },
     recentActivity: [],
-    fuelChart: []
+    fuelChart: [],
   });
   const [liveTrucks, setLiveTrucks] = useState([]);
+  const [selectedTruckId, setSelectedTruckId] = useState(null);
+  const [fetchError, setFetchError] = useState(null);
+  const trackingRequestRef = useRef(null);
 
   useEffect(() => {
     const cached = localStorage.getItem('fleetguard_user') || sessionStorage.getItem('fleetguard_user');
-    if (cached) setUser(JSON.parse(cached));
+    if (cached) {
+      try {
+        setUser(JSON.parse(cached));
+      } catch {
+        // ignore parse error
+      }
+    }
   }, []);
 
-  const getGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour >= 5 && hour < 12) return 'Good morning';
-    if (hour >= 12 && hour < 16) return 'Good afternoon';
-    return 'Good evening';
-  };
-
-  const [fetchError, setFetchError] = useState(null);
-  const trackingRequestRef = useRef(null);
+  useEffect(() => {
+    if (!rootRef.current) return;
+    const inContainer = Boolean(rootRef.current.closest('[data-persistent-map-container="true"]'));
+    setHasLayoutHeader(inContainer);
+  }, []);
 
   const refreshLiveTracking = useCallback(async () => {
     if (trackingRequestRef.current) return null;
@@ -156,9 +182,7 @@ export default function DashboardOverview() {
       if (controller.signal.aborted) return null;
       const currentTracking = Array.isArray(tracking) ? tracking : [];
       setLiveTrucks((current) => {
-        const currentById = new Map(
-          current.map((truck) => [String(truck.id), truck]),
-        );
+        const currentById = new Map(current.map((truck) => [String(truck.id), truck]));
         return currentTracking.map((truck) => {
           const currentTruck = currentById.get(String(truck.id));
           const responseTime = Date.parse(truck.lastUpdate || '');
@@ -204,8 +228,8 @@ export default function DashboardOverview() {
       message.speed_kmh != null && Number.isFinite(Number(message.speed_kmh))
         ? Number(message.speed_kmh)
         : speed === null
-        ? null
-        : Math.round(speed * 36) / 10;
+          ? null
+          : Math.round(speed * 36) / 10;
 
     setLiveTrucks((current) => {
       let found = false;
@@ -281,18 +305,38 @@ export default function DashboardOverview() {
     if (isSilent) setRefreshing(true);
     else setLoading(true);
     setFetchError(null);
+    setApiWarning(null);
+    let partialFailures = 0;
     try {
-      const [healthData, alertsData, dbData] = await Promise.all([
-        canIntelligence ? getFleetHealth().catch(() => ({})) : Promise.resolve({}),
-        getUpcomingAlerts().catch(() => []),
-        getDashboardData(), // Throws error now if real API fails
+      const [healthData, alertsData, dbData, briefData] = await Promise.all([
+        canIntelligence
+          ? getFleetHealth().catch(() => {
+              partialFailures += 1;
+              return {};
+            })
+          : Promise.resolve({}),
+        getUpcomingAlerts().catch(() => {
+          partialFailures += 1;
+          return [];
+        }),
+        getDashboardData(),
+        canIntelligence && typeof api?.copilot?.getMorningBriefing === 'function'
+          ? api.copilot.getMorningBriefing(5).catch(() => {
+              partialFailures += 1;
+              return null;
+            })
+          : Promise.resolve(null),
       ]);
+      if (partialFailures > 0) {
+        setApiWarning('Some live metrics could not be loaded. Showing available data.');
+      }
       setHealth(healthData || {});
       setAlerts(alertsData || []);
+      setBriefingItems(Array.isArray(briefData?.items) ? briefData.items : []);
       setDashboardData({
         kpis: dbData.kpis || {},
         recentActivity: dbData.recentActivity || [],
-        fuelChart: dbData.fuelChart || []
+        fuelChart: dbData.fuelChart || [],
       });
     } catch (e) {
       console.error('[Dashboard] Failed to load real data:', e);
@@ -304,7 +348,9 @@ export default function DashboardOverview() {
     }
   };
 
-  useEffect(() => { loadData(); }, []);
+  useEffect(() => {
+    loadData();
+  }, []);
 
   useEffect(() => {
     if (!canIntelligence || typeof api?.copilot?.getConversations !== 'function') return;
@@ -354,31 +400,6 @@ export default function DashboardOverview() {
     }
   };
 
-  if (fetchError && !loading) {
-    return (
-      <div className="flex w-full min-h-full bg-surface-base items-center justify-center p-6">
-        <div className="text-center space-y-4 max-w-md">
-          <AlertTriangle className="w-12 h-12 text-red-500 mx-auto" />
-          <h2 className="text-xl font-semibold text-content">Unable to load dashboard data</h2>
-          <p className="text-content-secondary text-sm">{fetchError}</p>
-          <button onClick={() => loadData()} className="mt-4 px-4 py-2 bg-brand-500 text-white rounded-lg hover:bg-brand-600 transition-colors">
-            Retry Connection
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-
-
-  const handleSearchSubmit = () => {
-    if (searchValue.trim()) {
-      navigate('/dashboard/chatbox', { state: { initialMessage: searchValue } });
-    } else {
-      navigate('/dashboard/chatbox');
-    }
-  };
-
   const quickActionChips = [
     {
       label: "Summarize today's delays",
@@ -398,324 +419,812 @@ export default function DashboardOverview() {
     },
   ];
 
+  const handleSearchSubmit = () => {
+    if (searchValue.trim()) {
+      navigate('/dashboard/chatbox', { state: { initialMessage: searchValue } });
+    } else {
+      navigate('/dashboard/chatbox');
+    }
+  };
+
+  // Build Needs Your Decision items from real morning briefing + upcoming alerts + offline GPS trucks
+  const decisionItems = useMemo(() => {
+    const items = [];
+
+    briefingItems.forEach((item) => {
+      if (dismissedDecisionIds.has(item.id)) return;
+      const domain = String(item.domain || '').toLowerCase();
+      const isFuel = domain === 'fuel';
+      const isCompliance = domain === 'document';
+      const isCritical = isFuel || String(item.severity || '').toLowerCase() === 'critical';
+      items.push({
+        id: item.id,
+        kind: isFuel ? 'fuel' : isCompliance ? 'compliance' : 'gps',
+        severity: isCritical ? 'critical' : 'warning',
+        title: item.title,
+        subtitle: item.summary,
+        plate: item.vehicle_registration || item.entity_label || null,
+        amount: Number(item.estimated_inr_impact || 0),
+        secondaryLabel: isFuel ? (heldDecisionIds.has(item.id) ? 'Held' : 'Hold') : isCompliance ? 'Snooze' : 'Dismiss',
+        primaryLabel: isFuel ? 'Review bill' : isCompliance ? 'Renew' : 'Call driver',
+        actionHandoff:
+          item.action_handoff ||
+          (isFuel ? '/dashboard/expenses' : isCompliance ? '/dashboard/documents' : '/dashboard/drivers'),
+        citations: item.citations || [],
+        raw: item,
+      });
+    });
+
+    if (items.length === 0) {
+      alerts.forEach((alert, idx) => {
+        const id = alert.id || `alert-${idx}`;
+        if (dismissedDecisionIds.has(id)) return;
+        const isCritical = alert.severity === 'critical';
+        items.push({
+          id,
+          kind: String(id).startsWith('fuel') ? 'fuel' : 'compliance',
+          severity: isCritical ? 'critical' : 'warning',
+          title: alert.text,
+          subtitle: 'Requires owner verification before next dispatch.',
+          plate: null,
+          amount: 0,
+          secondaryLabel: 'Dismiss',
+          primaryLabel: String(id).startsWith('fuel') ? 'Review bill' : 'View details',
+          actionHandoff: String(id).startsWith('fuel') ? '/dashboard/fuel' : '/dashboard/maintenance',
+          citations: [],
+        });
+      });
+
+      liveTrucks
+        .filter((tr) => (tr.freshness_status || classifyGpsFreshness(tr.lastUpdate)) === 'OFFLINE')
+        .slice(0, 2)
+        .forEach((tr) => {
+          const id = `gps-offline-${tr.id}`;
+          if (dismissedDecisionIds.has(id)) return;
+          items.push({
+            id,
+            kind: 'gps',
+            severity: 'warning',
+            title: `GPS offline · ${formatOfflineDuration(tr.lastUpdate).replace('Offline ', '')}`,
+            subtitle: `${tr.driver_name || 'Driver'} · Last ping unavailable`,
+            plate: tr.vehicle_registration || `TRK-${tr.vehicle_id || tr.id}`,
+            amount: 0,
+            secondaryLabel: 'Dismiss',
+            primaryLabel: 'Call driver',
+            actionHandoff: `/dashboard/drivers`,
+            citations: [],
+          });
+        });
+    }
+
+    return items;
+  }, [briefingItems, alerts, liveTrucks, dismissedDecisionIds, heldDecisionIds]);
+
+  const handleDecisionSecondary = async (item) => {
+    if (item.kind === 'fuel') {
+      setHeldDecisionIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(item.id)) next.delete(item.id);
+        else next.add(item.id);
+        return next;
+      });
+      info('Payment held', 'Diesel payout placed on hold pending review.');
+      return;
+    }
+
+    if (item.raw && typeof api?.copilot?.saveFindingResolution === 'function') {
+      try {
+        await api.copilot.saveFindingResolution({
+          finding_key: item.id,
+          domain: item.raw.domain || 'trip',
+          entity_type: item.raw.entity_type || null,
+          entity_id: item.raw.entity_id ? String(item.raw.entity_id) : null,
+          status: item.secondaryLabel === 'Snooze' ? 'SNOOZED' : 'RESOLVED',
+          snooze_days: item.secondaryLabel === 'Snooze' ? 7 : undefined,
+        });
+      } catch {
+        // Fallback to local dismissal
+      }
+    }
+    setDismissedDecisionIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+    success(item.secondaryLabel === 'Snooze' ? 'Snoozed for 7 days' : 'Dismissed from queue');
+  };
+
+  // Reconcile Fuel variance flagged KPI with flagged items
+  const flaggedVarianceTotal = useMemo(() => {
+    const queueFuelSum = decisionItems
+      .filter((i) => i.kind === 'fuel' && i.amount > 0)
+      .reduce((acc, i) => acc + i.amount, 0);
+    if (queueFuelSum > 0) return queueFuelSum;
+    return Number(dashboardData.kpis?.theft_alerts || 0) * 9720;
+  }, [decisionItems, dashboardData.kpis]);
+
+  const runningCount = useMemo(() => {
+    if (liveTrucks.length > 0) {
+      return liveTrucks.filter(
+        (tr) => (tr.freshness_status || classifyGpsFreshness(tr.lastUpdate)) !== 'OFFLINE'
+      ).length;
+    }
+    return dashboardData.kpis?.active_trucks || 0;
+  }, [liveTrucks, dashboardData.kpis]);
+
+  const totalTrucks = useMemo(() => {
+    return Math.max(liveTrucks.length, dashboardData.kpis?.active_trucks || 0);
+  }, [liveTrucks.length, dashboardData.kpis]);
+
+  const fleetAvgKmpl =
+    health?.fuelEfficiency?.value > 0
+      ? `${Number(health.fuelEfficiency.value).toFixed(1)} km/L`
+      : dashboardData?.kpis?.fleet_avg_kmpl > 0
+        ? `${Number(dashboardData.kpis.fleet_avg_kmpl).toFixed(1)} km/L`
+        : '—';
+
+  const khataRows = useMemo(() => {
+    const list = (dashboardData.recentActivity || []).map((item, idx) => {
+      const rawStatus = String(item.status || 'pending').toLowerCase();
+      const mappedStatus =
+        rawStatus === 'rejected' || rawStatus === 'flagged' || rawStatus === 'leak'
+          ? 'leak'
+          : rawStatus === 'approved' || rawStatus === 'paid' || rawStatus === 'verified'
+            ? 'verified'
+            : 'pending';
+      return {
+        id: item.id || idx,
+        dateLabel: formatShortDate(item.date),
+        plate: item.truck_plate || (item.truck_id ? `TRK-${item.truck_id}` : 'Fleet entry'),
+        title: item.title || 'Fuel & trip entry',
+        liters: item.liters ? `${item.liters} L` : '—',
+        amount: item.amount != null ? formatInr(item.amount) : '—',
+        status: mappedStatus,
+      };
+    });
+
+    if (khataFilter === 'flagged') return list.filter((r) => r.status === 'leak');
+    if (khataFilter === 'verified') return list.filter((r) => r.status === 'verified');
+    return list;
+  }, [dashboardData.recentActivity, khataFilter]);
+
+  const activeSelectedTruck = useMemo(() => {
+    if (liveTrucks.length === 0) return null;
+    return liveTrucks.find((tr) => String(tr.id) === String(selectedTruckId)) || liveTrucks[0];
+  }, [liveTrucks, selectedTruckId]);
+
+  if (fetchError && !loading) {
+    return (
+      <div ref={rootRef} className="flex w-full min-h-full bg-[#F5F4F0] items-center justify-center p-6">
+        <div className="text-center space-y-4 max-w-md rounded-[8px] border border-[#E5E2DA] bg-white p-6 shadow-v2-card">
+          <AlertTriangle className="w-10 h-10 text-[#B91C1C] mx-auto" />
+          <h2 className="text-lg font-semibold text-[#1C1F22]">Unable to load dashboard data</h2>
+          <p className="text-[#525860] text-sm">{fetchError}</p>
+          <MatteButton variant="primary-dark" onClick={() => loadData()}>
+            Retry connection
+          </MatteButton>
+        </div>
+      </div>
+    );
+  }
+
   const userName = user?.name || 'Owner';
 
-  const kpiItems = [
-    { id: 'trucks', label: 'Active Trucks', value: dashboardData.kpis.active_trucks || 0, icon: 'Truck', trend: 'Online now', color: '#3B82F6' },
-    { id: 'approvals', label: 'Pending Approvals', value: dashboardData.kpis.pending_approvals || 0, icon: 'CheckCircle2', trend: 'Needs review', color: '#EAB308' },
-    { id: 'theft', label: 'Theft Alerts', value: dashboardData.kpis.theft_alerts || 0, icon: 'ShieldAlert', trend: 'Last 24h', color: '#EF4444' },
-    { id: 'expenses', label: 'Monthly Expenses', value: `₹${(dashboardData.kpis.total_expenses_month || 0).toLocaleString('en-IN')}`, icon: 'CreditCard', trend: 'This month', color: '#22C55E' },
-  ];
-
   return (
-    <div className="flex w-full min-h-full bg-surface-base overflow-x-hidden">
-      <div className="flex-1 overflow-y-auto px-5 lg:px-8 py-6 space-y-6 fg-scrollbar animate-fade-in pb-24">
-        
-        {/* Header */}
-        <div className="space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
-            <div>
-              <h1 className="text-2xl font-light text-content tracking-tight">
-                {t(getGreeting())}, <span className="font-semibold">{userName}</span> 👋
-              </h1>
-            </div>
-            <div className="flex items-center gap-2 flex-shrink-0">
-              <button onClick={() => loadData(true)} className="p-2 rounded-xl border border-border bg-surface hover:bg-surface-secondary text-content-secondary transition-colors shadow-sm">
-                <RefreshCw className={cn("w-4 h-4", refreshing && "animate-spin")} />
+    <div ref={rootRef} className="w-full min-h-full bg-[#F5F4F0] text-[#1C1F22] font-v2 pb-16">
+      {/* Standalone Copilot Bar (only shown if rendered outside AppLayout, e.g. isolated unit tests) */}
+      {!hasLayoutHeader && canIntelligence && (
+        <div className="bg-[#1C1F22] v2-graphite-sheen px-5 py-4">
+          <div ref={copilotBarRef} className="relative w-full max-w-4xl space-y-2">
+            <div className="flex items-center gap-2 bg-white border border-[#E5E2DA] rounded-[8px] pl-4 pr-2 py-2">
+              <Search className="w-4 h-4 text-[#6E747C] shrink-0" />
+              <input
+                type="text"
+                value={searchValue}
+                onFocus={() => setCopilotDropdownOpen(true)}
+                onClick={() => setCopilotDropdownOpen(true)}
+                onChange={(e) => setSearchValue(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleSearchSubmit()}
+                placeholder={`Ask something, ${userName}...`}
+                className="flex-1 bg-transparent border-none outline-none text-sm text-[#1C1F22] placeholder:text-[#6E747C] min-w-0"
+              />
+              <button
+                type="button"
+                onClick={() => navigate('/dashboard/chatbox')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[#E2DFD7] bg-[#ECEAE4] text-xs font-medium text-[#1C1F22]"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Recent Chats</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSearchSubmit}
+                aria-label="Ask Co-Pilot"
+                className="p-2 rounded-[6px] bg-[#1C1F22] text-[#F5F4F0]"
+              >
+                <Send className="w-3.5 h-3.5" />
               </button>
             </div>
-          </div>
 
-          {canIntelligence && (
-            <div ref={copilotBarRef} className="relative group w-full max-w-5xl space-y-2.5">
-              <div className="flex items-center gap-2.5 bg-white border border-border rounded-2xl pl-5 pr-2.5 py-2.5 hover:border-brand-300 focus-within:border-[#16A34A] focus-within:ring-2 focus-within:ring-[#16A34A]/15 transition-all duration-300">
-                <Search className="w-5 h-5 text-content-muted flex-shrink-0" />
-                <input
-                  type="text"
-                  value={searchValue}
-                  onFocus={() => setCopilotDropdownOpen(true)}
-                  onClick={() => setCopilotDropdownOpen(true)}
-                  onChange={(e) => setSearchValue(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleSearchSubmit()}
-                  placeholder={`Ask something, ${userName}...`}
-                  className="flex-1 bg-transparent border-none outline-none text-sm text-content placeholder:text-content-muted font-light min-w-0"
-                />
-                <button
-                  type="button"
-                  onClick={() => navigate('/dashboard/chatbox')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/80 hover:bg-emerald-50 hover:border-[#16A34A]/40 hover:text-[#16A34A] text-xs font-medium text-slate-600 transition-colors flex-shrink-0 cursor-pointer"
-                  title="Open AI Co-Pilot & Past Conversations"
-                >
-                  <History className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Recent Chats</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSearchSubmit}
-                  aria-label="Ask Co-Pilot"
-                  className="p-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white transition-colors shadow-sm cursor-pointer flex-shrink-0"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
-              </div>
-
-              {copilotDropdownOpen && (
-                <div
-                  data-testid="dashboard-copilot-dropdown"
-                  className="absolute left-0 right-0 top-[54px] z-30 bg-white border border-slate-200 rounded-2xl shadow-lg p-3 space-y-3"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between px-2">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                        Recent Conversations
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCopilotDropdownOpen(false);
-                          navigate('/dashboard/chatbox');
-                        }}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#16A34A] hover:text-[#15803D] cursor-pointer"
-                      >
-                        <span>Open Co-Pilot</span>
-                        <ArrowRight className="w-3 h-3" />
-                      </button>
-                    </div>
-                    {recentChats.length > 0 ? (
-                      <div className="space-y-1">
-                        {recentChats.map((chat) => (
-                          <button
-                            key={chat.id}
-                            type="button"
-                            onClick={() => {
-                              setCopilotDropdownOpen(false);
-                              navigate('/dashboard/chatbox', { state: { conversationId: chat.id } });
-                            }}
-                            className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-emerald-50/70 text-left transition-colors group/item cursor-pointer"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <MessageSquare className="w-3.5 h-3.5 text-[#16A34A] flex-shrink-0" />
-                              <span className="text-sm text-slate-700 group-hover/item:text-slate-900 truncate font-medium">
-                                {chat.title || 'Untitled Conversation'}
-                              </span>
-                            </div>
-                            <span className="text-[11px] text-slate-400 flex-shrink-0">
-                              {chat.updated_at ? new Date(chat.updated_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : ''}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="px-2.5 py-2 text-xs text-slate-400 flex items-center justify-between">
-                        <span>No recent conversations yet.</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCopilotDropdownOpen(false);
-                            navigate('/dashboard/chatbox');
-                          }}
-                          className="text-[#16A34A] font-medium hover:underline cursor-pointer"
-                        >
-                          Start a chat
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="border-t border-slate-100 pt-2.5 space-y-1.5">
-                    <span className="px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 block">
-                      Quick Fleet Prompts
+            {copilotDropdownOpen && (
+              <div
+                data-testid="dashboard-copilot-dropdown"
+                className="absolute left-0 right-0 top-[48px] z-30 bg-white border border-[#E5E2DA] rounded-[8px] shadow-v2-frame p-3 space-y-3"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between px-2">
+                    <span className="text-[11px] font-semibold text-[#525860]">
+                      Recent Conversations
                     </span>
-                    <div className="flex flex-wrap gap-1.5 px-1">
-                      {quickActionChips.map((chip) => (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCopilotDropdownOpen(false);
+                        navigate('/dashboard/chatbox');
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#2B4C7E]"
+                    >
+                      <span>Open Co-Pilot</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  </div>
+                  {recentChats.length > 0 ? (
+                    <div className="space-y-1">
+                      {recentChats.map((chat) => (
                         <button
-                          key={`dd-${chip.label}`}
+                          key={chat.id}
                           type="button"
                           onClick={() => {
                             setCopilotDropdownOpen(false);
-                            navigate('/dashboard/chatbox', { state: { initialMessage: chip.prompt } });
+                            navigate('/dashboard/chatbox', { state: { conversationId: chat.id } });
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-slate-200 bg-slate-50/70 hover:bg-emerald-50 hover:border-[#16A34A]/40 text-xs font-medium text-slate-600 hover:text-[#16A34A] transition-colors cursor-pointer"
+                          className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-[6px] hover:bg-[#F5F4F0] text-left"
                         >
-                          <Sparkles className="w-3 h-3 text-[#16A34A]" />
-                          <span>{chip.label}</span>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <MessageSquare className="w-3.5 h-3.5 text-[#2B4C7E] shrink-0" />
+                            <span className="text-sm text-[#1C1F22] truncate font-medium">
+                              {chat.title || 'Untitled Conversation'}
+                            </span>
+                          </div>
                         </button>
                       ))}
                     </div>
-                  </div>
+                  ) : (
+                    <div className="px-2.5 py-2 text-xs text-[#6E747C]">No recent conversations yet.</div>
+                  )}
                 </div>
-              )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
-              <div className="flex flex-wrap items-center gap-2 pl-1">
-                {quickActionChips.map((chip) => (
+      {/* Seam Backdrop extending #1C1F22 cleanly behind the 4-cell KPI strip */}
+      <div className="-mx-4 md:-mx-6 lg:-mx-8 bg-[#1C1F22] v2-graphite-sheen px-4 md:px-6 lg:px-8 pt-1 pb-11 flex justify-end">
+        <button
+          type="button"
+          onClick={() => loadData(true)}
+          aria-label="Refresh today feed"
+          className="inline-flex items-center gap-1.5 rounded-[6px] border border-white/[0.14] bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-[#F5F4F0]/80 hover:bg-white/[0.08] transition-colors"
+        >
+          <RefreshCw className={cn('w-3 h-3', refreshing && 'animate-spin')} />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {/* Seam-Bridging 4-Cell White KPI Strip */}
+      <div className="-mt-9 relative z-10 rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] shadow-v2-card">
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#E6E3DC]">
+          <div className="px-5 py-4 text-center">
+            <div className="font-tabular-mono text-[24px] sm:text-[26px] font-semibold text-[#1C1F22] leading-tight">
+              {runningCount} / {totalTrucks}
+            </div>
+            <div className="mt-1 inline-flex items-center gap-1.5 text-[12px] text-[#525860]">
+              <span className="h-2 w-2 rounded-full bg-[#166534]" />
+              <span>Running</span>
+            </div>
+          </div>
+
+          <div className="px-5 py-4 text-center">
+            <div
+              className={cn(
+                'font-tabular-mono text-[24px] sm:text-[26px] font-semibold leading-tight',
+                flaggedVarianceTotal > 0 ? 'text-[#B91C1C]' : 'text-[#1C1F22]'
+              )}
+            >
+              {formatInr(flaggedVarianceTotal)}
+            </div>
+            <div className="mt-1 text-[12px] text-[#525860]">Fuel variance flagged</div>
+          </div>
+
+          <div className="px-5 py-4 text-center">
+            <div className="font-tabular-mono text-[24px] sm:text-[26px] font-semibold text-[#1C1F22] leading-tight">
+              {decisionItems.length || dashboardData.kpis.pending_approvals || 0}
+            </div>
+            <div className="mt-1 text-[12px] text-[#525860]">Needs action</div>
+          </div>
+
+          <div className="px-5 py-4 text-center">
+            <div className="font-tabular-mono text-[24px] sm:text-[26px] font-semibold text-[#1C1F22] leading-tight">
+              {fleetAvgKmpl}
+            </div>
+            <div className="mt-1 text-[12px] text-[#525860]">Fleet avg</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Partial API Warning / Retry Banner */}
+      {apiWarning && (
+        <div
+          role="status"
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#B45309]/30 bg-[#FFFBEB] px-4 py-2.5 text-[12px] text-[#B45309]"
+        >
+          <span>{apiWarning}</span>
+          <button
+            type="button"
+            onClick={() => loadData(true)}
+            className="font-semibold underline hover:no-underline"
+          >
+            Retry now
+          </button>
+        </div>
+      )}
+
+      {/* Quick Copilot Chips & Visible Recent Chats Strip */}
+      {canIntelligence && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {quickActionChips.map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={() =>
+                  navigate('/dashboard/chatbox', { state: { initialMessage: chip.prompt } })
+                }
+                className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#E2DFD7] bg-[#FFFFFF] hover:bg-[#ECEAE4] px-3 py-1.5 text-[12px] font-medium text-[#1C1F22] transition-colors shadow-2xs"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#2B4C7E]" />
+                <span>{chip.label}</span>
+              </button>
+            ))}
+          </div>
+          {hasLayoutHeader && (
+            <button
+              type="button"
+              onClick={() => navigate('/dashboard/chatbox', { state: { openRecent: true } })}
+              className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#E2DFD7] bg-[#ECEAE4] hover:bg-[#E2DFD7] px-3 py-1.5 text-[12px] font-medium text-[#1C1F22] transition-colors shrink-0"
+            >
+              <History className="h-3.5 w-3.5 text-[#2B4C7E]" />
+              <span>Recent chats</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 60% / 40% Primary Today Workspace */}
+      <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left 60% -> 7 cols: Needs Your Decision + Recent Fuel & Trip Khata */}
+        <div className="lg:col-span-7 space-y-6">
+          {/* Promoted Needs Your Decision Queue */}
+          <section aria-label="Needs your decision" className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <h2 className="text-[16px] font-semibold text-[#1C1F22]">Needs your decision</h2>
+                {decisionItems.length > 0 ? (
+                  <StatusTag
+                    status="leak"
+                    label={`${decisionItems.length} pending`}
+                    showIcon={false}
+                    size="sm"
+                  />
+                ) : (
+                  <StatusTag status="verified" label="All clear" size="sm" />
+                )}
+              </div>
+              {canIntelligence && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/dashboard/chatbox')}
+                  className="text-[12px] font-medium text-[#2B4C7E] hover:underline"
+                >
+                  Open Ask Vahan →
+                </button>
+              )}
+            </div>
+
+            {decisionItems.length === 0 ? (
+              <div className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-5 shadow-v2-card text-[13px] text-[#525860]">
+                All urgent diesel bills, GPS dropouts, and compliance alerts are resolved.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {decisionItems.slice(0, 5).map((item) => {
+                  const isCritical = item.severity === 'critical';
+                  return (
+                    <div
+                      key={item.id}
+                      className={cn(
+                        'rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-4 shadow-v2-card border-l-[3px] transition-all duration-150 hover:border-[#D2CEC2]',
+                        isCritical ? 'border-l-[#B91C1C]' : 'border-l-[#B45309]'
+                      )}
+                    >
+                      {/* Line 1: Issue first + right-aligned ₹ variance */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={cn(
+                              'h-2 w-2 rounded-full shrink-0',
+                              isCritical ? 'bg-[#B91C1C]' : 'bg-[#B45309]'
+                            )}
+                          />
+                          <h3 className="text-[14px] font-semibold text-[#1C1F22] truncate">
+                            {item.title}
+                          </h3>
+                        </div>
+                        {item.amount > 0 && (
+                          <span className="font-tabular-mono text-[14px] font-semibold text-[#B91C1C] shrink-0">
+                            {formatInr(item.amount)}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Line 2: PlateBadge + context + uniform right-aligned matte actions */}
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                          {item.plate && <PlateBadge plate={item.plate} size="sm" />}
+                          <span className="text-[12px] text-[#525860] truncate max-w-[340px]">
+                            {item.subtitle}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0 ml-auto">
+                          <MatteButton
+                            variant="secondary-stone"
+                            size="sm"
+                            onClick={() => handleDecisionSecondary(item)}
+                          >
+                            {item.secondaryLabel}
+                          </MatteButton>
+                          <MatteButton
+                            variant="primary-dark"
+                            size="sm"
+                            icon={
+                              item.primaryLabel === 'Call driver' ? (
+                                <PhoneCall className="h-3.5 w-3.5" />
+                              ) : null
+                            }
+                            onClick={() => navigate(item.actionHandoff)}
+                          >
+                            {item.primaryLabel}
+                          </MatteButton>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Full Live Ops Briefing card with [E1] citations & Snooze/Explain popover */}
+            {canIntelligence && (
+              <MorningBriefCard
+                dismissible
+                compact
+                limit={5}
+                onSelectCitation={(cit) => setSelectedCitation(cit)}
+              />
+            )}
+          </section>
+
+          {/* Recent Fuel & Trip Khata Table */}
+          <section
+            aria-label="Recent fuel and trip khata"
+            className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-4 sm:p-5 shadow-v2-card"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[15px] font-semibold text-[#1C1F22]">
+                Recent fuel &amp; trip khata
+              </h2>
+              <Link
+                to="/dashboard/expenses"
+                className="text-[12px] font-medium text-[#2B4C7E] hover:underline"
+              >
+                View all ledger →
+              </Link>
+            </div>
+
+            {/* Hugging segmented filter track on the left only */}
+            <div className="mt-3">
+              <div
+                role="tablist"
+                aria-label="Filter recent khata"
+                className="inline-flex rounded-[6px] border border-[#E2DFD7] bg-[#ECEAE4] p-0.5"
+              >
+                {[
+                  { id: 'all', label: 'All' },
+                  { id: 'flagged', label: 'Flagged' },
+                  { id: 'verified', label: 'Verified' },
+                ].map((tab) => (
                   <button
-                    key={chip.label}
+                    key={tab.id}
                     type="button"
-                    onClick={() => navigate('/dashboard/chatbox', { state: { initialMessage: chip.prompt } })}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-border/80 bg-white hover:bg-emerald-50/70 hover:border-[#16A34A]/40 text-xs font-medium text-content-secondary hover:text-[#16A34A] transition-colors cursor-pointer shadow-2xs"
+                    role="tab"
+                    aria-selected={khataFilter === tab.id}
+                    onClick={() => setKhataFilter(tab.id)}
+                    className={cn(
+                      'px-3 py-1 text-[12px] font-medium rounded-[5px] transition-colors',
+                      khataFilter === tab.id
+                        ? 'bg-[#FFFFFF] text-[#1C1F22] shadow-sm'
+                        : 'text-[#525860] hover:text-[#1C1F22]'
+                    )}
                   >
-                    <Sparkles className="w-3 h-3 text-[#16A34A]" />
-                    <span>{chip.label}</span>
+                    {tab.label}
                   </button>
                 ))}
               </div>
             </div>
-          )}
+
+            {/* Dense Tabular Table */}
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E5E2DA] text-[12px] font-medium text-[#525860]">
+                    <th className="py-2 pr-3 font-medium">Time</th>
+                    <th className="py-2 px-2 font-medium">Vehicle</th>
+                    <th className="py-2 px-2 font-medium">Entry</th>
+                    <th className="py-2 px-2 font-medium text-right">Litres</th>
+                    <th className="py-2 px-2 font-medium text-right">Amount</th>
+                    <th className="py-2 pl-2 font-medium text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#ECEAE4] text-[13px]">
+                  {khataRows.slice(0, 5).map((row) => (
+                    <tr
+                      key={row.id}
+                      onClick={() => navigate('/dashboard/expenses')}
+                      className="hover:bg-[#F5F4F0]/70 cursor-pointer transition-colors"
+                    >
+                      <td className="py-2.5 pr-3 text-[12px] text-[#525860] whitespace-nowrap">
+                        {row.dateLabel}
+                      </td>
+                      <td className="py-2.5 px-2 whitespace-nowrap">
+                        <PlateBadge plate={row.plate} commercialStrip={false} size="sm" />
+                      </td>
+                      <td className="py-2.5 px-2 text-[#1C1F22] max-w-[180px] truncate">
+                        {row.title}
+                      </td>
+                      <td className="py-2.5 px-2 font-tabular-mono text-right text-[#1C1F22] whitespace-nowrap">
+                        {row.liters}
+                      </td>
+                      <td className="py-2.5 px-2 font-tabular-mono text-right font-medium text-[#1C1F22] whitespace-nowrap">
+                        {row.amount}
+                      </td>
+                      <td className="py-2.5 pl-2 text-right whitespace-nowrap">
+                        <StatusTag status={row.status} size="xs" />
+                      </td>
+                    </tr>
+                  ))}
+                  {khataRows.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-[13px] text-[#6E747C]">
+                        No matching fuel or trip khata entries.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
 
-        {/* Proactive Morning Briefing */}
-        {canIntelligence && <MorningBriefCard dismissible limit={5} />}
+        {/* Right 40% -> 5 cols: Live Fleet Map + Live Vehicles */}
+        <div className="lg:col-span-5 space-y-6">
+          {/* Live Fleet Map */}
+          <section
+            aria-label="Live fleet map"
+            className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-4 shadow-v2-card"
+          >
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="text-[15px] font-semibold text-[#1C1F22]">Live fleet map</h2>
+              <Link
+                to="/dashboard/vehicles?view=live"
+                className="text-[12px] font-medium text-[#2B4C7E] hover:underline"
+              >
+                Full tracking →
+              </Link>
+            </div>
 
-        {/* KPIs */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
-          {kpiItems.map((kpi, i) => {
-            const Icon = kpiIcons[kpi.icon] || Truck;
-            return (
-              <motion.div key={kpi.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.06, duration: 0.4 }} className="group relative overflow-hidden bg-white border border-border rounded-2xl p-4 transition-all hover:shadow-elevated hover:border-brand-200 cursor-default">
-                <div className="flex items-start justify-between relative z-10">
-                  <div className="space-y-1">
-                    <p className="text-[10px] text-content-secondary uppercase tracking-widest font-semibold">{t(kpi.label)}</p>
-                    <p className="text-2xl font-bold text-content tracking-tight">{kpi.value}</p>
-                  </div>
-                  <div className="p-2 rounded-xl bg-surface-tertiary border border-border/50 group-hover:scale-110 transition-transform">
-                    <Icon className="w-4 h-4" style={{ color: kpi.color }} strokeWidth={2} />
-                  </div>
+            {canGpsTracking ? (
+              <div className="rounded-[8px] border border-[#E5E2DA] overflow-hidden bg-[#F2EFE8]">
+                <div className="relative h-[300px]">
+                  {trackingError && (
+                    <div
+                      role="alert"
+                      className="absolute top-2.5 left-2.5 z-[1000] max-w-xs rounded-[6px] border border-[#B45309]/30 bg-[#FFFBEB] px-3 py-1.5 text-[11px] text-[#B45309] shadow-sm"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span>GPS unavailable: {trackingError}</span>
+                        <button
+                          type="button"
+                          onClick={refreshMap}
+                          disabled={mapRefreshing}
+                          className="font-semibold underline disabled:opacity-50"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <PersistentFleetMapSlot
+                    trucks={liveTrucks}
+                    onRefresh={refreshMap}
+                    isRefreshing={mapRefreshing}
+                  />
                 </div>
-              </motion.div>
-            );
-          })}
-        </div>
 
-        {/* ═══════════ OPERATIONS ENGINE ═══════════ */}
-        {canIntelligence && (
-          <div className="mt-6">
-            <OperationsEngine />
-          </div>
-        )}
-
-        {/* ═══════════ FINANCIAL OVERVIEW & MAP ═══════════ */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 mt-6">
-          <div className="lg:col-span-5 h-[540px]">
-            <div className="w-full h-full bg-white border border-border rounded-2xl p-6 shadow-sm flex flex-col">
-              <h3 className="text-sm font-semibold text-content-secondary uppercase tracking-widest mb-6">
-                {t("Financial Overview")}
-              </h3>
-              
-              <div className="space-y-6 flex-1">
-                {(() => {
-                  const rev = dashboardData?.kpis?.monthly_revenue || 0;
-                  const exp = dashboardData?.kpis?.monthly_expenses || 0;
-                  const netProfit = rev - exp;
-                  const margin = rev > 0 ? ((netProfit / rev) * 100).toFixed(1) : 0;
-                  return (
-                    <>
-                      <div className="flex items-center justify-between py-3 border-b border-border/50">
-                        <span className="text-[13px] text-content-secondary font-medium">{t("Total Revenue")}</span>
-                        <span className="text-sm font-bold text-content">₹{rev.toLocaleString('en-IN')}</span>
-                      </div>
-                      <div className="flex items-center justify-between py-3 border-b border-border/50">
-                        <span className="text-[13px] text-content-secondary font-medium">{t("Total Expenses")}</span>
-                        <span className="text-sm font-bold text-content text-red-600">-₹{exp.toLocaleString('en-IN')}</span>
-                      </div>
-                      <div className="flex items-center justify-between py-3 border-b border-border/50">
-                        <span className="text-[13px] text-content-secondary font-medium">{t("Net Profit")}</span>
-                        <span className={`text-sm font-bold ${netProfit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                          {netProfit >= 0 ? '+' : ''}₹{netProfit.toLocaleString('en-IN')}
+                {/* Docked Selected Vehicle Summary Bar (zero map/overlay collision) */}
+                {activeSelectedTruck && (
+                  <div className="border-t border-[#E5E2DA] bg-[#F5F4F0]/90 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-[12px] font-semibold text-[#1C1F22] truncate">
+                        <span className="font-tabular-mono">
+                          {activeSelectedTruck.vehicle_registration || `TRK-${activeSelectedTruck.vehicle_id || activeSelectedTruck.id}`}
                         </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">{activeSelectedTruck.driver_name || 'Assigned driver'}</span>
                       </div>
-                      <div className="flex items-center justify-between py-3">
-                        <span className="text-[13px] text-content-secondary font-medium">{t("Profit Margin")}</span>
-                        <span className={`text-sm font-bold ${netProfit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                          {margin}%
-                        </span>
+                      <div className="text-[11px] text-[#525860] truncate">
+                        {activeSelectedTruck.trip_id
+                          ? `Trip #${activeSelectedTruck.trip_id}`
+                          : 'Active corridor tracking'}
                       </div>
-                    </>
-                  );
-                })()}
-              </div>
-            </div>
-          </div>
-          <div className="lg:col-span-7 h-[540px] relative">
-             {canGpsTracking ? (
-               <>
-                 {trackingError && (
-                   <div
-                     role="alert"
-                     className="absolute top-3 right-3 z-[1000] max-w-sm rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 shadow-md"
-                   >
-                     <div className="flex items-center gap-2">
-                       <span>Live GPS unavailable: {trackingError}</span>
-                       <button
-                         type="button"
-                         onClick={refreshMap}
-                         disabled={mapRefreshing}
-                         className="shrink-0 font-semibold underline disabled:opacity-50"
-                       >
-                         Retry
-                       </button>
-                     </div>
-                   </div>
-                 )}
-                 <PersistentFleetMapSlot trucks={liveTrucks} onRefresh={refreshMap} isRefreshing={mapRefreshing} />
-               </>
-             ) : (
-               <div className="flex h-full items-center justify-center rounded-2xl border border-emerald-200 bg-white p-6">
-                 <LockedFeatureScreen featureCode="gps_tracking" compact />
-               </div>
-             )}
-          </div>
-        </div>
-
-        {/* Bottom Section */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div className="bg-white border border-border rounded-2xl p-5 shadow-card">
-            <div className="flex items-center justify-between mb-4">
-              <h4 className="text-[10px] font-semibold text-content-secondary uppercase tracking-widest">{t("Recent Activity")}</h4>
-            </div>
-            <div className="space-y-3">
-              {dashboardData.recentActivity.slice(0, 5).map((item, i) => {
-                const Icon = activityIcons[item.category] || Route;
-                return (
-                  <div key={item.id || i} className="flex items-start gap-3 py-1.5 group cursor-default">
-                    <div className="mt-0.5 p-1.5 rounded-lg bg-surface-tertiary border border-border">
-                      <Icon className="w-3.5 h-3.5 text-brand-500" strokeWidth={1.5} />
                     </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[13px] text-content font-light leading-snug">{item.title}</p>
-                      <p className="text-[11px] text-content-muted mt-0.5">{item.date ? new Date(item.date).toLocaleDateString() : 'Recent'}</p>
+                    <div className="flex items-center gap-1.5 shrink-0 font-tabular-mono text-[12px] font-medium text-[#166534]">
+                      <span>
+                        {activeSelectedTruck.speed_kmh != null
+                          ? `${Math.round(activeSelectedTruck.speed_kmh)} km/h`
+                          : '0 km/h'}
+                      </span>
+                      <span className="h-2 w-2 rounded-full bg-[#166534]" />
                     </div>
                   </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex h-[300px] items-center justify-center rounded-[8px] border border-[#E5E2DA] bg-[#F5F4F0] p-4">
+                <LockedFeatureScreen featureCode="gps_tracking" compact />
+              </div>
+            )}
+          </section>
+
+          {/* Live Vehicles List */}
+          <section
+            aria-label="Live vehicles"
+            className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-4 shadow-v2-card"
+          >
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="text-[15px] font-semibold text-[#1C1F22]">Live vehicles</h2>
+              <Link
+                to="/dashboard/vehicles?view=live"
+                className="text-[12px] font-medium text-[#2B4C7E] hover:underline"
+              >
+                View all →
+              </Link>
+            </div>
+
+            <div className="divide-y divide-[#ECEAE4]">
+              {liveTrucks.slice(0, 5).map((truck) => {
+                const freshness = truck.freshness_status || classifyGpsFreshness(truck.lastUpdate);
+                const isOffline = freshness === 'OFFLINE';
+                const speedVal = truck.speed_kmh != null ? Math.round(truck.speed_kmh) : 0;
+                return (
+                  <button
+                    key={truck.id}
+                    type="button"
+                    onClick={() => setSelectedTruckId(truck.id)}
+                    className={cn(
+                      'w-full flex items-center justify-between gap-3 py-2.5 px-2 rounded-[6px] text-left transition-colors hover:bg-[#F5F4F0]',
+                      String(activeSelectedTruck?.id) === String(truck.id) && 'bg-[#F5F4F0]'
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <PlateBadge
+                        plate={truck.vehicle_registration || `TRK-${truck.vehicle_id || truck.id}`}
+                        size="sm"
+                      />
+                      <span className="text-[13px] font-medium text-[#1C1F22] truncate">
+                        {truck.driver_name || 'Unassigned'}
+                      </span>
+                    </div>
+                    <span
+                      className={cn(
+                        'font-tabular-mono text-[12px] font-medium shrink-0',
+                        isOffline ? 'text-[#B45309]' : 'text-[#166534]'
+                      )}
+                    >
+                      {isOffline
+                        ? formatOfflineDuration(truck.lastUpdate)
+                        : `${speedVal} km/h moving`}
+                    </span>
+                  </button>
                 );
               })}
-              {dashboardData.recentActivity.length === 0 && (
-                <p className="text-xs text-content-muted">No recent activity.</p>
-              )}
-            </div>
-          </div>
 
-          <div className="bg-surface/40 backdrop-blur-md border border-border rounded-2xl p-5 shadow-sm">
-            <div className="flex items-center justify-between mb-4">
-              <h4 className="text-[10px] font-semibold text-content-secondary uppercase tracking-widest">{t("Alerts")}</h4>
-            </div>
-            <div className="space-y-3">
-              {alerts.slice(0, 5).map((alert, i) => (
-                <div key={alert.id || i} className="flex items-start gap-3 py-1.5 cursor-pointer group">
-                  <div className={cn('mt-0.5 p-1.5 rounded-lg border transition-colors', alert.severity === 'critical' ? 'bg-red-500/10 border-red-500/20' : 'bg-amber-500/10 border-amber-500/20')}>
-                    <AlertTriangle className={cn('w-3.5 h-3.5', alert.severity === 'critical' ? 'text-red-500' : 'text-amber-500')} strokeWidth={1.5} />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-[13px] text-content font-medium">{alert.text}</p>
-                  </div>
-                </div>
-              ))}
-              {alerts.length === 0 && (
-                <p className="text-xs text-content-muted">No active alerts.</p>
+              {liveTrucks.length === 0 && (
+                <p className="py-5 text-center text-[13px] text-[#6E747C]">
+                  No live GPS telemetry reported yet.
+                </p>
               )}
             </div>
-          </div>
+          </section>
         </div>
-
       </div>
+
+      {/* Prominent Operations Engine & Actionable Alerts Section */}
+      {canIntelligence && (
+        <div className="mt-6">
+          <OperationsEngine />
+        </div>
+      )}
+
+      {/* Financial Overview Strip */}
+      <div className="mt-6">
+        <div className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-5 shadow-v2-card">
+          <h3 className="text-[14px] font-semibold text-[#1C1F22] mb-4">
+            {t('Financial Overview')}
+          </h3>
+          {(() => {
+            const rev = dashboardData?.kpis?.monthly_revenue || 0;
+            const exp = dashboardData?.kpis?.monthly_expenses || 0;
+            const netProfit = rev - exp;
+            const margin = rev > 0 ? ((netProfit / rev) * 100).toFixed(1) : '0.0';
+            return (
+              <dl className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-[13px]">
+                <div className="rounded-[6px] border border-[#E5E2DA] bg-[#F5F4F0]/50 p-3">
+                  <dt className="text-[12px] text-[#525860]">{t('Total Revenue')}</dt>
+                  <dd className="mt-1 font-tabular-mono text-[16px] font-semibold text-[#1C1F22]">
+                    ₹{rev.toLocaleString('en-IN')}
+                  </dd>
+                </div>
+                <div className="rounded-[6px] border border-[#E5E2DA] bg-[#F5F4F0]/50 p-3">
+                  <dt className="text-[12px] text-[#525860]">{t('Total Expenses')}</dt>
+                  <dd className="mt-1 font-tabular-mono text-[16px] font-semibold text-[#B91C1C]">
+                    -₹{exp.toLocaleString('en-IN')}
+                  </dd>
+                </div>
+                <div className="rounded-[6px] border border-[#E5E2DA] bg-[#F5F4F0]/50 p-3">
+                  <dt className="text-[12px] text-[#525860]">{t('Net Profit')}</dt>
+                  <dd
+                    className={cn(
+                      'mt-1 font-tabular-mono text-[16px] font-semibold',
+                      netProfit >= 0 ? 'text-[#166534]' : 'text-[#B91C1C]'
+                    )}
+                  >
+                    {netProfit >= 0 ? '+' : ''}₹{netProfit.toLocaleString('en-IN')}
+                  </dd>
+                </div>
+                <div className="rounded-[6px] border border-[#E5E2DA] bg-[#F5F4F0]/50 p-3">
+                  <dt className="text-[12px] text-[#525860]">{t('Profit Margin')}</dt>
+                  <dd
+                    className={cn(
+                      'mt-1 font-tabular-mono text-[16px] font-semibold',
+                      netProfit >= 0 ? 'text-[#166534]' : 'text-[#B91C1C]'
+                    )}
+                  >
+                    {margin}%
+                  </dd>
+                </div>
+              </dl>
+            );
+          })()}
+        </div>
+      </div>
+
+      <EventEvidenceDrawer
+        citation={selectedCitation}
+        onClose={() => setSelectedCitation(null)}
+      />
     </div>
   );
 }

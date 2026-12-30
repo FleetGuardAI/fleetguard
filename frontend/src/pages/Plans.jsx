@@ -57,34 +57,34 @@ function PlanSkeletonCards() {
       {[0, 1, 2].map((idx) => (
         <div
           key={idx}
-          className={`flex animate-pulse flex-col justify-between rounded-2xl p-7 ${
+          className={`flex animate-pulse flex-col justify-between rounded-[8px] p-7 ${
             idx === 1
-              ? 'border-2 border-emerald-200 bg-white/95 shadow-lg shadow-emerald-900/5'
-              : 'border border-emerald-100 bg-white/85 shadow-sm'
+              ? 'border-2 border-[#1C1F22] bg-[#FFFFFF] shadow-v2-card'
+              : 'border border-[#E5E2DA] bg-[#FFFFFF] shadow-v2-card'
           }`}
         >
           <div>
             <div className="flex items-center justify-between">
-              <div className="h-6 w-28 rounded-md bg-emerald-100/80" />
-              <div className="h-5 w-20 rounded-full bg-emerald-50" />
+              <div className="h-6 w-28 rounded-[6px] bg-[#ECEAE4]" />
+              <div className="h-5 w-20 rounded-[5px] bg-[#F5F4F0]" />
             </div>
-            <div className="mt-3 h-4 w-full rounded bg-slate-100" />
-            <div className="mt-2 h-4 w-3/4 rounded bg-slate-100" />
-            <div className="mt-6 border-b border-emerald-100/70 pb-5">
-              <div className="h-9 w-36 rounded-md bg-emerald-100/70" />
-              <div className="mt-2 h-3 w-32 rounded bg-slate-100" />
-              <div className="mt-3 h-8 w-full rounded-xl bg-emerald-50/70" />
+            <div className="mt-3 h-4 w-full rounded bg-[#ECEAE4]" />
+            <div className="mt-2 h-4 w-3/4 rounded bg-[#F5F4F0]" />
+            <div className="mt-6 border-b border-[#ECEAE4] pb-5">
+              <div className="h-9 w-36 rounded-[6px] bg-[#ECEAE4]" />
+              <div className="mt-2 h-3 w-32 rounded bg-[#F5F4F0]" />
+              <div className="mt-3 h-8 w-full rounded-[6px] bg-[#F5F4F0]" />
             </div>
             <div className="mt-5 space-y-3">
               {[0, 1, 2, 3, 4, 5].map((line) => (
                 <div key={line} className="flex items-center gap-2.5">
-                  <div className="h-4 w-4 shrink-0 rounded-full bg-emerald-100" />
-                  <div className="h-3.5 w-full rounded bg-slate-100" />
+                  <div className="h-4 w-4 shrink-0 rounded-[4px] bg-[#ECEAE4]" />
+                  <div className="h-3.5 w-full rounded bg-[#F5F4F0]" />
                 </div>
               ))}
             </div>
           </div>
-          <div className="mt-7 h-10 w-full rounded-lg bg-emerald-100/80" />
+          <div className="mt-7 h-10 w-full rounded-[8px] bg-[#ECEAE4]" />
         </div>
       ))}
     </div>
@@ -118,28 +118,28 @@ function PlansBoundaryWrapper({ children }) {
       key={resetKey}
       onReset={() => setResetKey((k) => k + 1)}
       fallback={
-        <div className="min-h-screen bg-gradient-to-b from-white via-emerald-50/35 to-emerald-50/60 px-4 py-16 text-emerald-950">
-          <div className="mx-auto max-w-lg rounded-2xl border border-emerald-200 bg-white/95 p-8 text-center shadow-sm">
+        <div className="min-h-screen bg-[#F5F4F0] px-4 py-16 text-[#1C1F22] font-v2">
+          <div className="mx-auto max-w-lg rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-8 text-center shadow-v2-card">
             <img
               src="/assets/the_vahan_logo.png"
               alt="The Vahan"
               className="mx-auto mb-5 h-auto w-[160px] object-contain select-none"
             />
-            <h1 className="text-xl font-bold text-emerald-950">Plans Temporarily Unavailable</h1>
-            <p className="mt-2 text-sm text-emerald-900/75">
+            <h1 className="text-xl font-semibold text-[#1C1F22]">Plans Temporarily Unavailable</h1>
+            <p className="mt-2 text-sm text-[#525860]">
               Something went wrong while displaying the subscription plans. Please try again.
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <Button
                 type="button"
                 onClick={() => setResetKey((k) => k + 1)}
-                className="bg-emerald-600 text-white hover:bg-emerald-700"
+                className="rounded-[8px] bg-[#1C1F22] text-[#F5F4F0] hover:bg-[#2C3137]"
               >
                 Retry Loading Plans
               </Button>
               <Link
                 to="/login"
-                className="inline-flex items-center rounded-lg border border-emerald-200 bg-white px-4 py-2 text-sm font-semibold text-emerald-900 hover:bg-emerald-50"
+                className="inline-flex items-center rounded-[8px] border border-[#E2DFD7] bg-[#ECEAE4] px-4 py-2 text-sm font-medium text-[#1C1F22] hover:bg-[#E4E1D9]"
               >
                 Back to Sign In
               </Link>
@@ -162,7 +162,7 @@ function PlansContent() {
   const [previewTrucks, setPreviewTrucks] = useState(15);
   const [selectedPlanCode, setSelectedPlanCode] = useState('');
   const [wizardOpen, setWizardOpen] = useState(false);
-  const [step, setStep] = useState(1); // 1: Plan Confirmation, 2: Company Details, 3: Pricing Review, 4: Confirmation
+  const [step, setStep] = useState(1);
 
   const [form, setForm] = useState(INITIAL_FORM);
   const [fieldErrors, setFieldErrors] = useState({});
@@ -358,22 +358,16 @@ function PlansContent() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-white via-emerald-50/35 to-emerald-50/60 text-emerald-950">
-      {/* Decorative soft ambient blobs */}
-      <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
-        <div className="absolute -top-32 -right-24 h-96 w-96 rounded-full bg-emerald-100/50 blur-3xl" />
-        <div className="absolute top-1/3 -left-32 h-96 w-96 rounded-full bg-emerald-50/80 blur-3xl" />
-      </div>
-
-      {/* Top Nav */}
-      <header className="sticky top-0 z-30 border-b border-emerald-100/80 bg-white/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3.5 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[#F5F4F0] text-[#1C1F22] font-v2 antialiased">
+      {/* Matte Graphite Top Nav */}
+      <header className="sticky top-0 z-30 h-16 border-b border-white/[0.08] bg-[#1C1F22]/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-full max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
             {wizardOpen ? (
               <button
                 type="button"
                 onClick={() => setWizardOpen(false)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-900 transition hover:bg-emerald-50"
+                className="inline-flex items-center gap-1.5 rounded-[8px] border border-white/[0.18] bg-transparent px-3 py-1.5 text-xs font-medium text-[#F5F4F0] transition hover:bg-white/[0.06]"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Compare Plans
@@ -381,7 +375,7 @@ function PlansContent() {
             ) : (
               <Link
                 to="/login"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800/80 transition hover:text-emerald-950"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#F5F4F0]/80 transition hover:text-[#F5F4F0]"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Back to Sign In
@@ -391,8 +385,14 @@ function PlansContent() {
 
           <div className="flex items-center gap-3">
             <Link
+              to="/"
+              className="hidden sm:inline-flex items-center text-xs font-medium text-[#F5F4F0]/75 hover:text-[#F5F4F0] transition-colors"
+            >
+              Back to Home
+            </Link>
+            <Link
               to="/login"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700"
+              className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#F5F4F0] px-4 py-2 text-xs font-medium text-[#1C1F22] transition hover:bg-[#EAE8E1]"
             >
               Existing Company Sign In
               <ChevronRight className="h-3.5 w-3.5" />
@@ -412,10 +412,10 @@ function PlansContent() {
                   className="mx-auto h-auto w-[160px] object-contain select-none sm:w-[196px]"
                 />
               </div>
-              <h1 className="text-3xl font-bold tracking-tight text-emerald-950 sm:text-5xl">
+              <h1 className="text-3xl font-semibold tracking-tight text-[#1C1F22] sm:text-5xl">
                 Choose the right plan for your fleet
               </h1>
-              <p className="mx-auto mt-3.5 max-w-2xl text-base text-emerald-900/75 sm:text-lg">
+              <p className="mx-auto mt-3.5 max-w-2xl text-base text-[#525860] sm:text-lg">
                 Everything you need to manage, monitor and grow your fleet.
               </p>
             </section>
@@ -431,17 +431,17 @@ function PlansContent() {
                   className="mx-auto h-auto w-[160px] object-contain select-none sm:w-[196px]"
                 />
               </div>
-              <h1 className="text-3xl font-bold tracking-tight text-emerald-950 sm:text-5xl">
+              <h1 className="text-3xl font-semibold tracking-tight text-[#1C1F22] sm:text-5xl">
                 Choose the right plan for your fleet
               </h1>
             </section>
-            <div className="mx-auto mt-10 max-w-lg rounded-2xl border border-emerald-200 bg-white/95 p-8 text-center shadow-sm">
-              <p className="text-base font-semibold text-emerald-950">Plans Temporarily Unavailable</p>
-              <p className="mt-2 text-sm text-emerald-900/75">{catalogError}</p>
+            <div className="mx-auto mt-10 max-w-lg rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-8 text-center shadow-v2-card">
+              <p className="text-base font-semibold text-[#1C1F22]">Plans Temporarily Unavailable</p>
+              <p className="mt-2 text-sm text-[#525860]">{catalogError}</p>
               <Button
                 type="button"
                 onClick={() => loadCatalog({ force: true })}
-                className="mt-5 bg-emerald-600 text-white hover:bg-emerald-700"
+                className="mt-5 rounded-[8px] bg-[#1C1F22] text-[#F5F4F0] hover:bg-[#2C3137]"
               >
                 Retry Loading Plans
               </Button>
@@ -457,19 +457,19 @@ function PlansContent() {
                   className="mx-auto h-auto w-[160px] object-contain select-none sm:w-[196px]"
                 />
               </div>
-              <h1 className="text-3xl font-bold tracking-tight text-emerald-950 sm:text-5xl">
+              <h1 className="text-3xl font-semibold tracking-tight text-[#1C1F22] sm:text-5xl">
                 Choose the right plan for your fleet
               </h1>
             </section>
-            <div className="mx-auto mt-10 max-w-lg rounded-2xl border border-emerald-200 bg-white/95 p-8 text-center shadow-sm">
-              <p className="text-base font-semibold text-emerald-950">No Active Subscription Plans</p>
-              <p className="mt-2 text-sm text-emerald-900/75">
+            <div className="mx-auto mt-10 max-w-lg rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-8 text-center shadow-v2-card">
+              <p className="text-base font-semibold text-[#1C1F22]">No Active Subscription Plans</p>
+              <p className="mt-2 text-sm text-[#525860]">
                 Subscription plans are currently being configured. Please refresh in a moment or contact The Vahan team.
               </p>
               <Button
                 type="button"
                 onClick={() => loadCatalog({ force: true })}
-                className="mt-5 bg-emerald-600 text-white hover:bg-emerald-700"
+                className="mt-5 rounded-[8px] bg-[#1C1F22] text-[#F5F4F0] hover:bg-[#2C3137]"
               >
                 Refresh Plans
               </Button>
@@ -486,17 +486,17 @@ function PlansContent() {
                   className="mx-auto h-auto w-[160px] object-contain select-none sm:w-[196px]"
                 />
               </div>
-              <h1 className="text-3xl font-bold tracking-tight text-emerald-950 sm:text-5xl">
+              <h1 className="text-3xl font-semibold tracking-tight text-[#1C1F22] sm:text-5xl">
                 Choose the right plan for your fleet
               </h1>
-              <p className="mx-auto mt-3.5 max-w-2xl text-base text-emerald-900/75 sm:text-lg">
+              <p className="mx-auto mt-3.5 max-w-2xl text-base text-[#525860] sm:text-lg">
                 Everything you need to manage, monitor and grow your fleet.
               </p>
 
               {/* Fleet Size Estimator Bar */}
-              <div className="mx-auto mt-8 flex max-w-xl flex-col items-center justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-white/90 px-5 py-3.5 shadow-sm backdrop-blur-md transition hover:border-emerald-300 sm:flex-row">
-                <div className="flex items-center gap-2 text-sm font-medium text-emerald-900">
-                  <Calculator className="h-4 w-4 text-emerald-600" />
+              <div className="mx-auto mt-8 flex max-w-xl flex-col items-center justify-between gap-3 rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] px-5 py-3.5 shadow-v2-card transition hover:border-[#D2CEC2] sm:flex-row">
+                <div className="flex items-center gap-2 text-sm font-medium text-[#1C1F22]">
+                  <Calculator className="h-4 w-4 text-[#2B4C7E]" />
                   <span>Estimate monthly cost for</span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -504,7 +504,7 @@ function PlansContent() {
                     type="button"
                     aria-label="Decrease preview trucks"
                     onClick={() => setPreviewTrucks((v) => Math.max(1, v - 1))}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-200 bg-white text-emerald-900 transition hover:bg-emerald-50"
+                    className="flex h-8 w-8 items-center justify-center rounded-[6px] border border-[#E2DFD7] bg-[#ECEAE4] text-[#1C1F22] transition hover:bg-[#E4E1D9]"
                   >
                     <Minus className="h-3.5 w-3.5" />
                   </button>
@@ -514,12 +514,12 @@ function PlansContent() {
                     max={5000}
                     value={previewTrucks}
                     onChange={(e) => setPreviewTrucks(Math.max(1, parseInt(e.target.value || '1', 10) || 1))}
-                    className="w-20 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-center text-sm font-semibold text-emerald-950 focus:border-emerald-500 focus:outline-none"
+                    className="w-20 rounded-[6px] border border-[#E2DFD7] bg-[#F5F4F0] px-2.5 py-1.5 text-center font-tabular-mono text-sm font-semibold text-[#1C1F22] focus:border-[#2B4C7E] focus:bg-white focus:outline-none"
                   />
-                  <span className="text-xs font-medium text-emerald-800/75">trucks / mo</span>
+                  <span className="text-xs font-medium text-[#525860]">trucks / mo</span>
                 </div>
               </div>
-              <p className="mt-2.5 text-xs text-emerald-800/70">
+              <p className="mt-2.5 text-xs text-[#6E747C]">
                 All prices are per active truck per month. Applicable GST (18%) is billed separately.
               </p>
             </section>
@@ -532,53 +532,53 @@ function PlansContent() {
                 return (
                   <div
                     key={plan.plan_code}
-                    className={`relative flex flex-col justify-between rounded-2xl p-7 transition-all duration-300 ${
+                    className={`relative flex flex-col justify-between rounded-[8px] bg-[#FFFFFF] p-7 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                       isPopular
-                        ? 'border-2 border-emerald-500 bg-gradient-to-b from-white via-emerald-50/45 to-white shadow-xl shadow-emerald-900/10 lg:-translate-y-1.5'
-                        : 'border border-emerald-100 bg-white/90 shadow-sm backdrop-blur-md hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-lg hover:shadow-emerald-900/5'
+                        ? 'border-2 border-[#1C1F22] shadow-v2-card lg:-translate-y-1'
+                        : 'border border-[#E5E2DA] shadow-v2-card'
                     }`}
                   >
                     {plan.badge && (
                       <div className="absolute -top-3.5 left-1/2 -translate-x-1/2">
-                        <span className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-emerald-600 to-emerald-500 px-3.5 py-1 text-xs font-bold uppercase tracking-wide text-white shadow-md">
+                        <span className="inline-flex items-center rounded-[5px] bg-[#1C1F22] px-3 py-1 text-xs font-medium text-[#F5F4F0] shadow-sm">
                           {plan.badge}
                         </span>
                       </div>
                     )}
 
                     <div>
-                      <div className="flex items-center justify-between">
-                        <h2 className="text-xl font-bold text-emerald-950">{plan.name}</h2>
-                        <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="text-xl font-semibold text-[#1C1F22]">{plan.name}</h2>
+                        <span className="rounded-[5px] border border-[#E2DFD7] bg-[#F5F4F0] px-2.5 py-0.5 font-tabular-mono text-[11px] font-medium text-[#525860]">
                           {plan.recommended_max_vehicles
                             ? `${plan.recommended_min_vehicles}–${plan.recommended_max_vehicles} trucks`
                             : `${plan.recommended_min_vehicles}+ trucks`}
                         </span>
                       </div>
-                      <p className="mt-2 min-h-[40px] text-sm text-emerald-900/75">{plan.tagline}</p>
+                      <p className="mt-2 min-h-[40px] text-sm text-[#525860]">{plan.tagline}</p>
 
-                      <div className="mt-5 border-b border-emerald-100/80 pb-5">
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-4xl font-extrabold tracking-tight text-emerald-950">
+                      <div className="mt-5 border-b border-[#ECEAE4] pb-5">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="font-tabular-mono text-4xl font-semibold tracking-tight text-[#1C1F22]">
                             ₹{formatInr(plan.price_per_vehicle)}
                           </span>
-                          <span className="text-sm font-medium text-emerald-800/70">/ truck / month</span>
+                          <span className="text-sm font-medium text-[#525860]">/ truck / month</span>
                         </div>
-                        <p className="mt-1 text-xs text-emerald-800/65">
+                        <p className="mt-1 text-xs text-[#6E747C]">
                           + {plan.gst_percent}% GST applicable separately
                         </p>
-                        <div className="mt-3 rounded-xl bg-emerald-50/80 px-3 py-2 text-xs text-emerald-900">
-                          Est. for <span className="font-semibold">{previewTrucks} trucks</span>:{' '}
-                          <span className="font-bold">₹{formatInr(monthlyPreview)}/mo</span>{' '}
-                          <span className="text-emerald-700">(excl. GST)</span>
+                        <div className="mt-3 rounded-[6px] border border-[#E2DFD7] bg-[#F5F4F0] px-3 py-2 text-xs text-[#525860]">
+                          Est. for <span className="font-tabular-mono font-semibold text-[#1C1F22]">{previewTrucks} trucks</span>:{' '}
+                          <span className="font-tabular-mono font-semibold text-[#1C1F22]">₹{formatInr(monthlyPreview)}/mo</span>{' '}
+                          <span className="text-[#6E747C]">(excl. GST)</span>
                         </div>
                       </div>
 
                       <ul className="mt-5 space-y-2.5">
                         {(plan.feature_highlights || []).map((item) => (
-                          <li key={item} className="flex items-start gap-2.5 text-sm text-emerald-950/85">
-                            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
-                              <Check className="h-3 w-3" />
+                          <li key={item} className="flex items-start gap-2.5 text-sm text-[#525860]">
+                            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#166534]/[0.08] text-[#166534]">
+                              <Check className="h-3 w-3" strokeWidth={2.5} />
                             </span>
                             <span>{item}</span>
                           </li>
@@ -590,10 +590,10 @@ function PlansContent() {
                       <Button
                         type="button"
                         onClick={() => handleSelectPlan(plan)}
-                        className={`w-full justify-center py-2.5 font-semibold transition-all duration-200 ${
+                        className={`w-full justify-center rounded-[8px] py-2.5 font-medium transition-colors ${
                           isPopular
-                            ? 'bg-emerald-600 text-white shadow-md hover:bg-emerald-700'
-                            : 'bg-emerald-900 text-white hover:bg-emerald-700'
+                            ? 'bg-gradient-to-b from-[#2C3137] to-[#1C1F22] text-[#F5F4F0] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] hover:from-[#343A41] hover:to-[#22262A]'
+                            : 'border border-[#E2DFD7] bg-[#ECEAE4] text-[#1C1F22] hover:bg-[#E4E1D9]'
                         }`}
                       >
                         Select {plan.name}
@@ -607,15 +607,15 @@ function PlansContent() {
 
             {/* Full Comparison Matrix */}
             {comparisonSections.length > 0 && (
-              <section className="mt-16 rounded-2xl border border-emerald-100 bg-white/90 p-6 shadow-sm backdrop-blur-md sm:p-8">
+              <section className="mt-16 rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-6 shadow-v2-card sm:p-8">
                 <div className="mb-6 flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
                   <div>
-                    <h2 className="text-2xl font-bold text-slate-900">Complete Plan Comparison</h2>
-                    <p className="mt-1 text-sm text-slate-600">
+                    <h2 className="text-2xl font-semibold text-[#1C1F22]">Complete Plan Comparison</h2>
+                    <p className="mt-1 text-sm text-[#525860]">
                       Every listed capability maps directly to implemented, live modules inside the vahan.
                     </p>
                   </div>
-                  <span className="text-xs font-medium text-emerald-700">
+                  <span className="text-xs font-medium text-[#2B4C7E]">
                     Admin-controlled provisioning &bull; No self-service credit card required
                   </span>
                 </div>
@@ -623,19 +623,21 @@ function PlansContent() {
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[640px] border-collapse text-left text-sm">
                     <thead>
-                      <tr className="border-b border-slate-200">
-                        <th className="py-3 pr-4 font-semibold text-slate-700">Capability</th>
+                      <tr className="border-b border-[#E5E2DA]">
+                        <th className="py-3 pr-4 font-semibold text-[#525860]">Capability</th>
                         {plans.map((p) => (
-                          <th key={p.plan_code} className="px-4 py-3 text-center font-bold text-slate-900">
+                          <th key={p.plan_code} className="px-4 py-3 text-center font-semibold text-[#1C1F22]">
                             <div>{p.name}</div>
-                            <div className="text-xs font-medium text-emerald-700">₹{formatInr(p.price_per_vehicle)}/truck</div>
+                            <div className="font-tabular-mono text-xs font-medium text-[#525860]">
+                              ₹{formatInr(p.price_per_vehicle)}/truck
+                            </div>
                           </th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
                       {comparisonSections.map((section) => (
-                        <FragmentSection key={section.category} section={section} plans={plans} />
+                        <FragmentSection key={section.category || section.section} section={section} plans={plans} />
                       ))}
                     </tbody>
                   </table>
@@ -647,7 +649,7 @@ function PlansContent() {
           /* Multi-Step Customer Plan Selection & Request Flow */
           <section className="mx-auto max-w-3xl">
             {/* Step Progress */}
-            <div className="mb-6 flex items-center justify-between rounded-2xl border border-emerald-100 bg-white/85 px-5 py-3.5 shadow-sm backdrop-blur-md">
+            <div className="mb-6 flex items-center justify-between rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] px-5 py-3.5 shadow-v2-card">
               {[
                 { id: 1, label: 'Plan Confirmation' },
                 { id: 2, label: 'Company Details' },
@@ -659,52 +661,54 @@ function PlansContent() {
                 return (
                   <div key={s.id} className="flex items-center gap-2">
                     <div
-                      className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold ${
+                      className={`flex h-7 w-7 items-center justify-center rounded-[6px] font-tabular-mono text-xs font-semibold ${
                         completed
-                          ? 'bg-emerald-600 text-white'
+                          ? 'bg-[#166534] text-[#F5F4F0]'
                           : active
-                          ? 'border-2 border-emerald-600 bg-emerald-50 text-emerald-700'
-                          : 'bg-slate-100 text-slate-500'
+                          ? 'border-2 border-[#1C1F22] bg-[#ECEAE4] text-[#1C1F22]'
+                          : 'bg-[#F5F4F0] text-[#6E747C]'
                       }`}
                     >
                       {completed ? <Check className="h-3.5 w-3.5" /> : s.id}
                     </div>
                     <span
-                      className={`hidden text-xs font-semibold sm:inline ${
-                        active || completed ? 'text-slate-900' : 'text-slate-400'
+                      className={`hidden text-xs font-medium sm:inline ${
+                        active || completed ? 'text-[#1C1F22]' : 'text-[#6E747C]'
                       }`}
                     >
                       {s.label}
                     </span>
-                    {idx < 3 && <div className="mx-2 hidden h-px w-6 bg-slate-200 md:block" />}
+                    {idx < 3 && <div className="mx-2 hidden h-px w-6 bg-[#E2DFD7] md:block" />}
                   </div>
                 );
               })}
             </div>
 
             {step === 1 && selectedPlan && (
-              <div className="rounded-2xl border border-emerald-100 bg-white/95 p-6 shadow-md sm:p-8">
-                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-5">
+              <div className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-6 shadow-v2-card sm:p-8">
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#ECEAE4] pb-5">
                   <div>
-                    <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+                    <span className="text-xs font-medium text-[#2B4C7E]">
                       Step 1 of 4
                     </span>
-                    <h2 className="mt-1 text-2xl font-bold text-slate-900">
+                    <h2 className="mt-1 text-2xl font-semibold text-[#1C1F22]">
                       Confirm Your {selectedPlan.name} Plan
                     </h2>
-                    <p className="mt-1 text-sm text-slate-600">{selectedPlan.tagline}</p>
+                    <p className="mt-1 text-sm text-[#525860]">{selectedPlan.tagline}</p>
                   </div>
                   <div className="text-right">
-                    <div className="text-2xl font-extrabold text-emerald-700">
+                    <div className="font-tabular-mono text-2xl font-semibold text-[#1C1F22]">
                       ₹{formatInr(selectedPlan.price_per_vehicle)}
                     </div>
-                    <div className="text-xs text-slate-500">per truck / month + {selectedPlan.gst_percent}% GST</div>
+                    <div className="text-xs text-[#6E747C]">
+                      per truck / month + {selectedPlan.gst_percent}% GST
+                    </div>
                   </div>
                 </div>
 
                 {/* Switch Plan inline */}
                 <div className="mt-5">
-                  <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  <label className="text-xs font-medium text-[#525860]">
                     Switch Selected Plan
                   </label>
                   <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -713,36 +717,38 @@ function PlansContent() {
                         key={p.plan_code}
                         type="button"
                         onClick={() => handleSwitchPlan(p.plan_code)}
-                        className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                        className={`rounded-[8px] border px-3.5 py-2.5 text-left transition ${
                           p.plan_code === selectedPlan.plan_code
-                            ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-500'
-                            : 'border-slate-200 bg-white hover:border-emerald-300'
+                            ? 'border-[#1C1F22] bg-[#F5F4F0] ring-1 ring-[#1C1F22]'
+                            : 'border-[#E5E2DA] bg-[#FFFFFF] hover:border-[#D2CEC2]'
                         }`}
                       >
                         <div className="flex items-center justify-between">
-                          <span className="font-semibold text-slate-900">{p.name}</span>
+                          <span className="font-semibold text-[#1C1F22]">{p.name}</span>
                           {p.badge && (
-                            <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            <span className="rounded-[4px] bg-[#1C1F22] px-1.5 py-0.5 text-[10px] font-medium text-[#F5F4F0]">
                               Popular
                             </span>
                           )}
                         </div>
-                        <div className="text-xs text-slate-600">₹{formatInr(p.price_per_vehicle)} / truck / mo</div>
+                        <div className="font-tabular-mono text-xs text-[#525860]">
+                          ₹{formatInr(p.price_per_vehicle)} / truck / mo
+                        </div>
                       </button>
                     ))}
                   </div>
                 </div>
 
                 {/* Vehicle Quantity & Live Estimate */}
-                <div className="mt-6 grid grid-cols-1 gap-4 rounded-xl border border-emerald-100 bg-emerald-50/50 p-4 sm:grid-cols-2 sm:items-center">
+                <div className="mt-6 grid grid-cols-1 gap-4 rounded-[8px] border border-[#E2DFD7] bg-[#ECEAE4] p-4 sm:grid-cols-2 sm:items-center">
                   <div>
                     <label
                       htmlFor="step1-vehicles"
-                      className="block text-sm font-semibold text-slate-800"
+                      className="block text-sm font-semibold text-[#1C1F22]"
                     >
                       Requested Vehicle Quantity
                     </label>
-                    <p className="text-xs text-slate-600">Active trucks you want provisioned initially.</p>
+                    <p className="text-xs text-[#525860]">Active trucks you want provisioned initially.</p>
                     <input
                       id="step1-vehicles"
                       type="number"
@@ -755,16 +761,16 @@ function PlansContent() {
                           requested_vehicle_quantity: Math.max(1, parseInt(e.target.value || '1', 10) || 1),
                         }))
                       }
-                      className="mt-2 w-36 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 focus:border-emerald-500 focus:outline-none"
+                      className="mt-2 w-36 rounded-[6px] border border-[#DFDCD4] bg-[#FFFFFF] px-3 py-2 font-tabular-mono text-sm font-semibold text-[#1C1F22] focus:border-[#2B4C7E] focus:outline-none"
                     />
                   </div>
-                  <div className="rounded-xl bg-white p-3.5 shadow-sm">
-                    <div className="text-xs text-slate-500">Estimated Monthly Subscription</div>
-                    <div className="mt-0.5 text-2xl font-extrabold text-slate-900">
+                  <div className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-3.5 shadow-sm">
+                    <div className="text-xs text-[#6E747C]">Estimated Monthly Subscription</div>
+                    <div className="mt-0.5 font-tabular-mono text-2xl font-semibold text-[#1C1F22]">
                       ₹{formatInr(activeEstimate?.monthly_subtotal)}
-                      <span className="text-xs font-normal text-slate-500"> /month</span>
+                      <span className="font-v2 text-xs font-normal text-[#6E747C]"> /month</span>
                     </div>
-                    <div className="mt-0.5 text-xs text-slate-500">
+                    <div className="mt-0.5 font-tabular-mono text-xs text-[#525860]">
                       + ₹{formatInr(activeEstimate?.gst_amount)} GST ({activeEstimate?.gst_percent}%) = ₹
                       {formatInr(activeEstimate?.total_with_gst)}/mo total
                     </div>
@@ -773,16 +779,16 @@ function PlansContent() {
 
                 {/* Included Features */}
                 <div className="mt-6">
-                  <h3 className="text-sm font-semibold text-slate-800">
+                  <h3 className="text-sm font-semibold text-[#1C1F22]">
                     Included in {selectedPlan.name} ({selectedPlan.feature_entitlements?.length || 0} capabilities)
                   </h3>
                   <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {(selectedPlan.feature_entitlements || []).map((code) => {
                       const meta = featureCatalog[code];
                       return (
-                        <div key={code} className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs">
-                          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                          <span className="font-medium text-slate-700">{meta?.label || code}</span>
+                        <div key={code} className="flex items-start gap-2 rounded-[6px] bg-[#F5F4F0] px-3 py-2 text-xs">
+                          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#166534]" />
+                          <span className="font-medium text-[#1C1F22]">{meta?.label || code}</span>
                         </div>
                       );
                     })}
@@ -790,14 +796,19 @@ function PlansContent() {
                 </div>
 
                 <div className="mt-7 flex items-center justify-between">
-                  <Button type="button" variant="outline" onClick={() => setWizardOpen(false)}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setWizardOpen(false)}
+                    className="rounded-[8px] border-[#E2DFD7] bg-[#ECEAE4] text-[#1C1F22] hover:bg-[#E4E1D9]"
+                  >
                     <ArrowLeft className="mr-1.5 h-4 w-4" />
                     All Plans
                   </Button>
                   <Button
                     type="button"
                     onClick={() => setStep(2)}
-                    className="bg-emerald-600 text-white hover:bg-emerald-700"
+                    className="rounded-[8px] bg-[#1C1F22] text-[#F5F4F0] hover:bg-[#2C3137]"
                   >
                     Continue to Company Details
                     <ArrowRight className="ml-1.5 h-4 w-4" />
@@ -809,13 +820,13 @@ function PlansContent() {
             {step === 2 && selectedPlan && (
               <form
                 onSubmit={handleNextToReview}
-                className="rounded-2xl border border-emerald-100 bg-white/95 p-6 shadow-md sm:p-8"
+                className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-6 shadow-v2-card sm:p-8"
               >
-                <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+                <span className="text-xs font-medium text-[#2B4C7E]">
                   Step 2 of 4
                 </span>
-                <h2 className="mt-1 text-2xl font-bold text-slate-900">Company &amp; Contact Details</h2>
-                <p className="mt-1 text-sm text-slate-600">
+                <h2 className="mt-1 text-2xl font-semibold text-[#1C1F22]">Company &amp; Contact Details</h2>
+                <p className="mt-1 text-sm text-[#525860]">
                   Our onboarding team reviews every submission and provisions your tenant workspace cleanly.
                 </p>
 
@@ -904,7 +915,7 @@ function PlansContent() {
                 <div className="mt-4">
                   <label
                     htmlFor="additional-requirements"
-                    className="mb-1 block text-xs font-medium text-slate-700"
+                    className="mb-1 block text-xs font-medium text-[#525860]"
                   >
                     Additional Requirements (optional)
                   </label>
@@ -915,16 +926,21 @@ function PlansContent() {
                     placeholder="Share branch locations, GPS hardware setup, or timeline preferences..."
                     value={form.additional_requirements}
                     onChange={(e) => setForm((p) => ({ ...p, additional_requirements: e.target.value }))}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                    className="w-full rounded-[8px] border border-[#E2DFD7] bg-[#F5F4F0] px-3 py-2 text-sm text-[#1C1F22] focus:border-[#2B4C7E] focus:bg-white focus:outline-none"
                   />
                 </div>
 
                 <div className="mt-7 flex items-center justify-between">
-                  <Button type="button" variant="outline" onClick={() => setStep(1)}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setStep(1)}
+                    className="rounded-[8px] border-[#E2DFD7] bg-[#ECEAE4] text-[#1C1F22] hover:bg-[#E4E1D9]"
+                  >
                     <ArrowLeft className="mr-1.5 h-4 w-4" />
                     Back
                   </Button>
-                  <Button type="submit" className="bg-emerald-600 text-white hover:bg-emerald-700">
+                  <Button type="submit" className="rounded-[8px] bg-[#1C1F22] text-[#F5F4F0] hover:bg-[#2C3137]">
                     Review Pricing &amp; Summary
                     <ArrowRight className="ml-1.5 h-4 w-4" />
                   </Button>
@@ -933,94 +949,100 @@ function PlansContent() {
             )}
 
             {step === 3 && selectedPlan && activeEstimate && (
-              <div className="rounded-2xl border border-emerald-100 bg-white/95 p-6 shadow-md sm:p-8">
-                <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+              <div className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-6 shadow-v2-card sm:p-8">
+                <span className="text-xs font-medium text-[#2B4C7E]">
                   Step 3 of 4
                 </span>
-                <h2 className="mt-1 text-2xl font-bold text-slate-900">Pricing Calculation &amp; Review</h2>
-                <p className="mt-1 text-sm text-slate-600">
+                <h2 className="mt-1 text-2xl font-semibold text-[#1C1F22]">Pricing Calculation &amp; Review</h2>
+                <p className="mt-1 text-sm text-[#525860]">
                   Confirm your fleet details and estimated monthly billing before sending your request.
                 </p>
 
                 <div className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2">
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-sm">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  <div className="rounded-[8px] border border-[#E2DFD7] bg-[#F5F4F0] p-4 text-sm">
+                    <div className="text-xs font-semibold text-[#525860]">
                       Company Summary
                     </div>
                     <dl className="mt-3 space-y-1.5">
                       <div className="flex justify-between gap-2">
-                        <dt className="text-slate-500">Company</dt>
-                        <dd className="font-semibold text-slate-900">{form.company_name}</dd>
+                        <dt className="text-[#525860]">Company</dt>
+                        <dd className="font-semibold text-[#1C1F22]">{form.company_name}</dd>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <dt className="text-slate-500">Contact</dt>
-                        <dd className="font-medium text-slate-800">{form.contact_person_name}</dd>
+                        <dt className="text-[#525860]">Contact</dt>
+                        <dd className="font-medium text-[#1C1F22]">{form.contact_person_name}</dd>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <dt className="text-slate-500">Email</dt>
-                        <dd className="font-medium text-slate-800">{form.email}</dd>
+                        <dt className="text-[#525860]">Email</dt>
+                        <dd className="font-medium text-[#1C1F22]">{form.email}</dd>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <dt className="text-slate-500">Phone</dt>
-                        <dd className="font-medium text-slate-800">{form.phone_number}</dd>
+                        <dt className="text-[#525860]">Phone</dt>
+                        <dd className="font-tabular-mono font-medium text-[#1C1F22]">{form.phone_number}</dd>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <dt className="text-slate-500">Location</dt>
-                        <dd className="font-medium text-slate-800">
+                        <dt className="text-[#525860]">Location</dt>
+                        <dd className="font-medium text-[#1C1F22]">
                           {form.city}, {form.state}, {form.country}
                         </dd>
                       </div>
                     </dl>
                   </div>
 
-                  <div className="rounded-xl border border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-4 text-sm">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+                  <div className="rounded-[8px] border border-[#E5E2DA] bg-[#ECEAE4] p-4 text-sm">
+                    <div className="text-xs font-semibold text-[#1C1F22]">
                       Subscription Breakdown
                     </div>
                     <div className="mt-3 space-y-2">
                       <div className="flex justify-between">
-                        <span className="text-slate-600">Selected Plan</span>
-                        <span className="font-bold text-slate-900">{selectedPlan.name}</span>
+                        <span className="text-[#525860]">Selected Plan</span>
+                        <span className="font-semibold text-[#1C1F22]">{selectedPlan.name}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-slate-600">Formula</span>
-                        <span className="font-medium text-slate-800">
+                        <span className="text-[#525860]">Formula</span>
+                        <span className="font-tabular-mono font-medium text-[#1C1F22]">
                           {activeEstimate.vehicle_count} trucks &times; ₹{formatInr(activeEstimate.price_per_vehicle)}
                         </span>
                       </div>
-                      <div className="flex justify-between border-t border-emerald-100 pt-2">
-                        <span className="font-semibold text-slate-800">Monthly Subscription</span>
-                        <span className="font-bold text-slate-900">
+                      <div className="flex justify-between border-t border-[#DFDCD4] pt-2">
+                        <span className="font-semibold text-[#1C1F22]">Monthly Subscription</span>
+                        <span className="font-tabular-mono font-semibold text-[#1C1F22]">
                           ₹{formatInr(activeEstimate.monthly_subtotal)}/month
                         </span>
                       </div>
-                      <div className="flex justify-between text-xs text-slate-600">
+                      <div className="flex justify-between text-xs text-[#525860]">
                         <span>GST ({activeEstimate.gst_percent}% separate)</span>
-                        <span>₹{formatInr(activeEstimate.gst_amount)}</span>
+                        <span className="font-tabular-mono">₹{formatInr(activeEstimate.gst_amount)}</span>
                       </div>
-                      <div className="flex justify-between border-t border-emerald-200 pt-2 text-base font-extrabold text-emerald-800">
+                      <div className="flex justify-between border-t border-[#DFDCD4] pt-2 text-base font-semibold text-[#1C1F22]">
                         <span>Total Monthly Estimate</span>
-                        <span>₹{formatInr(activeEstimate.total_with_gst)}/mo</span>
+                        <span className="font-tabular-mono">₹{formatInr(activeEstimate.total_with_gst)}/mo</span>
                       </div>
                     </div>
                   </div>
                 </div>
 
                 {submitError && (
-                  <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                  <div className="mt-4 rounded-[8px] border border-[#B91C1C]/30 bg-[#B91C1C]/[0.06] px-4 py-3 text-sm text-[#B91C1C]">
                     {submitError}
                   </div>
                 )}
 
-                <div className="mt-6 flex items-center gap-2 rounded-xl bg-slate-50 px-4 py-3 text-xs text-slate-600">
-                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+                <div className="mt-6 flex items-center gap-2 rounded-[8px] bg-[#F5F4F0] px-4 py-3 text-xs text-[#525860]">
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-[#166534]" />
                   <span>
                     Submitting a request reserves no automatic dashboard access or billing charge. Our Super Admin provisioning team verifies details and sends a secure account setup invitation.
                   </span>
                 </div>
 
                 <div className="mt-7 flex items-center justify-between">
-                  <Button type="button" variant="outline" onClick={() => setStep(2)} disabled={submitting}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setStep(2)}
+                    disabled={submitting}
+                    className="rounded-[8px] border-[#E2DFD7] bg-[#ECEAE4] text-[#1C1F22] hover:bg-[#E4E1D9]"
+                  >
                     <ArrowLeft className="mr-1.5 h-4 w-4" />
                     Edit Details
                   </Button>
@@ -1029,7 +1051,7 @@ function PlansContent() {
                     onClick={handleSubmitRequest}
                     loading={submitting}
                     disabled={submitting}
-                    className="bg-gradient-to-r from-emerald-600 to-teal-600 px-6 text-white hover:from-emerald-700 hover:to-teal-700"
+                    className="rounded-[8px] bg-gradient-to-b from-[#2C3137] to-[#1C1F22] px-6 text-[#F5F4F0] hover:from-[#343A41] hover:to-[#22262A]"
                   >
                     Submit Subscription Request
                     <ArrowRight className="ml-1.5 h-4 w-4" />
@@ -1039,44 +1061,44 @@ function PlansContent() {
             )}
 
             {step === 4 && submittedRequest && (
-              <div className="rounded-2xl border border-emerald-200 bg-white p-8 text-center shadow-lg">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+              <div className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-8 text-center shadow-v2-card">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-[8px] bg-[#166534]/[0.08] text-[#166534]">
                   <CheckCircle2 className="h-8 w-8" />
                 </div>
-                <h2 className="mt-4 text-2xl font-bold text-slate-900">
+                <h2 className="mt-4 text-2xl font-semibold text-[#1C1F22]">
                   Subscription Request Submitted
                 </h2>
-                <p className="mx-auto mt-2 max-w-lg text-sm text-slate-600">
-                  Thank you, <span className="font-semibold text-slate-900">{submittedRequest.contact_person_name}</span>.
+                <p className="mx-auto mt-2 max-w-lg text-sm text-[#525860]">
+                  Thank you, <span className="font-semibold text-[#1C1F22]">{submittedRequest.contact_person_name}</span>.
                   The Vahan team has received your onboarding request for{' '}
-                  <span className="font-semibold text-slate-900">{submittedRequest.company_name}</span> and will review
+                  <span className="font-semibold text-[#1C1F22]">{submittedRequest.company_name}</span> and will review
                   and activate your company workspace shortly.
                 </p>
 
-                <div className="mx-auto mt-6 max-w-md rounded-xl border border-emerald-100 bg-emerald-50/60 p-4 text-left text-sm">
+                <div className="mx-auto mt-6 max-w-md rounded-[8px] border border-[#E2DFD7] bg-[#F5F4F0] p-4 text-left text-sm">
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-600">Request Reference</span>
-                    <span className="font-mono font-bold text-emerald-800">{submittedRequest.request_id}</span>
+                    <span className="text-[#525860]">Request Reference</span>
+                    <span className="font-tabular-mono font-semibold text-[#1C1F22]">{submittedRequest.request_id}</span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-600">Selected Plan</span>
-                    <span className="font-semibold text-slate-900">{submittedRequest.plan_name}</span>
+                    <span className="text-[#525860]">Selected Plan</span>
+                    <span className="font-semibold text-[#1C1F22]">{submittedRequest.plan_name}</span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-600">Requested Vehicles</span>
-                    <span className="font-semibold text-slate-900">
+                    <span className="text-[#525860]">Requested Vehicles</span>
+                    <span className="font-tabular-mono font-semibold text-[#1C1F22]">
                       {submittedRequest.requested_vehicle_quantity} trucks
                     </span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-600">Estimated Monthly Amount</span>
-                    <span className="font-bold text-slate-900">
+                    <span className="text-[#525860]">Estimated Monthly Amount</span>
+                    <span className="font-tabular-mono font-semibold text-[#1C1F22]">
                       ₹{formatInr(submittedRequest.estimated_monthly_amount)}/mo + GST
                     </span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-600">Status</span>
-                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                    <span className="text-[#525860]">Status</span>
+                    <span className="rounded-[5px] border border-[#B45309]/30 bg-[#B45309]/[0.07] px-2 py-0.5 text-xs font-medium text-[#B45309]">
                       {submittedRequest.request_status}
                     </span>
                   </div>
@@ -1085,7 +1107,7 @@ function PlansContent() {
                 <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
                   <Link
                     to="/login"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700"
+                    className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#1C1F22] px-5 py-2.5 text-sm font-medium text-[#F5F4F0] hover:bg-[#2C3137]"
                   >
                     Back to Sign In
                   </Link>
@@ -1098,6 +1120,7 @@ function PlansContent() {
                       setSubmittedRequest(null);
                       setStep(1);
                     }}
+                    className="rounded-[8px] border-[#E2DFD7] bg-[#ECEAE4] text-[#1C1F22] hover:bg-[#E4E1D9]"
                   >
                     Explore All Plans
                   </Button>
@@ -1121,10 +1144,10 @@ function FragmentSection({ section, plans }) {
 
   return (
     <>
-      <tr className="bg-emerald-50/50">
+      <tr className="bg-[#F5F4F0]">
         <td
           colSpan={1 + safePlans.length}
-          className="px-2 py-2.5 text-xs font-bold uppercase tracking-wider text-emerald-800"
+          className="px-3 py-2.5 text-xs font-semibold text-[#1C1F22]"
         >
           {section?.category || section?.section || 'Capabilities'}
         </td>
@@ -1132,10 +1155,10 @@ function FragmentSection({ section, plans }) {
       {safeRows.map((feat) => {
         const featCode = feat?.code || feat?.feature_code || feat?.label || 'feature';
         return (
-          <tr key={featCode} className="border-b border-slate-100 hover:bg-slate-50/70">
+          <tr key={featCode} className="border-b border-[#ECEAE4] hover:bg-[#F5F4F0]/60">
             <td className="py-3 pr-4">
-              <div className="font-medium text-slate-800">{feat?.label || featCode}</div>
-              {feat?.description && <div className="text-xs text-slate-500">{feat.description}</div>}
+              <div className="font-medium text-[#1C1F22]">{feat?.label || featCode}</div>
+              {feat?.description && <div className="text-xs text-[#6E747C]">{feat.description}</div>}
             </td>
             {safePlans.map((p) => {
               const planCode = String(p?.plan_code || '').toUpperCase();
@@ -1147,11 +1170,11 @@ function FragmentSection({ section, plans }) {
               return (
                 <td key={`${featCode}-${planCode}`} className="px-4 py-3 text-center">
                   {included ? (
-                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
-                      <Check className="h-3.5 w-3.5" />
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] bg-[#166534]/[0.08] text-[#166534]">
+                      <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
                     </span>
                   ) : (
-                    <span className="text-xs font-medium text-slate-300">&mdash;</span>
+                    <span className="text-xs font-medium text-[#C5C1B7]">&mdash;</span>
                   )}
                 </td>
               );

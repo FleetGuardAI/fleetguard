@@ -33,6 +33,7 @@ import { Input } from '@/components/ui/Input';
 import { Loader } from '@/components/ui/Loader';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
+import { SettingsSubNav } from '@/components/shared/WorkspaceSubNav';
 import { cn } from '@/utils/cn';
 
 const CATEGORY_META = {
@@ -702,24 +703,25 @@ export default function AuditLogs() {
   }
 
   return (
-    <div className="space-y-6 max-w-[1520px] mx-auto pb-12">
+    <div className="space-y-6 max-w-[1520px] mx-auto pb-12 font-v2">
+      <SettingsSubNav />
       {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-[#FFFFFF] rounded-[8px] border border-[#E5E2DA] p-5 shadow-v2-card">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
-            <ShieldCheck className="w-6 h-6 text-[#0F9D58]" />
-            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+            <ShieldCheck className="w-5 h-5 text-[#1C1F22]" />
+            <h1 className="text-2xl font-semibold text-[#1C1F22] tracking-tight">
               Audit Logs &amp; Security Center
             </h1>
             <span
               className={cn(
-                'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border',
+                'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[5px] text-xs font-medium border',
                 liveStreaming
-                  ? 'bg-emerald-50 text-[#087540] border-emerald-200'
-                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                  ? 'bg-[#166534]/[0.07] text-[#166534] border-[#166534]/25'
+                  : 'bg-[#ECEAE4] text-[#525860] border-[#E2DFD7]'
               )}
             >
-              <span className={cn('w-2 h-2 rounded-full', liveStreaming ? 'bg-[#0F9D58] animate-pulse' : 'bg-slate-400')} />
+              <span className={cn('w-2 h-2 rounded-full', liveStreaming ? 'bg-[#166534] animate-pulse' : 'bg-[#6E747C]')} />
               {liveStreaming ? 'Live Stream Active' : 'Stream Paused'}
             </span>
           </div>

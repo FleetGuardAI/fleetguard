@@ -35,6 +35,7 @@ import { EmptyState } from '@/components/shared/EmptyState';
 import { useToast } from '@/components/ui/Toast';
 import { Modal } from '@/components/ui/Modal';
 import { Input, Select, TextArea } from '@/components/ui/Input';
+import { FleetSubNav } from '@/components/shared/WorkspaceSubNav';
 import { cn } from '@/utils/cn';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
@@ -882,13 +883,14 @@ export default function Documents() {
     : [];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 font-v2">
+      <FleetSubNav />
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold text-content tracking-tight">Documents Repository</h1>
-            <Badge variant="brand" className="text-xs font-semibold">Central Vault</Badge>
+            <h1 className="text-2xl font-semibold text-[#1C1F22] tracking-tight">Documents Repository</h1>
+            <Badge variant="brand" className="text-xs font-medium">Central Vault</Badge>
           </div>
           <p className="text-sm text-content-secondary mt-1">
             Secure multi-tenant repository for Vehicle compliance, Driver KYC records, and Corporate Permits.

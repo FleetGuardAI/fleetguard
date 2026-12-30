@@ -23,6 +23,7 @@ import { useToast } from '@/components/ui/Toast';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from '@/components/ui/Modal';
 import { useOwnerWebSocket } from '@/hooks/useOwnerWebSocket';
+import { KhataSubNav } from '@/components/shared/WorkspaceSubNav';
 import { cn } from '@/utils/cn';
 
 export default function ExpenseDashboard() {
@@ -523,11 +524,12 @@ export default function ExpenseDashboard() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 font-v2">
+      <KhataSubNav />
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content">Expense Management</h1>
+          <h1 className="text-2xl font-semibold text-[#1C1F22]">Expense Management</h1>
           <p className="text-sm text-content-secondary mt-0.5">
             Audit driver expense logs, OCR verified receipts, multi-stage approval workflows, and financial settlements.
           </p>

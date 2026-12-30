@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
 import { Loader } from '@/components/ui/Loader';
 import { useToast } from '@/components/ui/Toast';
+import { SettingsSubNav } from '@/components/shared/WorkspaceSubNav';
 import { cn } from '@/utils/cn';
 
 export default function RolesPermissions() {
@@ -104,19 +105,20 @@ export default function RolesPermissions() {
   }
 
   return (
-    <div className="space-y-6 max-w-[1440px] mx-auto">
+    <div className="space-y-6 max-w-[1440px] mx-auto font-v2">
+      <SettingsSubNav />
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
-            <Shield className="w-6 h-6 text-[#0F9D58]" />
+          <h1 className="text-2xl font-semibold text-[#1C1F22] flex items-center gap-2">
+            <Shield className="w-5 h-5 text-[#1C1F22]" />
             Roles &amp; 20-Module Permission Matrix
           </h1>
-          <p className="text-sm text-slate-500 mt-1">
+          <p className="text-sm text-[#525860] mt-1">
             Configure least-privilege access templates for Fleet, Finance, Maintenance, Compliance, and Dispatch teams.
           </p>
         </div>
         {canManage && (
-          <Button onClick={() => setCreateOpen(true)} className="bg-[#0F9D58] hover:bg-[#087540] text-white gap-2">
+          <Button onClick={() => setCreateOpen(true)} variant="primary" className="gap-2">
             <Plus className="w-4 h-4" /> Create Custom Role
           </Button>
         )}

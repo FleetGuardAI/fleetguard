@@ -122,8 +122,8 @@ describe('Dynamic Subscription Feature Visibility & Vehicle Limits', () => {
       expect(screen.getByTestId('vehicle-limit-banner')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('Hardware Assets')).toBeInTheDocument();
-    expect(screen.getByText('Maintenance')).toBeInTheDocument();
+    expect(screen.getAllByText('Hardware Assets').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Maintenance').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/25\/25/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByRole('button', { name: /Add Vehicle/i })).toBeDisabled();
   });

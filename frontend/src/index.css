@@ -2,41 +2,61 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ===== the vahan Design System — Fixed Light Theme ===== */
+/* ===== the vahan Design System — Locked v2 Anodized Graphite & Warm Paper ===== */
 :root {
   /* ── Core Surfaces ── */
   --surface:            #FFFFFF;
-  --surface-secondary:  #FFFFFF;
-  --surface-tertiary:   #F7FAF8;
-  --surface-base:       #FAFCFA;
-  --surface-inverted:   #17201A;
+  --surface-secondary:  #F5F4F0;
+  --surface-tertiary:   #ECEAE4;
+  --surface-base:       #F5F4F0;
+  --surface-inverted:   #1C1F22;
 
   /* ── Content / Typography ── */
-  --content:            #17201A;
-  --content-secondary:  #647067;
-  --content-muted:      #98A49C;
+  --content:            #1C1F22;
+  --content-secondary:  #525860;
+  --content-muted:      #6E747C;
 
   /* ── Borders ── */
-  --border-color:       #E5EDE7;
+  --border-color:       #E5E2DA;
 
   /* ── Sidebar ── */
-  --sidebar-bg:         #FFFFFF;
-  --sidebar-text:       #647067;
-  --sidebar-active:     #22C55E;
+  --sidebar-bg:         #1C1F22;
+  --sidebar-text:       #A8ADB5;
+  --sidebar-active:     #2B4C7E;
 
-  /* ── FleetGuard v6 Semantic Palette ── */
-  --fg-base:            #FBFDFB;
-  --fg-surface:         #EEF4EF;
-  --fg-text:            #171A18;
-  --fg-text-muted:      #5E6B62;
-  --fg-green:           #1F5C42;
-  --fg-amber:           #E8A33D;
-  --fg-red:             #C4483A;
-  --fg-border:          #D1E0D5;
+  /* ── FleetGuard v6 Semantic Palette (aligned to v2 tokens) ── */
+  --fg-base:            #F5F4F0;
+  --fg-surface:         #ECEAE4;
+  --fg-text:            #1C1F22;
+  --fg-text-muted:      #525860;
+  --fg-green:           #166534;
+  --fg-amber:           #B45309;
+  --fg-red:             #B91C1C;
+  --fg-border:          #E5E2DA;
   
   /* ── Dark / Physical World ── */
   --fg-dark:            #0A0D0B;
   --fg-dark-surface:    #111713;
+
+  /* ── Locked v2 Anodized Graphite & Warm Paper Tokens ── */
+  --v2-graphite:              #1C1F22;
+  --v2-graphite-raised-top:   #2C3137;
+  --v2-graphite-raised-bottom:#1C1F22;
+  --v2-graphite-border:       rgba(255, 255, 255, 0.08);
+  --v2-paper:                 #F5F4F0;
+  --v2-card:                  #FFFFFF;
+  --v2-card-border:           #E5E2DA;
+  --v2-stone:                 #ECEAE4;
+  --v2-stone-border:          #E2DFD7;
+  --v2-band-hairline:         #DFDCD4;
+  --v2-ink:                   #1C1F22;
+  --v2-ink-secondary:         #525860;
+  --v2-ink-muted:             #6E747C;
+  --v2-ink-blue:              #2B4C7E;
+  --v2-plate-amber:           #D9A11B;
+  --v2-crimson:               #B91C1C;
+  --v2-amber:                 #B45309;
+  --v2-pine:                  #166534;
 }
 
 /* === Reset / Global Styles === */
@@ -58,10 +78,37 @@ body {
   .font-display {
     font-family: 'Inter Tight', system-ui, sans-serif;
   }
+
+  .font-v2 {
+    font-family: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  .font-tabular-mono {
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .v2-graphite-sheen {
+    background-color: var(--v2-graphite);
+    background-image: radial-gradient(
+      ellipse 80% 55% at 50% 0%,
+      rgba(255, 255, 255, 0.065) 0%,
+      rgba(255, 255, 255, 0) 70%
+    );
+  }
 }
 
 h1, h2, h3, h4, h5, h6 {
   font-family: 'Inter Tight', system-ui, sans-serif;
+}
+
+.font-v2 h1,
+.font-v2 h2,
+.font-v2 h3,
+.font-v2 h4,
+.font-v2 h5,
+.font-v2 h6 {
+  font-family: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
 }
 
 /* === Landing Page Animations === */
@@ -562,5 +609,57 @@ html.lenis, html.lenis body {
   height: 6px;
   border-radius: 3px;
   background: var(--fg-green, #1F5C42);
+}
+
+/* ── Matte Graphite Range Slider (v2 Design System) ── */
+.v2-graphite-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 4px;
+  background: #ECEAE4;
+  outline: none;
+  cursor: pointer;
+}
+
+.v2-graphite-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #1C1F22;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 4px rgba(28, 31, 34, 0.28);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.v2-graphite-range::-webkit-slider-thumb:hover {
+  transform: scale(1.08);
+  box-shadow: 0 0 0 4px rgba(28, 31, 34, 0.1), 0 1px 4px rgba(28, 31, 34, 0.3);
+}
+
+.v2-graphite-range::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #1C1F22;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 4px rgba(28, 31, 34, 0.28);
+  cursor: pointer;
+}
+
+.v2-graphite-range::-moz-range-track {
+  height: 6px;
+  border-radius: 4px;
+  background: #ECEAE4;
+}
+
+.v2-graphite-range::-moz-range-progress {
+  height: 6px;
+  border-radius: 4px;
+  background: #1C1F22;
 }
 

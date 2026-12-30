@@ -14,6 +14,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
 import { Loader } from '@/components/ui/Loader';
 import { useToast } from '@/components/ui/Toast';
+import { SettingsSubNav } from '@/components/shared/WorkspaceSubNav';
 import { cn } from '@/utils/cn';
 
 const PLATFORM_OPTIONS = [
@@ -406,16 +407,17 @@ export default function UserManagement() {
   };
 
   return (
-    <div className="space-y-6 max-w-[1440px] mx-auto">
-      {/* Enterprise Header */}
-      <div className="rounded-2xl bg-gradient-to-r from-[#087540] via-[#0F9D58] to-emerald-600 p-6 text-white shadow-lg flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+    <div className="space-y-6 max-w-[1440px] mx-auto font-v2">
+      <SettingsSubNav />
+      {/* Graphite v2 Enterprise Header */}
+      <div className="rounded-[8px] bg-[#1C1F22] v2-graphite-sheen border border-white/[0.08] p-6 text-[#F5F4F0] shadow-v2-card flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 backdrop-blur text-xs font-semibold">
-            <Shield className="w-3.5 h-3.5" />
-            VAHAN Enterprise IAM &amp; Least-Privilege RBAC
+          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-[5px] bg-white/[0.08] border border-white/[0.12] text-xs font-medium text-[#F5F4F0]">
+            <Shield className="w-3.5 h-3.5 text-[#D9A11B]" />
+            Enterprise IAM &amp; Least-Privilege RBAC
           </div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">System Users &amp; Access Governance</h1>
-          <p className="text-sm text-emerald-50/90 max-w-2xl">
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight">System Users &amp; Access Governance</h1>
+          <p className="text-sm text-[#A8ADB5] max-w-2xl">
             Manage dashboard executives, dispatchers, finance &amp; maintenance staff, granular 20-module permissions, and platform bindings.
             Fleet drivers are isolated exclusively to the Drivers module &amp; Driver App.
           </p>

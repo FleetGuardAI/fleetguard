@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button';
 import { Input, Select } from '@/components/ui/Input';
 import { Loader } from '@/components/ui/Loader';
 import { useToast } from '@/components/ui/Toast';
+import { SettingsSubNav } from '@/components/shared/WorkspaceSubNav';
 import { cn } from '@/utils/cn';
 
 export default function Settings() {
@@ -197,12 +198,13 @@ export default function Settings() {
   }
 
   return (
-    <div className="space-y-6 max-w-4xl">
+    <div className="space-y-6 max-w-5xl font-v2">
+      <SettingsSubNav />
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content flex items-center gap-2">
-            <SettingsIcon className="h-6 w-6" />
+          <h1 className="text-2xl font-semibold text-[#1C1F22] flex items-center gap-2">
+            <SettingsIcon className="h-5 w-5" />
             System Configurations
           </h1>
           <p className="text-sm text-content-secondary mt-0.5">Customize notification webhooks, geofence radius settings, and backup schedules.</p>

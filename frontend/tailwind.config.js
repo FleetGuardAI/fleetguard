@@ -48,6 +48,24 @@ export default {
           'dark-surface':'var(--fg-dark-surface)',
           border:        'var(--fg-border)',
         },
+        // ── Locked v2 Anodized Graphite & Warm Paper Tokens ──
+        v2: {
+          graphite:       'var(--v2-graphite)',
+          paper:          'var(--v2-paper)',
+          card:           'var(--v2-card)',
+          'card-border':  'var(--v2-card-border)',
+          stone:          'var(--v2-stone)',
+          'stone-border': 'var(--v2-stone-border)',
+          'band-hairline':'var(--v2-band-hairline)',
+          ink:            'var(--v2-ink)',
+          'ink-secondary':'var(--v2-ink-secondary)',
+          'ink-muted':    'var(--v2-ink-muted)',
+          'ink-blue':     'var(--v2-ink-blue)',
+          'plate-strip':  'var(--v2-plate-amber)',
+          crimson:        'var(--v2-crimson)',
+          amber:          'var(--v2-amber)',
+          pine:           'var(--v2-pine)',
+        },
       },
       boxShadow: {
         card: '0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.02)',
@@ -59,6 +77,9 @@ export default {
         'fg-card':     '0 1px 3px rgba(0, 0, 0, 0.04)',
         'fg-elevated': '0 8px 24px rgba(0, 0, 0, 0.06)',
         'fg-active':   '0 0 12px rgba(34, 197, 94, 0.10)',
+        // Locked v2 matte two-stage shadows
+        'v2-card':     '0 1px 2px rgba(28, 31, 34, 0.04), 0 8px 24px -4px rgba(28, 31, 34, 0.06)',
+        'v2-frame':    '0 24px 48px -12px rgba(15, 18, 21, 0.35), 0 4px 12px -2px rgba(15, 18, 21, 0.18)',
       },
       borderRadius: {
         xl: '16px',
@@ -66,6 +87,8 @@ export default {
       },
       fontFamily: {
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        v2: ['"Plus Jakarta Sans"', '"DM Sans"', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['"IBM Plex Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
       animation: {
         'fade-in': 'fadeIn 0.4s ease-out',

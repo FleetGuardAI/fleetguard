@@ -43,6 +43,7 @@ import {
 
 import HardwareSummaryCards from './HardwareSummaryCards';
 import AddDeviceWizardModal from './AddDeviceWizardModal';
+import { FleetSubNav } from '@/components/shared/WorkspaceSubNav';
 import ReassignVehicleModal from './ReassignVehicleModal';
 import EditDeviceModal from './EditDeviceModal';
 import ProviderManagementModal from './ProviderManagementModal';
@@ -409,11 +410,12 @@ export default function HardwareAssetsDashboard() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 font-v2">
+      <FleetSubNav />
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content tracking-tight">Hardware Assets & Telematics</h1>
+          <h1 className="text-2xl font-semibold text-[#1C1F22] tracking-tight">Hardware Assets &amp; Telematics</h1>
           <p className="text-xs sm:text-sm text-content-secondary mt-0.5">
             Universal GPS gateway management, multi-vendor protocols, live tracking, and device diagnostics.
           </p>

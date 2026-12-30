@@ -39,6 +39,7 @@ import { EmptyState } from '@/components/shared/EmptyState';
 import { useToast } from '@/components/ui/Toast';
 import { Modal } from '@/components/ui/Modal';
 import { Input, Select } from '@/components/ui/Input';
+import { KhataSubNav } from '@/components/shared/WorkspaceSubNav';
 import { cn } from '@/utils/cn';
 
 // ─── SAFE FORMATTING HELPERS (Defensive against non-primitives / React Error 31) ────
@@ -1257,13 +1258,14 @@ export default function Payments() {
   }, [transactions, typeFilter, statusFilter]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 font-v2">
+      <KhataSubNav />
       {/* ─── Top Header ─── */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-bold text-content">Payments & Settlements</h1>
-            <span className="text-xs px-2.5 py-0.5 rounded-full font-semibold bg-emerald-100 text-emerald-800 border border-emerald-300">
+            <h1 className="text-2xl font-semibold text-[#1C1F22]">Payments &amp; Settlements</h1>
+            <span className="text-xs px-2.5 py-0.5 rounded-[5px] font-medium bg-[#ECEAE4] text-[#1C1F22] border border-[#E2DFD7]">
               Enterprise FinTech
             </span>
           </div>

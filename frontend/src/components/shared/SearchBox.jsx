@@ -18,7 +18,7 @@ export function SearchBox({ value: controlledValue, onChange, placeholder = 'Sea
         value={localValue}
         onChange={e => setLocalValue(e.target.value)}
         placeholder={placeholder}
-        className="w-full h-10 pl-10 pr-9 rounded-lg border border-border bg-surface text-content text-sm placeholder:text-content-muted focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all"
+        className="w-full h-10 pl-10 pr-9 rounded-[8px] border border-[#E2DFD7] bg-[#FFFFFF] text-[#1C1F22] text-sm placeholder:text-[#6E747C] focus:outline-none focus:ring-2 focus:ring-[#2B4C7E]/25 focus:border-[#2B4C7E] transition-all"
       />
       {localValue && (
         <button

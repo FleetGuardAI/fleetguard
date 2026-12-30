@@ -34,7 +34,7 @@ export function Modal({ open, isOpen, onClose, title, description, size = 'md', 
         onClick={closable ? onClose : undefined}
       />
       <div className={cn(
-        'relative w-full bg-surface border border-border rounded-2xl shadow-elevated animate-slide-up',
+        'relative w-full bg-[#FFFFFF] border border-[#E5E2DA] rounded-[8px] shadow-v2-frame animate-slide-up font-v2',
         sizes[size]
       )}>
         {(title || closable) && (

@@ -17,6 +17,7 @@ import { useToast } from '@/components/ui/Toast';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from '@/components/ui/Modal';
 import { Dropdown } from '@/components/ui/Dropdown';
+import { PlateBadge } from '@/components/ui/PlateBadge';
 
 export default function DriverList() {
   const navigate = useNavigate();
@@ -170,11 +171,12 @@ export default function DriverList() {
     {
       key: 'assigned_truck',
       label: 'Assigned Truck',
-      render: (d) => (
-        <span className={`text-sm font-mono ${d.assigned_truck ? 'text-content font-semibold' : 'text-content-muted'}`}>
-          {d.assigned_truck || 'Unassigned'}
-        </span>
-      )
+      render: (d) =>
+        d.assigned_truck ? (
+          <PlateBadge plate={d.assigned_truck} size="sm" />
+        ) : (
+          <span className="text-sm text-[#6E747C]">Unassigned</span>
+        )
     },
     {
       key: 'is_active',

@@ -1,66 +1,65 @@
-import React, { useState, useEffect } from 'react';
-import { LandingNav } from './landing/LandingNav';
-import { HeroSection } from './landing/HeroSection';
-import { ChallengeSection } from './landing/ChallengeSection';
-import { CostCalculatorSection } from './landing/CostCalculatorSection';
-import { IntelligenceModelSection } from './landing/IntelligenceModelSection';
-import { TripIntelligenceSection } from './landing/TripIntelligenceSection';
-import { DifferentiationSection } from './landing/DifferentiationSection';
-import { EnginesSection } from './landing/EnginesSection';
-import { StoryJourney } from './landing/StoryJourney';
-import { AppsSection } from './landing/AppsSection';
-import { ProductAndOutcomesSection } from './landing/ProductAndOutcomesSection';
-import FooterSection from './landing/FooterSection';
+import React, { useState } from 'react';
+import { TopNav } from './landing/v2/TopNav';
+import { HeroStage } from './landing/v2/HeroStage';
+import { BeforeAfterSection } from './landing/v2/BeforeAfterSection';
+import { ManualCostCalculator } from './landing/v2/ManualCostCalculator';
+import { EkFleetShowcase } from './landing/v2/EkFleetShowcase';
+import { BentoOperationsGrid } from './landing/v2/BentoOperationsGrid';
+import { PricingSection } from './landing/v2/PricingSection';
+import { OnboardingStrip } from './landing/v2/OnboardingStrip';
+import { GraphiteFooter } from './landing/v2/GraphiteFooter';
+import { LegalInfoModal, PilotDemoModal, WatchDemoModal } from './landing/v2/LandingModals';
 
 export default function LandingPage() {
-  const [isScrolled, setIsScrolled] = useState(false);
-  const [demoOpen, setDemoOpen] = useState(false);
-  const [demoPrepared, setDemoPrepared] = useState(false);
-
-  useEffect(() => {
-    const handleScroll = () => {
-      setIsScrolled(window.scrollY > 50);
-    };
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    handleScroll(); // init
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
+  const [pilotModal, setPilotModal] = useState({ open: false, mode: 'pilot' });
+  const [demoTourOpen, setDemoTourOpen] = useState(false);
+  const [legalKind, setLegalKind] = useState(null);
 
   return (
-    <div className="min-h-screen bg-fg-dark font-sans text-white relative selection:bg-fg-green/20 selection:text-fg-green overflow-x-clip">
-      {/* Navigation Layer */}
-      <LandingNav isScrolled={isScrolled} onDemo={() => { setDemoPrepared(false); setDemoOpen(true); }} />
-      
-      {/* Page Sections */}
+    <div className="min-h-screen bg-[#F5F4F0] text-[#1C1F22] font-v2 antialiased selection:bg-[#2B4C7E]/15 selection:text-[#1C1F22]">
+      {/* 1. Sticky TopNav */}
+      <TopNav onBookDemo={() => setPilotModal({ open: true, mode: 'demo' })} />
+
       <main>
-        <div data-nav-theme="dark"><HeroSection onDemo={() => { setDemoPrepared(false); setDemoOpen(true); }} /></div>
-        <div id="product" data-nav-theme="light"><ChallengeSection /></div>
-        <div data-nav-theme="light"><CostCalculatorSection /></div>
-        <div id="intelligence" data-nav-theme="light"><IntelligenceModelSection /></div>
-        <div data-nav-theme="light"><DifferentiationSection /></div>
-        <div id="operations" data-nav-theme="light"><TripIntelligenceSection /></div>
-        <div id="copilot" data-nav-theme="light"><EnginesSection /></div>
-        <div data-nav-theme="dark"><StoryJourney /></div>
-        <div id="platform" data-nav-theme="light"><AppsSection /></div>
-        <div id="vision" data-nav-theme="light"><ProductAndOutcomesSection /></div>
+        {/* 2. Hero with Overlapping Desktop + Mobile Mockup */}
+        <HeroStage
+          onStartPilot={() => setPilotModal({ open: true, mode: 'pilot' })}
+          onWatchDemo={() => setDemoTourOpen(true)}
+        />
+
+        {/* 3. Before & After Comparison */}
+        <BeforeAfterSection />
+
+        {/* 4. Interactive Manual Cost & Leak Calculator */}
+        <ManualCostCalculator />
+
+        {/* 5. Same Fleet, Same Truth — Side-by-Side Mockup Showcase */}
+        <EkFleetShowcase />
+
+        {/* 6. Daily Automation Bento + Real Per-Truck Pricing + Onboarding */}
+        <BentoOperationsGrid />
+        <PricingSection />
+        <OnboardingStrip />
       </main>
 
-      {/* Final CTA & Footer */}
-      <div data-nav-theme="dark">
-        <FooterSection onDemo={() => { setDemoPrepared(false); setDemoOpen(true); }} />
-      </div>
-      {demoOpen && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 px-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="demo-request-title" onKeyDown={(event) => { if (event.key === 'Escape') setDemoOpen(false); }} tabIndex={-1} onClick={(event) => { if (event.target === event.currentTarget) setDemoOpen(false); }}>
-          <form className="w-full max-w-md rounded-2xl border border-white/10 bg-[#101a14] p-6 text-white shadow-2xl" onSubmit={(event) => { event.preventDefault(); setDemoPrepared(true); }}>
-            <div className="flex items-start justify-between"><div><p className="text-[10px] uppercase tracking-[0.2em] text-emerald-300">the vahan</p><h2 id="demo-request-title" className="mt-2 text-2xl">Request a demo</h2></div><button type="button" aria-label="Close demo request" onClick={() => setDemoOpen(false)} className="text-xl text-white/50">×</button></div>
-            <div className="mt-6 space-y-3">{['Name', 'Company', 'Email'].map((label) => <label key={label} className="block text-xs text-white/60">{label}<input required type={label === 'Email' ? 'email' : 'text'} className="mt-1 w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2.5 text-sm text-white outline-none" /></label>)}</div>
-            <p className="mt-4 text-xs leading-5 text-white/45">This prepares your details locally. No request is sent until a submission service is connected.</p>
-            {demoPrepared && <p role="status" className="mt-4 rounded-lg border border-emerald-300/20 bg-emerald-300/10 px-3 py-2 text-sm text-emerald-200">Demo request prepared.</p>}
-            <button type="submit" className="mt-5 w-full rounded-lg bg-emerald-400 py-3 text-sm font-semibold text-[#07110c]">Prepare demo request</button>
-          </form>
-        </div>
-      )}
+      {/* Closing Graphite CTA & Minimal Footer */}
+      <GraphiteFooter
+        onStartPilot={() => setPilotModal({ open: true, mode: 'pilot' })}
+        onOpenLegal={(kind) => setLegalKind(kind)}
+      />
+
+      {/* Interactive Modals */}
+      <PilotDemoModal
+        open={pilotModal.open}
+        mode={pilotModal.mode}
+        onClose={() => setPilotModal((prev) => ({ ...prev, open: false }))}
+      />
+      <WatchDemoModal
+        open={demoTourOpen}
+        onClose={() => setDemoTourOpen(false)}
+        onStartPilot={() => setPilotModal({ open: true, mode: 'pilot' })}
+      />
+      <LegalInfoModal kind={legalKind} onClose={() => setLegalKind(null)} />
     </div>
   );
 }

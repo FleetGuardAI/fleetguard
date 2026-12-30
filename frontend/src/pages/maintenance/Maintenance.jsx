@@ -28,6 +28,7 @@ import { Modal } from '@/components/ui/Modal';
 import { MaintenanceDetailsModal } from './MaintenanceDetailsModal';
 import { Input, Select } from '@/components/ui/Input';
 import { useOwnerWebSocket } from '@/hooks/useOwnerWebSocket';
+import { FleetSubNav } from '@/components/shared/WorkspaceSubNav';
 import { cn } from '@/utils/cn';
 
 const PIE_COLORS = ['#0f766e', '#2563eb', '#f59e0b', '#dc2626', '#7c3aed', '#0891b2'];
@@ -399,11 +400,12 @@ export default function Maintenance() {
   }));
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-6 pb-12 font-v2">
+      <FleetSubNav />
       {/* Page Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content">Fleet Maintenance & Workshop Operations</h1>
+          <h1 className="text-2xl font-semibold text-[#1C1F22]">Fleet Maintenance &amp; Workshop Operations</h1>
           <p className="text-sm text-content-secondary mt-0.5">
             Live preventive schedules, work orders, breakdown recovery, spare parts inventory & expense sync.
           </p>

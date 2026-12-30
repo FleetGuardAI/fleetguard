@@ -33,6 +33,7 @@ import FuelChart from '@/components/dashboard/FuelChart';
 import AddFuelSensorModal from './components/AddFuelSensorModal';
 import AddFuelEntryModal from './components/AddFuelEntryModal';
 import ResolveAlertModal from './components/ResolveAlertModal';
+import { KhataSubNav } from '@/components/shared/WorkspaceSubNav';
 import { cn } from '@/utils/cn';
 
 // ─── Period Filters ────────────────────────────────────────────────
@@ -553,12 +554,13 @@ export default function FuelDashboard() {
   // RENDER
   // ═════════════════════════════════════════════════════════════════
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 font-v2">
+      <KhataSubNav />
       {/* ── Header ──────────────────────────────────────────────── */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content flex items-center gap-2">
-            <Fuel className="h-6 w-6 text-emerald-600" />
+          <h1 className="text-2xl font-semibold text-[#1C1F22] flex items-center gap-2">
+            <Fuel className="h-5 w-5 text-[#1C1F22]" />
             Fuel Intelligence
           </h1>
           <p className="text-sm text-content-secondary mt-0.5">
@@ -600,10 +602,10 @@ export default function FuelDashboard() {
             key={opt.key}
             onClick={() => setPeriod(opt.key)}
             className={cn(
-              'px-3 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap',
+              'px-3 py-1.5 text-xs font-medium rounded-[7px] transition-all whitespace-nowrap',
               period === opt.key
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'bg-surface-secondary text-content-secondary hover:text-content hover:bg-surface-secondary/80'
+                ? 'bg-[#1C1F22] text-[#F5F4F0] shadow-xs'
+                : 'bg-[#ECEAE4] text-[#525860] hover:text-[#1C1F22]'
             )}
           >
             {opt.label}

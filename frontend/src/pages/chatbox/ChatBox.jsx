@@ -1092,7 +1092,7 @@ export default function ChatBox() {
               if (isMobileDrawer) setMobileDrawerOpen(false);
               inputRef.current?.focus();
             }}
-            className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+            className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-[8px] bg-[#1C1F22] hover:bg-[#2C3137] text-[#F5F4F0] text-xs font-medium shadow-xs transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             <span>New Chat</span>
@@ -1118,7 +1118,7 @@ export default function ChatBox() {
             onChange={(e) => setHistorySearch(e.target.value)}
             placeholder="Search conversations..."
             aria-label="Search conversations"
-            className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-[#16A34A] focus:bg-white transition-colors"
+            className="w-full pl-8 pr-7 py-1.5 rounded-[7px] bg-[#F5F4F0] border border-[#E2DFD7] text-xs text-[#1C1F22] placeholder:text-[#6E747C] focus:outline-none focus:border-[#1C1F22] focus:bg-[#FFFFFF] transition-colors"
           />
           {historySearch && (
             <button
@@ -1268,7 +1268,7 @@ export default function ChatBox() {
 
       {/* Sidebar Footer: Clear all option when threads exist */}
       {conversations.length > 0 && (
-        <div className="p-2.5 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-400">
+        <div className="p-2.5 border-t border-[#E5E2DA] flex items-center justify-between text-[11px] text-[#6E747C]">
           <span>
             {conversations.length} {conversations.length === 1 ? 'chat' : 'chats'}
           </span>
@@ -1289,14 +1289,14 @@ export default function ChatBox() {
   return (
     <div
       data-testid="copilot-workspace"
-      className="relative flex h-[calc(100vh-112px)] lg:h-[calc(100vh-128px)] min-h-[500px] w-full overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+      className="relative flex h-[calc(100vh-112px)] lg:h-[calc(100vh-128px)] min-h-[500px] w-full overflow-hidden rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] shadow-v2-card font-v2"
     >
       {/* ═══════════ DESKTOP LEFT PANE (260px collapsible) ═══════════ */}
       {desktopSidebarOpen && (
         <aside
           aria-label="Conversation Sidebar"
           data-testid="copilot-desktop-sidebar"
-          className="hidden md:flex w-[260px] flex-shrink-0 flex-col border-r border-slate-200 bg-white h-full overflow-hidden"
+          className="hidden md:flex w-[260px] flex-shrink-0 flex-col border-r border-[#E5E2DA] bg-[#FFFFFF] h-full overflow-hidden"
         >
           {renderConversationSidebarContent(false)}
         </aside>
@@ -1328,9 +1328,9 @@ export default function ChatBox() {
       </AnimatePresence>
 
       {/* ═══════════ RIGHT PANE (MAIN CHAT STAGE) ═══════════ */}
-      <div className="flex-1 flex flex-col min-w-0 h-full bg-slate-50/30">
+      <div className="flex-1 flex flex-col min-w-0 h-full bg-[#F5F4F0]/55">
         {/* Slim 56px Top Header */}
-        <header className="h-14 flex-shrink-0 px-4 border-b border-slate-200 bg-white flex items-center justify-between gap-3">
+        <header className="h-14 flex-shrink-0 px-4 border-b border-[#E5E2DA] bg-[#FFFFFF] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             {/* Desktop sidebar toggle */}
             <button
@@ -1641,8 +1641,8 @@ export default function ChatBox() {
                       className={cn(
                         'p-2 rounded-xl transition-colors cursor-pointer',
                         quickPromptsOpen
-                          ? 'bg-emerald-50 text-[#16A34A]'
-                          : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
+                          ? 'bg-[#ECEAE4] text-[#1C1F22]'
+                          : 'text-[#525860] hover:text-[#1C1F22] hover:bg-[#F5F4F0]'
                       )}
                     >
                       <Zap className="w-4 h-4" />
@@ -1727,7 +1727,7 @@ export default function ChatBox() {
                       onClick={() => handleSend()}
                       disabled={!input.trim() && !pendingAttachment}
                       aria-label="Send message"
-                      className="inline-flex items-center justify-center p-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] disabled:bg-slate-200 disabled:text-slate-400 text-white transition-colors cursor-pointer shadow-xs"
+                      className="inline-flex items-center justify-center p-2 rounded-[8px] bg-[#1C1F22] hover:bg-[#2C3137] disabled:bg-[#ECEAE4] disabled:text-[#8C929B] text-[#F5F4F0] transition-colors cursor-pointer shadow-xs"
                     >
                       <Send className="w-4 h-4" />
                     </button>

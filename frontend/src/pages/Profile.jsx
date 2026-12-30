@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { useToast } from '@/components/ui/Toast';
+import { SettingsSubNav } from '@/components/shared/WorkspaceSubNav';
 import { Loader } from '@/components/ui/Loader';
 
 export default function Profile() {
@@ -92,18 +93,19 @@ export default function Profile() {
   }
 
   return (
-    <div className="space-y-6 max-w-2xl">
+    <div className="space-y-6 max-w-4xl font-v2">
+      <SettingsSubNav />
       <div>
-        <h1 className="text-2xl font-bold text-content">Company Profile Settings</h1>
-        <p className="text-sm text-content-secondary mt-0.5">
+        <h1 className="text-2xl font-semibold text-[#1C1F22]">Company Profile Settings</h1>
+        <p className="text-sm text-[#525860] mt-0.5">
           View and manage details of your transport company tenant account.
         </p>
       </div>
 
       <Card>
-        <div className="flex items-center gap-4 pb-6 mb-6 border-b border-border">
-          <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-emerald-500 to-green-600 flex items-center justify-center shadow-lg shadow-emerald-500/20">
-            <Building2 className="h-7 w-7 text-white" />
+        <div className="flex items-center gap-4 pb-6 mb-6 border-b border-[#E5E2DA]">
+          <div className="w-12 h-12 rounded-[8px] bg-[#1C1F22] flex items-center justify-center">
+            <Building2 className="h-6 w-6 text-[#F5F4F0]" />
           </div>
           <div>
             <h3 className="text-lg font-bold text-content">{companyName || 'Company Account'}</h3>

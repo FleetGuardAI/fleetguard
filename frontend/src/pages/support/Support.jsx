@@ -10,6 +10,7 @@ import { useToast } from '@/components/ui/Toast';
 import { Loader } from '@/components/ui/Loader';
 import { ErrorState } from '@/components/shared/ErrorState';
 import { EmptyState } from '@/components/shared/EmptyState';
+import { SettingsSubNav } from '@/components/shared/WorkspaceSubNav';
 import api from '@/api/client';
 
 export default function Support() {
@@ -223,12 +224,13 @@ export default function Support() {
   ];
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto">
+    <div className="space-y-6 max-w-6xl mx-auto font-v2">
+      <SettingsSubNav />
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-content flex items-center gap-2">
-            <LifeBuoy className="h-6 w-6 text-brand-600" />
+          <h1 className="text-2xl font-semibold text-[#1C1F22] flex items-center gap-2">
+            <LifeBuoy className="h-5 w-5 text-[#1C1F22]" />
             Support Center
           </h1>
           <p className="text-sm text-content-secondary mt-0.5">
