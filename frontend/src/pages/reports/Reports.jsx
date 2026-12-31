@@ -888,8 +888,8 @@ export default function Reports() {
               onRetry={() => fetchOverview()}
             />
           ) : overviewLoading && !overview ? (
-            <div className="bg-white rounded-2xl border border-slate-200 py-20 flex justify-center">
-              <Loader size="lg" text="Computing 18 live fleet KPIs & period comparisons..." />
+            <div className="bg-white rounded-2xl border border-zinc-200/80 flex justify-center">
+              <Loader heavy text="Computing 18 live fleet KPIs & period comparisons..." />
             </div>
           ) : (
             <>

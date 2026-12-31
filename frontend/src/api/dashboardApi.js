@@ -6,13 +6,27 @@ import api from './client';
  * @returns {Promise<object>}
  */
 export async function getDashboardData() {
-  // Do NOT catch errors here. Let them propagate to the UI.
-  const [vehicles, events, expenses, recentActivity] = await Promise.all([
+  const [vehiclesRes, eventsRes, expensesRes, recentRes] = await Promise.allSettled([
     api.vehicles.list(),
     api.events.list(),
     api.expenses.list(),
-    api.expenses.list({ limit: 5 }), // Using expenses as recent activity for now
+    api.expenses.list({ limit: 5 }),
   ]);
+
+  // Only hard-fail if ALL core endpoints failed
+  const allFailed =
+    vehiclesRes.status === 'rejected' &&
+    eventsRes.status === 'rejected' &&
+    expensesRes.status === 'rejected' &&
+    recentRes.status === 'rejected';
+  if (allFailed) {
+    throw vehiclesRes.reason || new Error('Unable to load dashboard data.');
+  }
+
+  const vehicles = vehiclesRes.status === 'fulfilled' && Array.isArray(vehiclesRes.value) ? vehiclesRes.value : [];
+  const events = eventsRes.status === 'fulfilled' && Array.isArray(eventsRes.value) ? eventsRes.value : [];
+  const expenses = expensesRes.status === 'fulfilled' && Array.isArray(expensesRes.value) ? expensesRes.value : [];
+  const recentActivity = recentRes.status === 'fulfilled' && Array.isArray(recentRes.value) ? recentRes.value : [];
 
   const activeTrucks = (vehicles || []).filter(v => v.status === 'ACTIVE').length;
   const pendingApprovals = (events || []).filter(e => e.status === 'PENDING').length;

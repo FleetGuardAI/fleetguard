@@ -577,8 +577,24 @@ async def get_maintenance_analytics(
     base_filters = [MaintenanceRecord.company_id == company_id]
     if vehicle_id:
         base_filters.append(MaintenanceRecord.vehicle_id == vehicle_id)
-    if category and category.upper() != "ALL":
-        base_filters.append(MaintenanceRecord.category == MaintenanceCategory(category.upper()))
+    if category and category.strip().upper() != "ALL":
+        try:
+            base_filters.append(MaintenanceRecord.category == MaintenanceCategory(category.strip().upper()))
+        except ValueError:
+            pass
+
+    if start_date is not None:
+        start_date = (
+            start_date.replace(tzinfo=timezone.utc)
+            if start_date.tzinfo is None
+            else start_date.astimezone(timezone.utc)
+        )
+    if end_date is not None:
+        end_date = (
+            end_date.replace(tzinfo=timezone.utc)
+            if end_date.tzinfo is None
+            else end_date.astimezone(timezone.utc)
+        )
 
     completed_filters = list(base_filters) + [MaintenanceRecord.status == MaintenanceStatus.COMPLETED]
     if start_date:

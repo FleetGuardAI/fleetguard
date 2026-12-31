@@ -20,13 +20,19 @@ export function SubscriptionProvider({ children }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const refreshSubscription = useCallback(async () => {
-    if (!user || user.role === 'DRIVER' || user.user_type === 'DRIVER') {
+  const userId = user?.id ?? null;
+  const isDriver = user?.role === 'DRIVER' || user?.user_type === 'DRIVER';
+
+  const refreshSubscription = useCallback(async (opts = {}) => {
+    if (!userId || isDriver) {
       setSubscription(null);
       setLoading(false);
       return null;
     }
-    setLoading(true);
+    // Only show loading flag on initial cold fetch when no subscription is cached yet
+    if (!opts.silent) {
+      setLoading((prev) => (prev ? prev : false));
+    }
     setError(null);
     try {
       const data = await getMySubscription();
@@ -34,22 +40,21 @@ export function SubscriptionProvider({ children }) {
       return data || null;
     } catch (err) {
       setError(err);
-      setSubscription(null);
       return null;
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [userId, isDriver]);
 
   useEffect(() => {
     if (authLoading) return;
-    if (!user || user.role === 'DRIVER' || user.user_type === 'DRIVER') {
+    if (!userId || isDriver) {
       setSubscription(null);
       setLoading(false);
       return;
     }
-    refreshSubscription();
-  }, [authLoading, user, refreshSubscription]);
+    refreshSubscription({ silent: true });
+  }, [authLoading, userId, isDriver, refreshSubscription]);
 
   const effectiveStatus = String(subscription?.effective_status || '').toUpperCase();
   const isSuspended = effectiveStatus === 'SUSPENDED';

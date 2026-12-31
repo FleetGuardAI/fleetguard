@@ -359,7 +359,6 @@ export default function DashboardOverview() {
     } catch (e) {
       console.error('[Dashboard] Failed to load real data:', e);
       setFetchError(e.message || 'Unable to load dashboard data. Check network connection.');
-      error(e.message || 'Unable to load dashboard data.');
     } finally {
       setLoading(false);
       setRefreshing(false);

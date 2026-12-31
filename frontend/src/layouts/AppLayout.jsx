@@ -302,11 +302,15 @@ function AppLayoutShell() {
     }
   };
 
-  // Only render a full-viewport loader on the initial cold auth boot
+  // Only render a full-viewport TruckLoader on the initial cold auth boot
   if (authChecking) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[#F5F4F0] text-[#1C1F22]">
-        <TruckLoader message="Preparing your fleet workspace..." subtext="Verifying session securely" />
+        <TruckLoader
+          message="Preparing your fleet workspace..."
+          subtext="Verifying session securely"
+          fullHeight
+        />
       </div>
     );
   }
@@ -537,21 +541,22 @@ function AppLayoutShell() {
           )}
         >
           <SubscriptionWorkspaceBanner />
-          {subLoading ? (
-            <div className="flex items-center justify-center py-24 min-h-[360px]">
-              <TruckLoader message="Loading workspace..." />
-            </div>
-          ) : (
-            <Suspense
-              fallback={
-                <div className="flex items-center justify-center py-24 min-h-[360px]">
-                  <TruckLoader message="Loading view..." />
+          <Suspense
+            fallback={
+              <div className="space-y-4 py-4 animate-pulse" aria-label="Loading page">
+                <div className="h-7 w-48 rounded-lg bg-zinc-200/70" />
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="h-24 rounded-2xl bg-zinc-200/60" />
+                  <div className="h-24 rounded-2xl bg-zinc-200/60" />
+                  <div className="h-24 rounded-2xl bg-zinc-200/60" />
+                  <div className="h-24 rounded-2xl bg-zinc-200/60" />
                 </div>
-              }
-            >
-              <Outlet />
-            </Suspense>
-          )}
+                <div className="h-64 rounded-2xl bg-zinc-200/50" />
+              </div>
+            }
+          >
+            <Outlet />
+          </Suspense>
         </main>
         {hasFeature('gps_tracking') && <PersistentFleetMapLayer />}
       </div>
