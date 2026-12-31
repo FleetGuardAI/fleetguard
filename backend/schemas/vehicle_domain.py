@@ -3,9 +3,9 @@ FleetGuard — Vehicle Domain Schemas
 Defines value objects for vehicle operations and read-models for API responses.
 """
 
-from typing import Optional, Union, List
+from typing import Optional, Union, List, Literal
 from datetime import datetime, date
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, Field, field_serializer, field_validator
 from models.vehicle_domain import VehicleStatus
 
 
@@ -17,14 +17,19 @@ class VehicleResponse(BaseModel):
     id: int
     registration_number: str
     vin: Optional[str] = None
+    chassis_number: Optional[str] = None
     engine_number: Optional[str] = None
     make: Optional[str] = "Unknown"
     model: Optional[str] = None
     year: Optional[int] = None
     tank_capacity: Optional[float] = 400.0
     fuel_type: Optional[str] = "DIESEL"
+    vehicle_type: Optional[str] = None
     current_odometer: Optional[float] = 0.0
+    current_odometer_km: Optional[float] = None
+    expected_mileage_kmpl: Optional[float] = None
     status: VehicleStatus
+    ownership_type: Optional[str] = "OWNED"
     ownership_info: Optional[str] = None
     origin_type: Optional[str] = None
     origin_id: Optional[str] = None
@@ -103,8 +108,20 @@ class VehicleCreate(BaseModel):
     model: Optional[str] = None
     year: Optional[int] = None
     vin: Optional[str] = None
+    chassis_number: Optional[str] = None
     engine_number: Optional[str] = None
+    fuel_type: Optional[str] = "DIESEL"
+    vehicle_type: Optional[str] = None
     tank_capacity: Optional[float] = 400.0
+    expected_mileage_kmpl: Optional[float] = Field(None, ge=0)
+    current_odometer_km: Optional[float] = Field(None, ge=0)
+    ownership_type: Optional[Literal["OWNED", "ATTACHED"]] = "OWNED"
+    insurance_expiry: Optional[date] = None
+    fitness_expiry: Optional[date] = None
+    puc_expiry: Optional[date] = None
+    permit_expiry: Optional[date] = None
+    rc_staged_upload_id: Optional[str] = None
+    staged_upload_id: Optional[str] = None
     vehicle_class: Optional[str] = None
     payload_capacity_tonnes: Optional[float] = None
     gross_vehicle_weight_tonnes: Optional[float] = None
@@ -112,6 +129,18 @@ class VehicleCreate(BaseModel):
     body_type: Optional[str] = None
     temperature_controlled: Optional[bool] = False
     hazardous_certified: Optional[bool] = False
+
+    @field_validator("ownership_type", mode="before")
+    @classmethod
+    def _normalize_ownership_type(cls, v):
+        if v is None or str(v).strip() == "":
+            return "OWNED"
+        up = str(v).strip().upper()
+        if up in ("ATTACHED", "MARKET", "ATTACHED / MARKET"):
+            return "ATTACHED"
+        if up == "OWNED":
+            return "OWNED"
+        raise ValueError("ownership_type must be 'OWNED' or 'ATTACHED'")
 
 
 class VehicleRegistered(BaseModel):
@@ -126,8 +155,21 @@ class VehicleUpdated(BaseModel):
     make: Optional[str] = None
     model: Optional[str] = None
     year: Optional[int] = None
+    chassis_number: Optional[str] = None
+    engine_number: Optional[str] = None
+    fuel_type: Optional[str] = None
+    vehicle_type: Optional[str] = None
     tank_capacity: Optional[float] = None
+    expected_mileage_kmpl: Optional[float] = Field(None, ge=0)
+    current_odometer_km: Optional[float] = Field(None, ge=0)
+    ownership_type: Optional[Literal["OWNED", "ATTACHED"]] = None
     ownership_info: Optional[str] = None
+    insurance_expiry: Optional[date] = None
+    fitness_expiry: Optional[date] = None
+    puc_expiry: Optional[date] = None
+    permit_expiry: Optional[date] = None
+    rc_staged_upload_id: Optional[str] = None
+    staged_upload_id: Optional[str] = None
     driver_id: Optional[int] = None
     status: Optional[VehicleStatus] = None
     vehicle_class: Optional[str] = None
@@ -137,6 +179,18 @@ class VehicleUpdated(BaseModel):
     body_type: Optional[str] = None
     temperature_controlled: Optional[bool] = None
     hazardous_certified: Optional[bool] = None
+
+    @field_validator("ownership_type", mode="before")
+    @classmethod
+    def _normalize_update_ownership_type(cls, v):
+        if v is None or str(v).strip() == "":
+            return None
+        up = str(v).strip().upper()
+        if up in ("ATTACHED", "MARKET", "ATTACHED / MARKET"):
+            return "ATTACHED"
+        if up == "OWNED":
+            return "OWNED"
+        raise ValueError("ownership_type must be 'OWNED' or 'ATTACHED'")
 
 
 class VehicleStatusChanged(BaseModel):

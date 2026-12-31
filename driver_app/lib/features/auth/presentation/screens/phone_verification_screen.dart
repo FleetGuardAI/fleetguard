@@ -10,9 +10,15 @@ import '../../../../core/utils/validators.dart';
 import '../../data/auth_repository.dart';
 
 class PhoneVerificationScreen extends ConsumerStatefulWidget {
-  const PhoneVerificationScreen({super.key, this.companyName, this.inviteToken});
+  const PhoneVerificationScreen({
+    super.key,
+    this.companyName,
+    this.inviteToken,
+    this.inviteCode,
+  });
   final String? companyName;
   final String? inviteToken;
+  final String? inviteCode;
 
   @override
   ConsumerState<PhoneVerificationScreen> createState() => _PhoneVerificationScreenState();
@@ -44,17 +50,27 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
     try {
       final repo = ref.read(authRepositoryProvider);
       final phone = _normalizedPhone();
-      final response = await repo.verifyOtp(
-        phone,
-        _reqId ?? 'widget-req',
-        _otpController.text.trim(),
-        widget.inviteToken,
-      );
+      final isShortInvite = widget.inviteCode != null && widget.inviteCode!.trim().isNotEmpty;
+      final response = isShortInvite
+          ? await repo.acceptDriverInvite(
+              inviteCode: widget.inviteCode!.trim(),
+              phoneNumber: phone,
+              reqId: _reqId ?? 'widget-req',
+              otpCode: _otpController.text.trim(),
+            )
+          : await repo.verifyOtp(
+              phone,
+              _reqId ?? 'widget-req',
+              _otpController.text.trim(),
+              widget.inviteToken,
+            );
 
       final isMismatch = response['is_fleet_mismatch'] == true;
       final driverStatus = response['driver_status']?.toString();
       final verificationStatus = response['verification_status']?.toString();
-      final targetCompName = response['target_company_name']?.toString() ?? widget.companyName;
+      final onboardingState = response['onboarding_state']?.toString();
+      final targetCompName =
+          response['org_name']?.toString() ?? response['target_company_name']?.toString() ?? widget.companyName;
       final currentCompName = response['current_company_name']?.toString();
 
       await SecureStorage.setPhoneNumber(phone);
@@ -130,7 +146,9 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
       }
 
       // Rule: Registration or pending states
-      if (response['is_new_driver'] == true || verificationStatus == 'PENDING_DOCUMENTS') {
+      if (isShortInvite && (onboardingState == 'PENDING_KYC' || verificationStatus == 'PENDING_DOCUMENTS')) {
+        context.go('/auth/documents');
+      } else if (response['is_new_driver'] == true || verificationStatus == 'PENDING_DOCUMENTS') {
         context.go('/auth/profile');
       } else if (verificationStatus == 'PENDING_APPROVAL') {
         context.go('/auth/pending-approval');
@@ -415,7 +433,9 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
                       ),
                     ),
                   ],
-                  if (!_otpSent && widget.inviteToken == null) ...[
+                  if (!_otpSent &&
+                      (widget.inviteToken == null || widget.inviteToken!.isEmpty) &&
+                      (widget.inviteCode == null || widget.inviteCode!.isEmpty)) ...[
                     const SizedBox(height: 24),
                     const Divider(),
                     const SizedBox(height: 16),

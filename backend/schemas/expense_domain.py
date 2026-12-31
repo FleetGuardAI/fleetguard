@@ -114,6 +114,8 @@ class ExpenseCreateRequest(BaseModel):
     # Receipts and OCR
     receipt_reference: Optional[str] = None
     receipt_url: Optional[str] = None
+    receipt_staged_upload_id: Optional[str] = None
+    staged_upload_id: Optional[str] = None
     ocr_data: Optional[Dict[str, Any]] = None
     
     # Category Specific

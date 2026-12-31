@@ -1124,6 +1124,54 @@ async def list_documents(
 
 
 @router.post(
+    "/stage",
+    response_model=Dict[str, Any],
+    summary="Stage a compliance/document upload for two-step save & linking",
+)
+@limiter.limit("30/minute")
+async def stage_document_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    doc_category: str = Form("COMPLIANCE"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Upload a compliance/document photo or PDF into `staging/{org_id}/` and
+    return `{upload_id, preview_url, storage_path, expires_at}` for atomic linking on save.
+    """
+    if not current_user.company_id:
+        raise HTTPException(status_code=403, detail="User is not associated with a company")
+    if not file.filename:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please upload a valid document image or PDF.",
+        )
+
+    content_type = (file.content_type or "image/jpeg").lower()
+    if not (content_type.startswith("image/") or content_type == "application/pdf"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only image or PDF files are supported.",
+        )
+
+    content = await read_bounded_file(file, MAX_OCR_FILE_SIZE_BYTES)
+    from services.document_link_service import stage_ocr_upload
+
+    staged = await stage_ocr_upload(
+        db,
+        org_id=current_user.company_id,
+        user_id=current_user.id,
+        doc_category=doc_category.strip().upper() or "COMPLIANCE",
+        file_bytes=content,
+        mime_type=content_type,
+        ocr_payload={"filename": file.filename},
+    )
+    await db.commit()
+    return staged
+
+
+@router.post(
     "/ocr/license",
     response_model=Dict[str, Any],
     summary="OCR for Driver License",
@@ -1132,11 +1180,17 @@ async def list_documents(
 async def ocr_driver_license(
     request: Request,
     file: UploadFile = File(...),
+    doc_category: str = Query("DL", description="DL or AADHAAR"),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    OCR endpoint that takes an image and returns structured driver license data.
+    OCR endpoint that takes an image, stages it in Supabase Storage,
+    and returns structured driver license/KYC data plus upload_id.
     """
+    if not current_user.company_id:
+        raise HTTPException(status_code=403, detail="User is not associated with a company")
+
     if not file.filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1169,33 +1223,47 @@ async def ocr_driver_license(
     text = result.text or ""
     fields = result.extracted_fields
 
+    extracted_payload = {
+        "name": fields.get("FirstName", "") + " " + fields.get("LastName", "") if fields.get("FirstName") or fields.get("LastName") else None,
+        "license_number": fields.get("DocumentNumber"),
+        "date_of_birth": fields.get("DateOfBirth"),
+        "valid_until": fields.get("DateOfExpiration"),
+        "vehicle_class": fields.get("VehicleClass"),
+    }
+
     from services.ai_extraction_service import ai_extractor
     if ai_extractor.is_available:
         try:
             ai_data = await ai_extractor.extract_license_data(text)
             if ai_data.get("name") or ai_data.get("license_number"):
-                return {
-                    "status": "success",
-                    "data": {
-                        "name": ai_data.get("name"),
-                        "license_number": ai_data.get("license_number"),
-                        "date_of_birth": ai_data.get("date_of_birth"),
-                        "valid_until": ai_data.get("valid_until"),
-                        "vehicle_class": ai_data.get("vehicle_class"),
-                    }
+                extracted_payload = {
+                    "name": ai_data.get("name"),
+                    "license_number": ai_data.get("license_number"),
+                    "date_of_birth": ai_data.get("date_of_birth"),
+                    "valid_until": ai_data.get("valid_until"),
+                    "vehicle_class": ai_data.get("vehicle_class"),
                 }
         except Exception as e:
             logger.error(f"AI Extraction failed, falling back to basic fields: {e}")
 
+    from services.document_link_service import stage_ocr_upload
+    norm_cat = "AADHAAR" if doc_category.strip().upper() == "AADHAAR" else "DL"
+    staged = await stage_ocr_upload(
+        db,
+        org_id=current_user.company_id,
+        user_id=current_user.id,
+        doc_category=norm_cat,
+        file_bytes=content,
+        mime_type=file.content_type or "image/jpeg",
+        ocr_payload=extracted_payload,
+    )
+    await db.commit()
+
     return {
         "status": "success",
-        "data": {
-            "name": fields.get("FirstName", "") + " " + fields.get("LastName", "") if fields.get("FirstName") or fields.get("LastName") else None,
-            "license_number": fields.get("DocumentNumber"),
-            "date_of_birth": fields.get("DateOfBirth"),
-            "valid_until": fields.get("DateOfExpiration"),
-            "vehicle_class": fields.get("VehicleClass"),
-        }
+        "upload_id": staged["upload_id"],
+        "preview_url": staged["preview_url"],
+        "data": extracted_payload,
     }
 
 @router.post(
@@ -1207,11 +1275,16 @@ async def ocr_driver_license(
 async def ocr_vehicle_rc(
     request: Request,
     file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    OCR endpoint that takes an image and returns structured vehicle RC data.
+    OCR endpoint that takes an RC image, stages it in Supabase Storage,
+    and returns structured vehicle RC data plus upload_id.
     """
+    if not current_user.company_id:
+        raise HTTPException(status_code=403, detail="User is not associated with a company")
+
     if not file.filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1251,6 +1324,7 @@ async def ocr_vehicle_rc(
     
     # Try AI Extraction first!
     from services.ai_extraction_service import ai_extractor
+    from services.document_link_service import stage_ocr_upload
     if ai_extractor.is_available:
         try:
             ai_data = await ai_extractor.extract_rc_data(text)
@@ -1263,16 +1337,31 @@ async def ocr_vehicle_rc(
                 gvw_val = ai_data.get("gvw")
                 if gvw_val and isinstance(gvw_val, str):
                     ai_data["gvw"] = re.sub(r'[^\d]', '', gvw_val)
-                    
+                ai_payload = {
+                    "registration_number": ai_data.get("registration_number"),
+                    "manufacturer": ai_data.get("manufacturer"),
+                    "model": ai_data.get("model"),
+                    "fuel_type": ai_data.get("fuel_type"),
+                    "gvw": ai_data.get("gvw"),
+                    "chassis_number": ai_data.get("chassis_number"),
+                    "engine_number": ai_data.get("engine_number"),
+                    "year": ai_data.get("year"),
+                }
+                staged = await stage_ocr_upload(
+                    db,
+                    org_id=current_user.company_id,
+                    user_id=current_user.id,
+                    doc_category="RC",
+                    file_bytes=content,
+                    mime_type=file.content_type or "image/jpeg",
+                    ocr_payload=ai_payload,
+                )
+                await db.commit()
                 return {
                     "status": "success",
-                    "data": {
-                        "registration_number": ai_data.get("registration_number"),
-                        "manufacturer": ai_data.get("manufacturer"),
-                        "model": ai_data.get("model"),
-                        "fuel_type": ai_data.get("fuel_type"),
-                        "gvw": ai_data.get("gvw")
-                    }
+                    "upload_id": staged["upload_id"],
+                    "preview_url": staged["preview_url"],
+                    "data": ai_payload,
                 }
         except Exception as e:
             logger.error(f"AI Extraction failed, falling back to Regex: {e}")
@@ -1363,20 +1452,42 @@ async def ocr_vehicle_rc(
     gvw = extract_regex(r'(?:GVW|G\.?V\.?W\.?|Gross\s*Veh[\.\w]*\s*Wt[\.\w]*|Gross\s*Vehicle\s*Weight|Unladen\s*Weight|U\.?L\.?W\.?|Unladen|R\.?L\.?W\.?|Reg[\.\w]*\s*Laden\s*Wt[\.\w]*|Laden\s*Weight)(?:\s*\([A-Za-z\s]+\))?[\s:\-]*([0-9,]{3,7})', text)
     if gvw:
         extracted_data["gvw"] = gvw.replace(',', '')
+
+    chassis = extract_regex(r'(?:CHASSIS\s*NO\.?|CH\.?\s*NO\.?|VIN)[\s:\-]*([A-Z0-9]{6,25})', text)
+    if chassis and not is_invalid_value(chassis):
+        extracted_data["chassis_number"] = chassis.upper()
+
+    engine = extract_regex(r'(?:ENGINE\s*NO\.?|ENG\.?\s*NO\.?)[\s:\-]*([A-Z0-9]{5,25})', text)
+    if engine and not is_invalid_value(engine):
+        extracted_data["engine_number"] = engine.upper()
+
+    year_match = extract_regex(r'(?:MFG\.?\s*(?:YR|YEAR)|MANUF\.?\s*YEAR|MODEL\s*YEAR|REGN\.?\s*DATE)[\s:\-]*((?:19|20)\d{2})', text)
+    if year_match:
+        try:
+            extracted_data["year"] = int(year_match)
+        except ValueError:
+            pass
     
     # Check if we actually extracted meaningful data
     has_meaningful_data = any(v is not None and v != "" for v in extracted_data.values())
-    
-    if not has_meaningful_data:
-        # Signal to the frontend that OCR succeeded but no usable fields were found
-        return {
-            "status": "success",
-            "data": {}
-        }
+    final_data = extracted_data if has_meaningful_data else {}
+
+    staged = await stage_ocr_upload(
+        db,
+        org_id=current_user.company_id,
+        user_id=current_user.id,
+        doc_category="RC",
+        file_bytes=content,
+        mime_type=file.content_type or "image/jpeg",
+        ocr_payload=final_data,
+    )
+    await db.commit()
 
     return {
         "status": "success",
-        "data": extracted_data
+        "upload_id": staged["upload_id"],
+        "preview_url": staged["preview_url"],
+        "data": final_data,
     }
 
 

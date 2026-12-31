@@ -467,6 +467,50 @@ class WhatsAppService:
         )
         return wamid
 
+    async def send_compliance_expiry_alert(
+        self,
+        *,
+        db: AsyncSession,
+        company_id: int,
+        alert_id: str,
+        message_text: str,
+    ) -> Optional[str]:
+        """
+        Send a vehicle compliance expiry/escalation WhatsApp alert when
+        WhatsApp notifications are enabled and owner phone is configured.
+        Gracefully no-ops otherwise and never raises on HTTP/API errors.
+        """
+        if not settings.WHATSAPP_ENABLED:
+            logger.debug("WHATSAPP_ENABLED=False; skipping compliance expiry alert.")
+            return None
+
+        owner_phone = await resolve_company_owner_phone(db, company_id)
+        if not owner_phone:
+            logger.debug(
+                "No valid owner phone configured for company_id=%s; skipping WhatsApp compliance alert.",
+                company_id,
+            )
+            return None
+
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": owner_phone,
+            "type": "text",
+            "text": {"preview_url": False, "body": message_text[:1024]},
+        }
+        wamid, delivery_status = await self._post_message(payload)
+        await self._log_outbound(
+            db=db,
+            company_id=company_id,
+            wamid=wamid,
+            approval_id=f"compliance:{alert_id}",
+            phone_e164=owner_phone,
+            event_type="COMPLIANCE_ALERT_SENT",
+            status=delivery_status,
+        )
+        return wamid
+
     async def send_settlement_slip(
         self,
         owner_phone: Optional[str],

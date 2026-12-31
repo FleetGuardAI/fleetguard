@@ -36,6 +36,10 @@ class Vehicle(Base):
         String(50), unique=True, nullable=True, index=True,
         comment="Vehicle Identification Number / Chassis Number"
     )
+    chassis_number: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True,
+        comment="Chassis Number from RC"
+    )
     engine_number: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True,
         comment="Engine Number"
@@ -81,6 +85,8 @@ class Vehicle(Base):
     )
     
     current_odometer: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    current_odometer_km: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    expected_mileage_kmpl: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     maintenance_interval_km: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     maintenance_interval_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -98,6 +104,10 @@ class Vehicle(Base):
     ownership_info: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True,
         comment="Details about ownership (Leased, Owned, etc.)"
+    )
+    ownership_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="OWNED", server_default="OWNED",
+        comment="OWNED or ATTACHED"
     )
     
     # --- Traceability ---

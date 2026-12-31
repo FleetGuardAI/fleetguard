@@ -69,6 +69,8 @@ from models.outbox_event import OutboxEvent, OutboxStatus
 
 # --- Document Intelligence ---
 from models.document import Document, DocumentExpiryConfig, DocumentExpiryAlert
+from models.compliance_alert import ComplianceAlert
+from models.staged_upload import StagedUpload
 from models.permit_entity import PermitEntity
 
 # --- FIE ---
@@ -80,6 +82,7 @@ from models.fuel_root_cause import FuelRootCauseAnalysis, FuelRootCauseEvidence
 
 # --- Driver App Models ---
 from models.fleet_invite import FleetInvite
+from models.driver_invite import DriverInvite
 from models.driver_fleet_transfer import DriverFleetTransfer, TransferStatus
 from models.location_tracking import DriverLocation, LocationAlert
 from models.geocode_cache import GeocodeCache
@@ -182,6 +185,7 @@ __all__ = [
     "OutboxStatus",
     # Document Intelligence
     "Document",
+    "StagedUpload",
     # FIE
     "DerivedFuelMetric",
     "EntityBaseline",
@@ -191,6 +195,7 @@ __all__ = [
     "FuelRootCauseEvidence",
     # Driver App
     "FleetInvite",
+    "DriverInvite",
     "DriverFleetTransfer",
     "TransferStatus",
     "DriverLocation",
@@ -211,6 +216,8 @@ __all__ = [
     "Notification",
     # Document Intelligence
     "Document",
+    "ComplianceAlert",
+    "StagedUpload",
     "DocumentExpiryConfig",
     "DocumentExpiryAlert",
     "PermitEntity",

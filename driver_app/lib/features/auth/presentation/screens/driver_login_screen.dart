@@ -113,14 +113,37 @@ class DriverLoginScreen extends ConsumerWidget {
                     ),
                   ),
 
-                  const SizedBox(height: 40),
+                  const SizedBox(height: 32),
+
+                  // Primary Entry: Join a Fleet (Scan QR / Enter Code)
+                  SizedBox(
+                    height: 54,
+                    child: ElevatedButton.icon(
+                      key: const Key('driver_join_fleet_button'),
+                      onPressed: () => context.push('/auth/qr-scan'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      ),
+                      icon: const Icon(Icons.group_add_rounded),
+                      label: const Text(
+                        'Join a Fleet (Scan QR / Enter Code)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 20),
 
                   // Option 1: Login with QR Code
                   _buildLoginCard(
                     context: context,
                     icon: Icons.qr_code_scanner_rounded,
                     title: 'Login with QR Code',
-                    subtitle: 'Scan the official QR code provided by your fleet manager to verify and login',
+                    subtitle: 'Scan the official QR code or enter your 8-char WhatsApp invite code',
                     badgeText: 'RECOMMENDED',
                     isPrimary: true,
                     onTap: () {

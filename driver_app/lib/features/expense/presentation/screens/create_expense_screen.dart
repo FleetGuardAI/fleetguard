@@ -89,6 +89,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
   File? _receiptImage;
   File? _odometerImage;
   String? _uploadedReceiptUrl;
+  String? _receiptStagedUploadId;
   double? _capturedLat;
   double? _capturedLng;
   DateTime? _capturedAt;
@@ -257,7 +258,11 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
 
       setState(() {
         _isOcrProcessing = false;
-        _uploadedReceiptUrl = ocrResult['receipt_url'] ?? ocrResult['receipt_reference'] ?? ocrResult['signed_url'];
+        _receiptStagedUploadId = ocrResult['upload_id']?.toString();
+        _uploadedReceiptUrl = ocrResult['receipt_url'] ??
+            ocrResult['receipt_reference'] ??
+            ocrResult['preview_url'] ??
+            ocrResult['signed_url'];
 
         final vendor = ocrResult['vendor'] ?? '';
         if (vendor.isNotEmpty && vendor != 'Unknown Vendor') {
@@ -443,6 +448,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
           amount: amount,
           description: _descriptionController.text.isNotEmpty ? _descriptionController.text : title,
           receiptUrl: _uploadedReceiptUrl,
+          receiptStagedUploadId: _receiptStagedUploadId,
           vehicleId: vehicleId,
           tripId: activeTripId,
           fuelQuantityLiters: _category == 'FUEL' ? liters : null,

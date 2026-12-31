@@ -110,7 +110,7 @@ class _PendingApprovalScreenState extends ConsumerState<PendingApprovalScreen> {
     final Color heroColor = (isSuspended || isRejected) ? AppColors.error : AppColors.warning;
     final String titleText = isSuspended
         ? 'Account Suspended'
-        : (isRejected ? 'Verification Rejected' : 'Pending Fleet Approval');
+        : (isRejected ? 'Verification Rejected' : 'Waiting for Owner Approval');
     final String bodyText = isSuspended
         ? 'Your driver access has been suspended by your fleet administrator. Contact your fleet manager for reinstatement.'
         : (isRejected

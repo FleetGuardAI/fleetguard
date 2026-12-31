@@ -59,6 +59,8 @@ class ExpenseCreateRequest(BaseModel):
     description: Optional[str] = None
     receipt_url: Optional[str] = None
     receipt_reference: Optional[str] = None
+    receipt_staged_upload_id: Optional[str] = None
+    staged_upload_id: Optional[str] = None
     vehicle_id: Optional[int] = None
     trip_id: Optional[int] = None
     driver_id: Optional[int] = None  # Ignored for security, identity derived from JWT
@@ -100,6 +102,8 @@ class ExpenseResponse(BaseModel):
 
 
 class OcrExtractResponse(BaseModel):
+    upload_id: Optional[str] = None
+    preview_url: Optional[str] = None
     vendor: str
     gst_number: Optional[str] = None
     date: str
@@ -110,6 +114,8 @@ class OcrExtractResponse(BaseModel):
     fraud_flags: List[str] = []
     receipt_url: Optional[str] = None
     receipt_reference: Optional[str] = None
+    receipt_staged_upload_id: Optional[str] = None
+    staged_upload_id: Optional[str] = None
     signed_url: Optional[str] = None
 
 
@@ -131,7 +137,7 @@ async def process_receipt_ocr(
     content = await read_bounded_file(file, MAX_OCR_FILE_SIZE_BYTES)
     await file.seek(0)
     
-    url = await storage_service.upload_file(file, folder="receipts")
+    url = await storage_service.upload_file(file, folder=f"staging/{current_user.company_id}")
     
     # We use get_ocr_provider which instantiates based on settings.
     # Note: If openai is missing key, main.py injects a warning. For driver_expenses,
@@ -274,7 +280,35 @@ async def process_receipt_ocr(
         url, expires_in=3600, expected_company_id=current_user.company_id
     )
 
+    upload_id_val: Optional[str] = None
+    preview_url_val: Optional[str] = signed_url or url
+    try:
+        from services.document_link_service import stage_ocr_upload
+        staged = await stage_ocr_upload(
+            db,
+            org_id=current_user.company_id,
+            user_id=current_user.id,
+            doc_category="RECEIPT",
+            file_bytes=content,
+            mime_type=file.content_type or "image/jpeg",
+            ocr_payload={
+                "vendor": vendor,
+                "gst_number": gst_number,
+                "date": date,
+                "amount": amount,
+                "category": category,
+            },
+            existing_storage_path=url,
+        )
+        await db.commit()
+        upload_id_val = staged["upload_id"]
+        preview_url_val = staged["preview_url"]
+    except Exception as stage_err:
+        logger.warning(f"Failed to record staged upload metadata: {stage_err}")
+
     return OcrExtractResponse(
+        upload_id=upload_id_val,
+        preview_url=preview_url_val,
         vendor=vendor,
         gst_number=gst_number,
         date=date,
@@ -291,12 +325,13 @@ async def process_receipt_ocr(
 
 def _serialize_driver_expense(exp: Expense, plate: Optional[str], driver_name: Optional[str]) -> CanonicalExpenseResponse:
     signed_url = None
-    if exp.receipt_reference:
-        if exp.receipt_reference.startswith("http://") or exp.receipt_reference.startswith("https://"):
-            signed_url = exp.receipt_reference
-        elif not exp.receipt_reference.startswith("data:"):
+    ref = exp.receipt_reference or exp.receipt_url
+    if ref:
+        if ref.startswith("http://") or ref.startswith("https://"):
+            signed_url = ref
+        elif not ref.startswith("data:"):
             signed_url = storage_service.create_signed_url(
-                exp.receipt_reference, expected_company_id=exp.company_id
+                ref, expected_company_id=exp.company_id
             )
     return CanonicalExpenseResponse(
         id=exp.id,
@@ -455,6 +490,7 @@ async def create_expense(
         expense_date=occurred_at,
         description=payload.description or payload.title,
         receipt_reference=receipt_ref,
+        receipt_url=receipt_ref,
         vehicle_id=resolved_vehicle_id,
         driver_id=target_driver.id,
         company_id=target_driver.company_id,
@@ -474,6 +510,20 @@ async def create_expense(
 
     db.add(expense)
     await db.flush()
+
+    staged_id = payload.receipt_staged_upload_id or payload.staged_upload_id
+    if staged_id:
+        from services.document_link_service import promote_staged_upload
+        await promote_staged_upload(
+            db,
+            org_id=target_driver.company_id,
+            upload_id=staged_id,
+            entity_type="EXPENSE",
+            entity_id=expense.id,
+            doc_type="RECEIPT",
+            trip_id=expense.trip_id,
+            uploaded_by=f"driver_{target_driver.id}",
+        )
 
     driver_name = getattr(target_driver, "name", None) or "Driver"
     await emit_realtime_notification(

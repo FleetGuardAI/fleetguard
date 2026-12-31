@@ -126,6 +126,7 @@ class Expense(Base):
     
     # Supporting Document & OCR Reference
     receipt_reference: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    receipt_url: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     ocr_data: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, comment="Full structured OCR extraction details")
     
     # Category Specific Detail Attributes

@@ -677,6 +677,82 @@ class StorageService:
         )
         return object_path
 
+    async def upload_bytes_to_exact_path(
+        self,
+        data: bytes,
+        object_path: str,
+        content_type: str = "application/octet-stream",
+        expected_company_id: Optional[int] = None,
+    ) -> Tuple[str, int, str, str]:
+        """
+        Validate, sanitize, and upload raw bytes to a caller-controlled safe path
+        (e.g. `staging/{org_id}/{upload_id}.{ext}`).
+        Returns (final_path, size_bytes, detected_mime, sha256_hex).
+        """
+        if not self._is_valid_storage_path(object_path, expected_company_id=expected_company_id):
+            raise HTTPException(status_code=400, detail="Invalid or cross-tenant storage path.")
+        sanitized_content, detected_mime = self._validate_and_sanitize(data, content_type)
+        safe_ext = MIME_TO_EXT[detected_mime]
+        base, cur_ext = os.path.splitext(object_path.strip())
+        final_path = f"{base}{safe_ext}" if cur_ext.lower() != safe_ext else object_path.strip()
+        sha256_hex = hashlib.sha256(sanitized_content).hexdigest()
+        size_bytes = len(sanitized_content)
+
+        try:
+            import asyncio
+            await asyncio.to_thread(
+                self.supabase.storage.from_(self.bucket).upload,
+                file=sanitized_content,
+                path=final_path,
+                file_options={"content-type": detected_mime},
+            )
+            logger.info(f"Bytes stored in Supabase: {final_path} ({size_bytes} bytes)")
+            return final_path, size_bytes, detected_mime, sha256_hex
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to upload bytes to exact path {final_path}: {e}")
+            raise HTTPException(status_code=503, detail="Document storage temporarily unavailable. Please retry.")
+
+    async def move_object(
+        self,
+        source_path: str,
+        dest_path: str,
+        expected_company_id: Optional[int] = None,
+    ) -> str:
+        """
+        Move an object from `source_path` to `dest_path` in Supabase Storage
+        (copy + remove), enforcing safe path and tenant checks.
+        """
+        if not self._is_valid_storage_path(source_path, expected_company_id=expected_company_id):
+            raise HTTPException(status_code=403, detail="Invalid or cross-tenant source storage path.")
+        if not self._is_valid_storage_path(dest_path, expected_company_id=expected_company_id):
+            raise HTTPException(status_code=403, detail="Invalid or cross-tenant destination storage path.")
+        clean_src = source_path.strip()
+        clean_dst = dest_path.strip()
+        if clean_src == clean_dst:
+            return clean_dst
+
+        import asyncio
+        try:
+            await asyncio.to_thread(
+                self.supabase.storage.from_(self.bucket).copy,
+                clean_src,
+                clean_dst,
+            )
+        except Exception:
+            raw_bytes = await self.download_bytes_async(clean_src, expected_company_id=expected_company_id)
+            mime_guess = detect_mime_from_content(raw_bytes) or "application/octet-stream"
+            await asyncio.to_thread(
+                self.supabase.storage.from_(self.bucket).upload,
+                file=raw_bytes,
+                path=clean_dst,
+                file_options={"content-type": mime_guess},
+            )
+
+        await self.delete_file(clean_src)
+        return clean_dst
+
     def download_bytes(
         self,
         object_path: str,

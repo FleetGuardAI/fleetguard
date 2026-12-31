@@ -347,6 +347,226 @@ async def test_rls_no_context_bleed_across_pooled_connections(pg_rls_env):
         assert (await sess_clean.execute(text("SELECT id FROM expenses"))).scalars().all() == []
 
 
+@pytest.mark.postgres_rls
+@pytest.mark.asyncio
+async def test_rls_driver_invites_isolated_by_org_id(pg_rls_env):
+    """driver_invites enforces strict org_id RLS isolation and fails closed when unset."""
+    inv_a_id = str(uuid.uuid4())
+    inv_b_id = str(uuid.uuid4())
+    code_a = f"RLSA{pg_rls_env.uid[:4].upper()}"
+    code_b = f"RLSB{pg_rls_env.uid[:4].upper()}"
+
+    async with pg_rls_env.owner_session_factory() as setup_sess:
+        for cid, iid, code in (
+            (pg_rls_env.comp_a_id, inv_a_id, code_a),
+            (pg_rls_env.comp_b_id, inv_b_id, code_b),
+        ):
+            await setup_sess.execute(
+                text("SELECT set_config('app.current_company_id', :cid, true)"),
+                {"cid": str(cid)},
+            )
+            await setup_sess.execute(
+                text(
+                    "INSERT INTO driver_invites "
+                    "(id, org_id, invite_code, token_hash, max_uses, uses_count, expires_at) "
+                    "VALUES (:id, :org_id, :code, 'rls_hash', 1, 0, NOW() + INTERVAL '1 day')"
+                ),
+                {"id": iid, "org_id": cid, "code": code},
+            )
+        await setup_sess.commit()
+
+    try:
+        # 1. Unset app.current_company_id returns 0 rows
+        async with pg_rls_env.session_factory() as sess_unset:
+            await _switch_to_non_owner_if_needed(sess_unset, pg_rls_env.use_set_role)
+            rows = (await sess_unset.execute(text("SELECT invite_code FROM driver_invites"))).scalars().all()
+            assert rows == []
+
+        # 2. Scoped to Tenant A sees only Tenant A invite and rejects cross-org insert
+        async with pg_rls_env.session_factory() as sess_a:
+            sess_a.info["company_id"] = pg_rls_env.comp_a_id
+            await _switch_to_non_owner_if_needed(sess_a, pg_rls_env.use_set_role)
+            rows_a = (await sess_a.execute(text("SELECT invite_code FROM driver_invites"))).scalars().all()
+            assert rows_a == [code_a]
+
+            with pytest.raises(ProgrammingError):
+                await sess_a.execute(
+                    text(
+                        "INSERT INTO driver_invites "
+                        "(id, org_id, invite_code, token_hash, max_uses, uses_count, expires_at) "
+                        "VALUES (:id, :org_id, :code, 'forged', 1, 0, NOW() + INTERVAL '1 day')"
+                    ),
+                    {
+                        "id": str(uuid.uuid4()),
+                        "org_id": pg_rls_env.comp_b_id,
+                        "code": f"FORG{pg_rls_env.uid[:4].upper()}",
+                    },
+                )
+            await sess_a.rollback()
+    finally:
+        async with pg_rls_env.owner_session_factory() as cleanup:
+            for cid in (pg_rls_env.comp_a_id, pg_rls_env.comp_b_id):
+                await cleanup.execute(
+                    text("SELECT set_config('app.current_company_id', :cid, true)"),
+                    {"cid": str(cid)},
+                )
+                await cleanup.execute(
+                    text("DELETE FROM driver_invites WHERE org_id = :cid"),
+                    {"cid": cid},
+                )
+            await cleanup.commit()
+
+
+@pytest.mark.postgres_rls
+@pytest.mark.asyncio
+async def test_rls_staged_uploads_isolated_by_org_id(pg_rls_env):
+    """staged_uploads enforces strict org_id RLS isolation and fails closed when unset."""
+    su_a_id = str(uuid.uuid4())
+    su_b_id = str(uuid.uuid4())
+
+    async with pg_rls_env.owner_session_factory() as setup_sess:
+        for cid, su_id in (
+            (pg_rls_env.comp_a_id, su_a_id),
+            (pg_rls_env.comp_b_id, su_b_id),
+        ):
+            await setup_sess.execute(
+                text("SELECT set_config('app.current_company_id', :cid, true)"),
+                {"cid": str(cid)},
+            )
+            await setup_sess.execute(
+                text(
+                    "INSERT INTO staged_uploads "
+                    "(id, org_id, doc_category, storage_path, mime_type, file_size_bytes, status, expires_at) "
+                    "VALUES (:id, :org_id, 'RC', :path, 'image/jpeg', 128, 'STAGED', NOW() + INTERVAL '1 day')"
+                ),
+                {"id": su_id, "org_id": cid, "path": f"staging/{cid}/{su_id}.jpg"},
+            )
+        await setup_sess.commit()
+
+    try:
+        async with pg_rls_env.session_factory() as sess_unset:
+            await _switch_to_non_owner_if_needed(sess_unset, pg_rls_env.use_set_role)
+            rows = (await sess_unset.execute(text("SELECT id FROM staged_uploads"))).scalars().all()
+            assert rows == []
+
+        async with pg_rls_env.session_factory() as sess_a:
+            sess_a.info["company_id"] = pg_rls_env.comp_a_id
+            await _switch_to_non_owner_if_needed(sess_a, pg_rls_env.use_set_role)
+            rows_a = [str(r) for r in (await sess_a.execute(text("SELECT id FROM staged_uploads"))).scalars().all()]
+            assert rows_a == [su_a_id]
+
+            with pytest.raises(ProgrammingError):
+                await sess_a.execute(
+                    text(
+                        "INSERT INTO staged_uploads "
+                        "(id, org_id, doc_category, storage_path, mime_type, file_size_bytes, status, expires_at) "
+                        "VALUES (:id, :org_id, 'RC', 'staging/forged.jpg', 'image/jpeg', 128, 'STAGED', NOW() + INTERVAL '1 day')"
+                    ),
+                    {"id": str(uuid.uuid4()), "org_id": pg_rls_env.comp_b_id},
+                )
+            await sess_a.rollback()
+    finally:
+        async with pg_rls_env.owner_session_factory() as cleanup:
+            for cid in (pg_rls_env.comp_a_id, pg_rls_env.comp_b_id):
+                await cleanup.execute(
+                    text("SELECT set_config('app.current_company_id', :cid, true)"),
+                    {"cid": str(cid)},
+                )
+                await cleanup.execute(
+                    text("DELETE FROM staged_uploads WHERE org_id = :cid"),
+                    {"cid": cid},
+                )
+            await cleanup.commit()
+
+
+@pytest.mark.postgres_rls
+@pytest.mark.asyncio
+async def test_rls_compliance_alerts_isolated_by_org_id(pg_rls_env):
+    """compliance_alerts enforces strict org_id RLS isolation and fails closed when unset."""
+    ca_a_id = str(uuid.uuid4())
+    ca_b_id = str(uuid.uuid4())
+
+    async with pg_rls_env.owner_session_factory() as setup_sess:
+        veh_a_id = (
+            await setup_sess.execute(
+                text(
+                    "INSERT INTO vehicles (registration_number, make, status, company_id, tank_capacity, maintenance_status, temperature_controlled, hazardous_certified, ownership_type) "
+                    "VALUES (:reg, 'Tata', 'ACTIVE', :cid, 400, 'NOT_DUE', false, false, 'OWNED') RETURNING id"
+                ),
+                {"reg": f"RLSA{pg_rls_env.uid[:4].upper()}", "cid": pg_rls_env.comp_a_id},
+            )
+        ).scalar_one()
+        veh_b_id = (
+            await setup_sess.execute(
+                text(
+                    "INSERT INTO vehicles (registration_number, make, status, company_id, tank_capacity, maintenance_status, temperature_controlled, hazardous_certified, ownership_type) "
+                    "VALUES (:reg, 'Tata', 'ACTIVE', :cid, 400, 'NOT_DUE', false, false, 'OWNED') RETURNING id"
+                ),
+                {"reg": f"RLSB{pg_rls_env.uid[:4].upper()}", "cid": pg_rls_env.comp_b_id},
+            )
+        ).scalar_one()
+
+        for cid, ca_id, vid in (
+            (pg_rls_env.comp_a_id, ca_a_id, veh_a_id),
+            (pg_rls_env.comp_b_id, ca_b_id, veh_b_id),
+        ):
+            await setup_sess.execute(
+                text("SELECT set_config('app.current_company_id', :cid, true)"),
+                {"cid": str(cid)},
+            )
+            await setup_sess.execute(
+                text(
+                    "INSERT INTO compliance_alerts "
+                    "(id, org_id, vehicle_id, doc_type, expiry_date, status, severity, days_remaining, message) "
+                    "VALUES (:id, :org_id, :veh_id, 'INSURANCE', CURRENT_DATE + 5, 'EXPIRING_SOON', 'MEDIUM', 5, 'RLS test')"
+                ),
+                {"id": ca_id, "org_id": cid, "veh_id": vid},
+            )
+        await setup_sess.commit()
+
+    try:
+        async with pg_rls_env.session_factory() as sess_unset:
+            await _switch_to_non_owner_if_needed(sess_unset, pg_rls_env.use_set_role)
+            rows = (await sess_unset.execute(text("SELECT id FROM compliance_alerts"))).scalars().all()
+            assert rows == []
+
+        async with pg_rls_env.session_factory() as sess_a:
+            sess_a.info["company_id"] = pg_rls_env.comp_a_id
+            await _switch_to_non_owner_if_needed(sess_a, pg_rls_env.use_set_role)
+            rows_a = [
+                str(r)
+                for r in (await sess_a.execute(text("SELECT id FROM compliance_alerts"))).scalars().all()
+            ]
+            assert rows_a == [ca_a_id]
+
+            with pytest.raises(ProgrammingError):
+                await sess_a.execute(
+                    text(
+                        "INSERT INTO compliance_alerts "
+                        "(id, org_id, vehicle_id, doc_type, expiry_date, status, severity, days_remaining, message) "
+                        "VALUES (:id, :org_id, :veh_id, 'PUC', CURRENT_DATE + 3, 'URGENT', 'HIGH', 3, 'Forged')"
+                    ),
+                    {"id": str(uuid.uuid4()), "org_id": pg_rls_env.comp_b_id, "veh_id": veh_b_id},
+                )
+            await sess_a.rollback()
+    finally:
+        async with pg_rls_env.owner_session_factory() as cleanup:
+            for cid in (pg_rls_env.comp_a_id, pg_rls_env.comp_b_id):
+                await cleanup.execute(
+                    text("SELECT set_config('app.current_company_id', :cid, true)"),
+                    {"cid": str(cid)},
+                )
+                await cleanup.execute(
+                    text("DELETE FROM compliance_alerts WHERE org_id = :cid"),
+                    {"cid": cid},
+                )
+                await cleanup.execute(
+                    text("DELETE FROM vehicles WHERE company_id = :cid AND registration_number LIKE 'RLS%'"),
+                    {"cid": cid},
+                )
+            await cleanup.commit()
+
+
 def test_after_begin_hook_respects_dialect_and_sets_local_config():
     """Unit check: after_begin skips non-PostgreSQL dialects and calls set_config(..., true) on Postgres."""
     executed: list[tuple[str, dict]] = []

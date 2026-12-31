@@ -8,7 +8,6 @@ import '../../features/documents/presentation/screens/documents_screen.dart';
 import '../../features/expense/presentation/screens/add_expense_screen.dart';
 import '../../features/expense/presentation/screens/finance_screen.dart';
 import '../../features/expense/presentation/screens/khata_screen.dart';
-import '../../features/fleet/presentation/screens/add_driver_screen.dart';
 import '../../features/fleet/presentation/screens/add_hardware_asset_screen.dart';
 import '../../features/fleet/presentation/screens/add_truck_screen.dart';
 import '../../features/fleet/presentation/screens/fleet_screen.dart';
@@ -163,7 +162,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(
             path: '/fleet/add-driver',
-            builder: (context, state) => const AddDriverScreen(),
+            builder: (context, state) => const InviteDriverScreen(),
           ),
           GoRoute(
             path: '/fleet/invite-driver',

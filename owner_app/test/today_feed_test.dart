@@ -2,14 +2,32 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:fleetguard_owner/core/services/owner_realtime_service.dart';
 import 'package:fleetguard_owner/core/storage/offline_cache_service.dart';
 import 'package:fleetguard_owner/core/theme/app_theme.dart';
+import 'package:fleetguard_owner/features/navigation/presentation/screens/scaffold_with_nav_bar.dart';
+import 'package:fleetguard_owner/features/notifications/presentation/screens/notifications_screen.dart';
 import 'package:fleetguard_owner/features/today/data/today_repository.dart';
 import 'package:fleetguard_owner/features/today/models/today_feed_models.dart';
+import 'package:fleetguard_owner/features/today/state/today_feed_provider.dart';
 import 'package:fleetguard_owner/features/today/ui/today_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+
+class _FakeOwnerRealtimeService extends OwnerRealtimeService {
+  _FakeOwnerRealtimeService(super.ref);
+
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<void> resetAndReconnect() async {}
+
+  @override
+  void stop() {}
+}
 
 class _FakeTodayRepository extends TodayRepository {
   TodayFeedData feed;
@@ -17,6 +35,8 @@ class _FakeTodayRepository extends TodayRepository {
   bool failAudio;
   Completer<Uint8List>? pendingAudioCompleter;
   String? todayScript;
+  List<Map<String, dynamic>> briefingItems;
+  int briefingDetailsCalls = 0;
 
   _FakeTodayRepository({
     required this.feed,
@@ -24,6 +44,7 @@ class _FakeTodayRepository extends TodayRepository {
     this.failAudio = false,
     this.pendingAudioCompleter,
     this.todayScript,
+    this.briefingItems = const [],
   }) : super(Dio(), OfflineCacheService());
 
   @override
@@ -44,10 +65,11 @@ class _FakeTodayRepository extends TodayRepository {
 
   @override
   Future<Map<String, dynamic>?> getMorningBriefingDetails() async {
+    briefingDetailsCalls += 1;
     return {
       'headline': feed.summary.briefingPreviewText,
       if (todayScript != null) 'today_script': todayScript,
-      'items': const [],
+      'items': briefingItems,
     };
   }
 
@@ -60,6 +82,32 @@ class _FakeTodayRepository extends TodayRepository {
       throw Exception('Server rejected action');
     }
     return {'status': 'ok', 'id': approvalId, 'decision': decision};
+  }
+
+  Map<String, dynamic>? lastRenewPayload;
+
+  @override
+  Future<Map<String, dynamic>> renewVehicleCompliance({
+    required int vehicleId,
+    required String docType,
+    required String newExpiryDate,
+    String? stagedUploadId,
+  }) async {
+    lastRenewPayload = {
+      'vehicle_id': vehicleId,
+      'doc_type': docType,
+      'new_expiry_date': newExpiryDate,
+      if (stagedUploadId != null) 'staged_upload_id': stagedUploadId,
+    };
+    return {'status': 'ok'};
+  }
+
+  @override
+  Future<Map<String, dynamic>> snoozeComplianceAlert({
+    required String alertId,
+    int days = 3,
+  }) async {
+    return {'status': 'ok', 'id': alertId};
   }
 }
 
@@ -340,6 +388,338 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Open Vahan Copilot'), findsOneWidget);
+    });
+
+    testWidgets(
+        'tapping inside MorningBriefingSheet and loading audio keep delay alert cards visible',
+        (WidgetTester tester) async {
+      final audioCompleter = Completer<Uint8List>();
+      final fakeAudioPlayer = _FakeBriefingAudioPlayer();
+      addTearDown(fakeAudioPlayer.dispose);
+
+      final repo = _FakeTodayRepository(
+        pendingAudioCompleter: audioCompleter,
+        todayScript: '2 delayed trips need attention today.',
+        briefingItems: const [
+          {
+            'title': 'Arrival Delayed',
+            'summary': 'HR55 AB 1422 delayed by 45 mins near Manesar.',
+          },
+          {
+            'title': 'Dispatch Delay',
+            'summary': 'DL01 XY 9988 awaiting loading confirmation.',
+          },
+        ],
+        feed: const TodayFeedData(
+          summary: TodaySummary(
+            leaksCaughtMtdInr: 4850,
+            pendingCount: 2,
+            activeTrucks: 3,
+            totalTrucks: 5,
+            briefingAudioUrl: '/api/v1/copilot/morning-briefing/audio?lang=hinglish',
+            briefingPreviewText: '2 delayed trips need attention today.',
+          ),
+          actionCards: [],
+          activeTripsPreview: [],
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            todayRepositoryProvider.overrideWithValue(repo),
+            unreadNotificationsCountProvider.overrideWith((ref) async => 0),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: TodayScreen(audioPlayer: fakeAudioPlayer),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('briefing_read_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Arrival Delayed'), findsOneWidget);
+      expect(find.text('Dispatch Delay'), findsOneWidget);
+      expect(
+        find.byKey(const Key('briefing_content_loading_indicator')),
+        findsNothing,
+      );
+      expect(repo.briefingDetailsCalls, 1);
+
+      // Tapping inside the sheet must not recreate the Future or wipe cards.
+      await tester.tap(find.text('Arrival Delayed'));
+      await tester.pumpAndSettle();
+      expect(find.text('Arrival Delayed'), findsOneWidget);
+      expect(find.text('Dispatch Delay'), findsOneWidget);
+      expect(repo.briefingDetailsCalls, 1);
+
+      // Triggering audio loading shows feedback on the audio header only,
+      // while keeping all delay alert cards visible.
+      await tester.tap(find.byKey(const Key('briefing_sheet_audio_button')));
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('briefing_sheet_audio_button')),
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('briefing_content_loading_indicator')),
+        findsNothing,
+      );
+      expect(find.text('Arrival Delayed'), findsOneWidget);
+      expect(find.text('Dispatch Delay'), findsOneWidget);
+
+      // Parent/socket state update while sheet is open must preserve cards.
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(TodayScreen)),
+      );
+      container.read(ownerConnectionLostProvider.notifier).state = true;
+      await tester.pump();
+      container.read(ownerConnectionLostProvider.notifier).state = false;
+      await container.read(todayFeedProvider.notifier).refreshSilent();
+      await tester.pump();
+      expect(find.text('Arrival Delayed'), findsOneWidget);
+      expect(find.text('Dispatch Delay'), findsOneWidget);
+      expect(repo.briefingDetailsCalls, 1);
+
+      audioCompleter.complete(Uint8List.fromList([73, 68, 51, 9, 8]));
+      await tester.pumpAndSettle();
+      expect(find.text('Arrival Delayed'), findsOneWidget);
+      expect(find.text('Dispatch Delay'), findsOneWidget);
+    });
+
+    testWidgets('connection-interrupted banner respects top safe-area insets',
+        (WidgetTester tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.padding = const FakeViewPadding(top: 48);
+      addTearDown(tester.view.reset);
+
+      final repo = _FakeTodayRepository(
+        feed: const TodayFeedData(
+          summary: TodaySummary(
+            leaksCaughtMtdInr: 0,
+            pendingCount: 0,
+            activeTrucks: 2,
+            totalTrucks: 5,
+            briefingPreviewText: 'Aaj sab clear hai.',
+          ),
+          actionCards: [],
+          activeTripsPreview: [],
+        ),
+      );
+
+      final router = GoRouter(
+        initialLocation: '/today',
+        routes: [
+          ShellRoute(
+            builder: (_, __, child) => ScaffoldWithNavBar(child: child),
+            routes: [
+              GoRoute(
+                path: '/today',
+                builder: (_, __) => const TodayScreen(),
+              ),
+            ],
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            todayRepositoryProvider.overrideWithValue(repo),
+            ownerRealtimeServiceProvider.overrideWith(
+              (ref) => _FakeOwnerRealtimeService(ref),
+            ),
+            ownerConnectionLostProvider.overrideWith((ref) => true),
+            unreadNotificationsCountProvider.overrideWith((ref) async => 0),
+          ],
+          child: MaterialApp.router(
+            theme: AppTheme.lightTheme,
+            routerConfig: router,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final bannerFinder = find.byType(MaterialBanner);
+      final bannerTextFinder =
+          find.text('Live fleet connection interrupted. Reconnecting...');
+      final retryFinder = find.text('Retry');
+
+      expect(bannerFinder, findsOneWidget);
+      expect(bannerTextFinder, findsOneWidget);
+      expect(retryFinder, findsOneWidget);
+
+      expect(tester.getTopLeft(bannerFinder).dy, greaterThanOrEqualTo(48.0));
+      expect(tester.getTopLeft(bannerTextFinder).dy, greaterThanOrEqualTo(48.0));
+      expect(tester.getTopLeft(retryFinder).dy, greaterThanOrEqualTo(48.0));
+    });
+
+    testWidgets(
+        'opening Morning Brief sheet hides floating Vahan FAB so CTA never overlaps',
+        (WidgetTester tester) async {
+      final repo = _FakeTodayRepository(
+        todayScript: 'Fleet summary ready.',
+        briefingItems: const [
+          {
+            'title': 'Arrival Delayed',
+            'summary': 'HR55 AB 1422 delayed by 45 mins.',
+          },
+        ],
+        feed: const TodayFeedData(
+          summary: TodaySummary(
+            leaksCaughtMtdInr: 1000,
+            pendingCount: 1,
+            activeTrucks: 2,
+            totalTrucks: 5,
+            briefingPreviewText: 'Fleet summary ready.',
+          ),
+          actionCards: [],
+          activeTripsPreview: [],
+        ),
+      );
+
+      final router = GoRouter(
+        initialLocation: '/today',
+        routes: [
+          ShellRoute(
+            builder: (_, __, child) => ScaffoldWithNavBar(child: child),
+            routes: [
+              GoRoute(
+                path: '/today',
+                builder: (_, __) => const TodayScreen(),
+              ),
+            ],
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            todayRepositoryProvider.overrideWithValue(repo),
+            ownerRealtimeServiceProvider.overrideWith(
+              (ref) => _FakeOwnerRealtimeService(ref),
+            ),
+            unreadNotificationsCountProvider.overrideWith((ref) async => 0),
+          ],
+          child: MaterialApp.router(
+            theme: AppTheme.lightTheme,
+            routerConfig: router,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Floating Vahan FAB is visible before opening the sheet.
+      expect(find.byType(FloatingActionButton), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('briefing_read_button')));
+      await tester.pumpAndSettle();
+
+      // Sheet CTA is visible and Vahan FAB is hidden (no overlap).
+      expect(
+        find.byKey(const Key('briefing_open_copilot_button')),
+        findsOneWidget,
+      );
+      expect(find.text('Open Vahan Copilot'), findsOneWidget);
+      expect(find.byType(FloatingActionButton), findsNothing);
+
+      // Dismissing the modal sheet restores the floating Vahan FAB.
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(FloatingActionButton), findsOneWidget);
+    });
+
+    testWidgets(
+        'COMPLIANCE_EXPIRY card renders in Today feed and Renew opens renewal sheet',
+        (WidgetTester tester) async {
+      final repo = _FakeTodayRepository(
+        feed: const TodayFeedData(
+          summary: TodaySummary(
+            leaksCaughtMtdInr: 0,
+            pendingCount: 2,
+            activeTrucks: 3,
+            totalTrucks: 4,
+            briefingAudioUrl: '/api/v1/copilot/morning-briefing/audio?lang=hinglish',
+            briefingPreviewText:
+                'Aaj 3 gaadiyaan chal rahi hain, 2 items action par hain. 1 gaadi ka Insurance expire hone wala hai.',
+          ),
+          actionCards: [
+            TodayActionCard(
+              id: 'compliance:alert-1',
+              cardType: 'COMPLIANCE_EXPIRY',
+              title: 'UP12AZ2390 • Insurance Renewal',
+              explanation: 'Insurance for UP12AZ2390 expires in 2 days (2027-01-01).',
+              rupeeImpact: 0,
+              vehicleId: 101,
+              docType: 'INSURANCE',
+              expiryDate: '2027-01-01',
+              daysRemaining: 2,
+              severity: 'HIGH',
+            ),
+            TodayActionCard(
+              id: 'compliance:alert-2',
+              cardType: 'COMPLIANCE_EXPIRY',
+              title: 'HR55AB1234 • PUC Renewal',
+              explanation: 'PUC for HR55AB1234 expires in 10 days (2027-01-09).',
+              rupeeImpact: 0,
+              vehicleId: 102,
+              docType: 'PUC',
+              expiryDate: '2027-01-09',
+              daysRemaining: 10,
+              severity: 'MEDIUM',
+            ),
+          ],
+          activeTripsPreview: [],
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            todayRepositoryProvider.overrideWithValue(repo),
+            ownerRealtimeServiceProvider.overrideWith(
+              (ref) => _FakeOwnerRealtimeService(ref),
+            ),
+            unreadNotificationsCountProvider.overrideWith((ref) async => 0),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: TodayScreen(audioPlayer: _FakeBriefingAudioPlayer()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('UP12AZ2390 • Insurance Renewal'), findsOneWidget);
+      expect(find.text('DUE IN 2 DAYS'), findsOneWidget);
+      expect(find.text('HR55AB1234 • PUC Renewal'), findsOneWidget);
+      expect(find.text('EXPIRING IN 10 DAYS'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('compliance_renew_btn_compliance:alert-1')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('compliance_renew_sheet')), findsOneWidget);
+      expect(find.byKey(const Key('compliance_renew_date_field')), findsOneWidget);
+      expect(find.text('Upload New Document (Optional)'), findsOneWidget);
+      expect(find.text('Save Renewal'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('compliance_save_renewal_btn')));
+      await tester.pumpAndSettle();
+
+      expect(repo.lastRenewPayload, isNotNull);
+      expect(repo.lastRenewPayload!['vehicle_id'], 101);
+      expect(repo.lastRenewPayload!['doc_type'], 'INSURANCE');
+      expect(find.text('UP12AZ2390 • Insurance Renewal'), findsNothing);
     });
   });
 }

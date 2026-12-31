@@ -72,6 +72,69 @@ class AuthRepository {
     }
   }
 
+  Future<Map<String, dynamic>> validateDriverInviteCode(String rawCode) async {
+    final cleaned = extractInviteCode(rawCode);
+    if (cleaned.isEmpty) {
+      throw Exception('Please enter a valid 8-character invite code.');
+    }
+    try {
+      final response = await _dio.get('/api/v1/driver-mobile/invites/$cleaned');
+      final data = response.data;
+      if (data is Map<String, dynamic>) return data;
+      return Map<String, dynamic>.from(data as Map);
+    } on DioException catch (e) {
+      final err = e.response?.data;
+      final msg = err is Map ? (err['detail'] ?? err['message']) : e.message;
+      throw Exception(msg ?? 'Invalid, expired, or revoked invite code');
+    } catch (e) {
+      throw Exception('Failed to validate invite code: $e');
+    }
+  }
+
+  Future<Map<String, dynamic>> acceptDriverInvite({
+    required String inviteCode,
+    String? phoneNumber,
+    String? reqId,
+    String? otpCode,
+    String? msg91Token,
+    String? name,
+  }) async {
+    final cleaned = extractInviteCode(inviteCode);
+    try {
+      final response = await _dio.post(
+        '/api/v1/driver-mobile/invites/$cleaned/accept',
+        data: {
+          if (phoneNumber != null && phoneNumber.isNotEmpty) 'phone_number': phoneNumber,
+          if (reqId != null && reqId.isNotEmpty) 'req_id': reqId,
+          if (otpCode != null && otpCode.isNotEmpty) 'otp_code': otpCode,
+          if (msg91Token != null && msg91Token.isNotEmpty) 'msg91_token': msg91Token,
+          if (name != null && name.isNotEmpty) 'name': name,
+        },
+      );
+      final data = response.data;
+      if (data is Map<String, dynamic>) return data;
+      return Map<String, dynamic>.from(data as Map);
+    } on DioException catch (e) {
+      final err = e.response?.data;
+      final msg = err is Map ? (err['detail'] ?? err['message']) : e.message;
+      throw Exception(msg ?? 'Failed to accept fleet invite');
+    } catch (e) {
+      throw Exception('Failed to accept fleet invite: $e');
+    }
+  }
+
+  static String extractInviteCode(String raw) {
+    var value = raw.trim();
+    if (value.contains('code=')) {
+      final uri = Uri.tryParse(value);
+      final qCode = uri?.queryParameters['code'];
+      if (qCode != null && qCode.isNotEmpty) {
+        value = qCode;
+      }
+    }
+    return value.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+  }
+
   Future<Map<String, dynamic>> verifyInvite(String token) async {
     try {
       final response = await _dio.post('/api/v1/driver-app/verify-invite', data: {
@@ -185,13 +248,23 @@ class AuthRepository {
     }
   }
 
-  Future<Map<String, dynamic>> registerProfile(String name, String licenseNumber, String aadhaarNumber, int age) async {
+  Future<Map<String, dynamic>> registerProfile(
+    String name,
+    String licenseNumber,
+    String aadhaarNumber,
+    int age, {
+    String? dlStagedUploadId,
+    String? aadhaarStagedUploadId,
+  }) async {
     try {
       final response = await _dio.post('/api/v1/driver-app/register', data: {
         'name': name,
         'license_number': licenseNumber,
         'aadhaar_number': aadhaarNumber,
         'age': age,
+        if (dlStagedUploadId != null && dlStagedUploadId.isNotEmpty) 'dl_staged_upload_id': dlStagedUploadId,
+        if (aadhaarStagedUploadId != null && aadhaarStagedUploadId.isNotEmpty)
+          'aadhaar_staged_upload_id': aadhaarStagedUploadId,
       });
       return response.data;
     } catch (e) {
@@ -218,8 +291,9 @@ class AuthRepository {
   }
 
   Future<Map<String, dynamic>> uploadDocument(
-    File file,
+    File? file,
     String documentType, {
+    String? stagedUploadId,
     String? expiryDate,
     bool isNonExpiring = false,
     String? nonExpiringJustification,
@@ -228,7 +302,8 @@ class AuthRepository {
     try {
       final formMap = <String, dynamic>{
         'document_type': documentType,
-        'file': await MultipartFile.fromFile(file.path),
+        if (file != null) 'file': await MultipartFile.fromFile(file.path),
+        if (stagedUploadId != null && stagedUploadId.isNotEmpty) 'staged_upload_id': stagedUploadId,
       };
       if (expiryDate != null && expiryDate.isNotEmpty) {
         formMap['expiry_date'] = expiryDate;

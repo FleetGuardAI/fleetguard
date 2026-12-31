@@ -20,13 +20,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import String, and_, cast, desc, func, literal, select
+from sqlalchemy import String, and_, cast, desc, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, noload, selectinload
 
 from config import settings
 from database import bind_session_tenant
 from models.approval_queue import CopilotApprovalQueueItem
+from models.compliance_alert import ComplianceAlert
 from models.derived_fuel_metrics import EntityTypeEnum
 from models.document import Document
 from models.driver_domain import Driver
@@ -65,6 +66,10 @@ from schemas.owner_today import (
 )
 from services.approval_queue_service import ApprovalQueueService
 from services.cache_service import cache_service
+from services.compliance_alert_service import (
+    COMPLIANCE_DOC_MAP,
+    build_urgent_compliance_hinglish_mention,
+)
 from services.file_upload_service import storage_service
 from services.gps_dropout_service import (
     GpsDropoutEvaluation,
@@ -1369,6 +1374,56 @@ class OwnerTodayService:
                         )
                     )
 
+        # --- 4. Open Vehicle Compliance Expiry Alerts (hidden while snoozed unless EXPIRED) ---
+        compliance_rows = (
+            await self.session.execute(
+                select(ComplianceAlert, Vehicle)
+                .join(
+                    Vehicle,
+                    and_(
+                        Vehicle.id == ComplianceAlert.vehicle_id,
+                        Vehicle.company_id == self.company_id,
+                    ),
+                )
+                .where(
+                    ComplianceAlert.org_id == self.company_id,
+                    ComplianceAlert.status != "RESOLVED",
+                    or_(
+                        ComplianceAlert.status == "EXPIRED",
+                        ComplianceAlert.snoozed_until.is_(None),
+                        ComplianceAlert.snoozed_until <= now,
+                    ),
+                )
+                .order_by(ComplianceAlert.days_remaining.asc(), ComplianceAlert.created_at.desc())
+                .limit(25)
+            )
+        ).all()
+
+        open_compliance_alerts = [alert for alert, _ in compliance_rows]
+        for alert, veh in compliance_rows:
+            doc_label = COMPLIANCE_DOC_MAP.get(alert.doc_type, (None, None, alert.doc_type.title()))[2]
+            created_ts = (_to_utc(alert.created_at) or now).timestamp()
+            sortable_cards.append(
+                (
+                    0,
+                    created_ts,
+                    TodayActionCard(
+                        id=f"compliance:{alert.id}",
+                        card_type="COMPLIANCE_EXPIRY",
+                        title=f"{veh.registration_number} • {doc_label} Renewal",
+                        explanation=alert.message[:220],
+                        rupee_impact=0,
+                        evidence_url=None,
+                        driver_phone=None,
+                        vehicle_id=alert.vehicle_id,
+                        doc_type=alert.doc_type,
+                        expiry_date=alert.expiry_date.isoformat(),
+                        days_remaining=alert.days_remaining,
+                        severity=alert.severity,
+                    ),
+                )
+            )
+
         # Sort by rupee_impact DESC, then created_at DESC
         sortable_cards.sort(key=lambda item: (-item[0], -item[1], item[2].id))
         action_cards = [item[2] for item in sortable_cards]
@@ -1445,6 +1500,7 @@ class OwnerTodayService:
 
         pending_count = len(action_cards)
         briefing_audio_url = "/api/v1/copilot/morning-briefing/audio?lang=hinglish"
+        compliance_mention = build_urgent_compliance_hinglish_mention(open_compliance_alerts)
         if active_trucks == 0 and pending_count == 0:
             preview_text = "Aaj sab clear hai — koi pending bill ya cash leak nahi mila."
         else:
@@ -1454,6 +1510,8 @@ class OwnerTodayService:
                 f"Aaj {active_trucks} gaadiyaan chal rahi hain, "
                 f"{pending_count} {bill_word} action par {verb}."
             )
+            if compliance_mention:
+                preview_text = f"{preview_text} {compliance_mention}"
 
         t_end = time.perf_counter()
         total_ms = round((t_end - t_start) * 1000, 1)

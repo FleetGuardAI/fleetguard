@@ -206,20 +206,46 @@ async def create_vehicle(
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=400, detail=f"Vehicle with plate {reg_num} is already registered")
 
+    chassis_val = payload.chassis_number or payload.vin
     vehicle = Vehicle(
         registration_number=reg_num,
         make=payload.make,
         model=payload.model,
         year=payload.year,
-        vin=payload.vin,
+        vin=payload.vin or payload.chassis_number,
+        chassis_number=chassis_val,
         engine_number=payload.engine_number,
+        fuel_type=payload.fuel_type or "DIESEL",
+        vehicle_class=payload.vehicle_class or payload.vehicle_type,
         tank_capacity=payload.tank_capacity or 400.0,
+        expected_mileage_kmpl=payload.expected_mileage_kmpl,
+        current_odometer=payload.current_odometer_km,
+        current_odometer_km=payload.current_odometer_km,
+        ownership_type=payload.ownership_type or "OWNED",
+        insurance_expiry=payload.insurance_expiry,
+        fitness_expiry=payload.fitness_expiry,
+        puc_expiry=payload.puc_expiry,
+        permit_expiry=payload.permit_expiry,
         status=VehicleStatus.ACTIVE,
         origin_type="rest_api",
         company_id=current_user.company_id
     )
     db.add(vehicle)
     await db.flush()
+
+    staged_id = payload.rc_staged_upload_id or payload.staged_upload_id
+    if staged_id:
+        from services.document_link_service import promote_staged_upload
+        await promote_staged_upload(
+            db,
+            org_id=current_user.company_id,
+            upload_id=staged_id,
+            entity_type="VEHICLE",
+            entity_id=vehicle.id,
+            doc_type="RC",
+            uploaded_by=f"user_{current_user.id}",
+            document_number=vehicle.registration_number,
+        )
 
     # Log operational event
     event = OperationalEvent(
@@ -232,6 +258,13 @@ async def create_vehicle(
         payload={"make": vehicle.make, "registration_number": vehicle.registration_number},
     )
     db.add(event)
+    await db.flush()
+    from services.compliance_alert_service import scan_vehicle_compliance
+    await scan_vehicle_compliance(
+        db,
+        org_id=current_user.company_id,
+        vehicle_id=vehicle.id,
+    )
     from services.audit_service import record_audit_event
     await record_audit_event(
         db,
@@ -246,6 +279,8 @@ async def create_vehicle(
     )
     await db.commit()
     await db.refresh(vehicle)
+    from services.owner_today_service import invalidate_today_feed_cache
+    await invalidate_today_feed_cache(current_user.company_id)
 
     return VehicleResponse.model_validate(vehicle)
 
@@ -346,14 +381,61 @@ async def update_vehicle(
         vehicle.year = payload.year
     if payload.tank_capacity is not None:
         vehicle.tank_capacity = payload.tank_capacity
+    if payload.chassis_number is not None:
+        vehicle.chassis_number = payload.chassis_number
+        if not vehicle.vin:
+            vehicle.vin = payload.chassis_number
+    if payload.engine_number is not None:
+        vehicle.engine_number = payload.engine_number
+    if payload.fuel_type is not None:
+        vehicle.fuel_type = payload.fuel_type
+    if payload.vehicle_type is not None:
+        vehicle.vehicle_class = payload.vehicle_type
+    if payload.expected_mileage_kmpl is not None:
+        vehicle.expected_mileage_kmpl = payload.expected_mileage_kmpl
+    if payload.current_odometer_km is not None:
+        vehicle.current_odometer_km = payload.current_odometer_km
+        vehicle.current_odometer = payload.current_odometer_km
+    if payload.ownership_type is not None:
+        vehicle.ownership_type = payload.ownership_type
     if payload.ownership_info:
         vehicle.ownership_info = payload.ownership_info
+    if payload.insurance_expiry is not None:
+        vehicle.insurance_expiry = payload.insurance_expiry
+    if payload.fitness_expiry is not None:
+        vehicle.fitness_expiry = payload.fitness_expiry
+    if payload.puc_expiry is not None:
+        vehicle.puc_expiry = payload.puc_expiry
+    if payload.permit_expiry is not None:
+        vehicle.permit_expiry = payload.permit_expiry
+
+    staged_id = payload.rc_staged_upload_id or payload.staged_upload_id
+    if staged_id:
+        from services.document_link_service import promote_staged_upload
+        await promote_staged_upload(
+            db,
+            org_id=current_user.company_id,
+            upload_id=staged_id,
+            entity_type="VEHICLE",
+            entity_id=vehicle.id,
+            doc_type="RC",
+            uploaded_by=f"user_{current_user.id}",
+            document_number=vehicle.registration_number,
+        )
     if payload.driver_id is not None:
         from models.driver_domain import Driver
         driver = await db.get(Driver, payload.driver_id)
         if not driver or driver.company_id != current_user.company_id:
             raise HTTPException(400, "Invalid driver_id or driver belongs to another company")
         vehicle.assigned_driver_id = payload.driver_id
+
+    await db.flush()
+    from services.compliance_alert_service import scan_vehicle_compliance
+    await scan_vehicle_compliance(
+        db,
+        org_id=current_user.company_id,
+        vehicle_id=vehicle.id,
+    )
 
     from services.audit_service import record_audit_event
     await record_audit_event(
@@ -374,6 +456,8 @@ async def update_vehicle(
     )
     await db.commit()
     await db.refresh(vehicle)
+    from services.owner_today_service import invalidate_today_feed_cache
+    await invalidate_today_feed_cache(current_user.company_id)
     return VehicleResponse.model_validate(vehicle)
 
 

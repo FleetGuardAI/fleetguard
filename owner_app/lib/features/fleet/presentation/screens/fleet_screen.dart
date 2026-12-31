@@ -111,18 +111,9 @@ class _FleetScreenState extends ConsumerState<FleetScreen>
               },
             ),
             ListTile(
-              leading: const Icon(Icons.person_add_alt_1_outlined, color: AppColors.info),
-              title: const Text('Add Driver Manually / Scan DL'),
-              subtitle: const Text('Starts pending verification until KYC approval'),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                context.push('/fleet/add-driver');
-              },
-            ),
-            ListTile(
               leading: const Icon(Icons.qr_code_2_rounded, color: AppColors.primaryVibrant),
-              title: const Text('Generate Driver Onboarding QR'),
-              subtitle: const Text('Share secure invite link or QR code'),
+              title: const Text('Invite Driver (QR & WhatsApp)'),
+              subtitle: const Text('Generate QR code or share invite link on WhatsApp'),
               onTap: () {
                 Navigator.of(ctx).pop();
                 context.push('/fleet/invite-driver');
@@ -679,18 +670,31 @@ class _FleetScreenState extends ConsumerState<FleetScreen>
               onRetry: () => ref.invalidate(driversProvider),
             ),
             data: (drivers) {
-              final filtered = query.isEmpty
-                  ? drivers
-                  : drivers
-                      .where((d) =>
-                          d.name.toLowerCase().contains(query) ||
-                          d.phoneNumber.toLowerCase().contains(query))
-                      .toList();
+              final filtered = (query.isEmpty
+                      ? drivers
+                      : drivers
+                          .where((d) =>
+                              d.name.toLowerCase().contains(query) ||
+                              d.phoneNumber.toLowerCase().contains(query))
+                          .toList())
+                  ..sort((a, b) {
+                    int rank(Driver d) {
+                      final v = d.verificationStatus.toUpperCase();
+                      if (v == 'PENDING_APPROVAL') return 0;
+                      if (v == 'PENDING_DOCUMENTS') return 1;
+                      if (v == 'REJECTED') return 2;
+                      return 3;
+                    }
+
+                    return rank(a).compareTo(rank(b));
+                  });
               if (filtered.isEmpty) {
-                return const EmptyStateWidget(
+                return EmptyStateWidget(
                   title: 'No drivers found',
-                  message: 'Invite a driver via QR or add one manually.',
+                  message: 'Invite a driver using a QR code or WhatsApp link.',
                   icon: Icons.person_off_outlined,
+                  actionLabel: 'Invite Driver',
+                  onAction: () => context.push('/fleet/invite-driver'),
                 );
               }
               return RefreshIndicator(
@@ -701,7 +705,14 @@ class _FleetScreenState extends ConsumerState<FleetScreen>
                   separatorBuilder: (_, __) => const SizedBox(height: 10),
                   itemBuilder: (_, idx) {
                     final d = filtered[idx];
+                    final vStatus = d.verificationStatus.toUpperCase();
+                    final needsKycReview = vStatus == 'PENDING_APPROVAL' ||
+                        vStatus == 'PENDING_DOCUMENTS' ||
+                        vStatus == 'REJECTED';
                     return VahanCard(
+                      borderColor: vStatus == 'PENDING_APPROVAL'
+                          ? AppColors.statusAmber.withValues(alpha: 0.6)
+                          : null,
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute(
                           builder: (_) => DriverDetailScreen(driver: d),
@@ -738,6 +749,7 @@ class _FleetScreenState extends ConsumerState<FleetScreen>
                                 const SizedBox(height: 6),
                                 Wrap(
                                   spacing: 6,
+                                  runSpacing: 6,
                                   children: [
                                     VahanStatusBadge.semantic(d.status),
                                     VahanStatusBadge.semantic(
@@ -748,7 +760,25 @@ class _FleetScreenState extends ConsumerState<FleetScreen>
                               ],
                             ),
                           ),
-                          const Icon(Icons.chevron_right_rounded),
+                          if (needsKycReview)
+                            TextButton(
+                              onPressed: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => DriverDetailScreen(driver: d),
+                                ),
+                              ),
+                              child: Text(
+                                vStatus == 'PENDING_APPROVAL'
+                                    ? 'Review KYC'
+                                    : 'View KYC',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            )
+                          else
+                            const Icon(Icons.chevron_right_rounded),
                         ],
                       ),
                     );

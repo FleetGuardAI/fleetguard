@@ -30,6 +30,7 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
   int? _selectedTripId;
   String? _receiptUrl;
   String? _receiptReference;
+  String? _receiptStagedUploadId;
   bool _isProcessingOCR = false;
   bool _isSubmitting = false;
 
@@ -73,32 +74,24 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
       try {
         final repo = ref.read(fleetExpenseRepositoryProvider);
 
-        // 1. Always upload receipt to durable backend storage first
-        final uploadRes = await repo.uploadReceipt(pickedFile.path);
-        final uploadedPath = (uploadRes['storage_path'] ??
-                uploadRes['receipt_reference'] ??
-                uploadRes['signed_url'] ??
-                uploadRes['receipt_url'] ??
-                uploadRes['url'])
-            ?.toString();
-        final uploadedUrl = (uploadRes['signed_url'] ??
-                uploadRes['receipt_url'] ??
-                uploadRes['url'] ??
-                uploadedPath)
-            ?.toString();
-
-        if (mounted) {
-          setState(() {
-            _receiptUrl = uploadedUrl;
-            _receiptReference = uploadedPath;
-          });
-        }
-
-        // 2. Best-effort OCR auto-fill
+        // Stage once via receipt OCR endpoint; fall back to direct upload only on OCR failure
         try {
           final ocrResult = await repo.uploadReceiptForOCR(pickedFile.path);
+          final stagedPath =
+              (ocrResult['storage_path'] ?? ocrResult['receipt_reference'])
+                  ?.toString();
+          final previewUrl = (ocrResult['preview_url'] ??
+                  ocrResult['signed_url'] ??
+                  ocrResult['receipt_url'] ??
+                  stagedPath)
+              ?.toString();
+          final uploadId = ocrResult['upload_id']?.toString();
+
           if (mounted) {
             setState(() {
+              _receiptStagedUploadId = uploadId;
+              _receiptUrl = previewUrl;
+              _receiptReference = stagedPath;
               if (ocrResult['amount'] != null) {
                 _amountController.text = ocrResult['amount'].toString();
               }
@@ -114,11 +107,31 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
               }
             });
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Receipt uploaded & OCR extracted')),
+              const SnackBar(
+                content: Text('Receipt staged & OCR extracted — will auto-save with expense'),
+              ),
             );
           }
         } catch (_) {
+          final uploadRes = await repo.uploadReceipt(pickedFile.path);
+          final uploadedPath = (uploadRes['storage_path'] ??
+                  uploadRes['receipt_reference'] ??
+                  uploadRes['signed_url'] ??
+                  uploadRes['receipt_url'] ??
+                  uploadRes['url'])
+              ?.toString();
+          final uploadedUrl = (uploadRes['signed_url'] ??
+                  uploadRes['receipt_url'] ??
+                  uploadRes['url'] ??
+                  uploadedPath)
+              ?.toString();
+
           if (mounted) {
+            setState(() {
+              _receiptStagedUploadId = null;
+              _receiptUrl = uploadedUrl;
+              _receiptReference = uploadedPath;
+            });
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(content: Text('Receipt uploaded successfully')),
             );
@@ -173,6 +186,8 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
         if (_receiptUrl != null && _receiptUrl!.isNotEmpty) 'receipt_url': _receiptUrl,
         if (_receiptReference != null && _receiptReference!.isNotEmpty)
           'receipt_reference': _receiptReference,
+        if (_receiptStagedUploadId != null && _receiptStagedUploadId!.isNotEmpty)
+          'receipt_staged_upload_id': _receiptStagedUploadId,
         if (isFuel && liters != null) 'fuel_quantity_liters': liters,
         if (isFuel && pricePerLiter != null) 'fuel_price_per_liter': pricePerLiter,
         if (isFuel && odometer != null) 'odometer_km': odometer,

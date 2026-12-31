@@ -117,6 +117,7 @@ class ExpenseRepository {
     int? vehicleId,
     int? tripId,
     String? receiptUrl,
+    String? receiptStagedUploadId,
     // Fuel Specific
     double? fuelQuantityLiters,
     String? fuelType,
@@ -144,6 +145,9 @@ class ExpenseRepository {
     } else if (base64ReceiptImage != null && base64ReceiptImage.isNotEmpty) {
       payload['receipt_url'] = 'data:image/jpeg;base64,$base64ReceiptImage';
       payload['receipt_reference'] = payload['receipt_url'];
+    }
+    if (receiptStagedUploadId != null && receiptStagedUploadId.isNotEmpty) {
+      payload['receipt_staged_upload_id'] = receiptStagedUploadId;
     }
 
     if (fuelQuantityLiters != null) {

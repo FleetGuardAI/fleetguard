@@ -252,6 +252,7 @@ from routers.tickets import router as tickets_router
 from routers.support import router as support_router
 # from routers.assignment_domain import router as assignment_domain_router
 from routers.driver_domain import router as driver_domain_router
+from routers.driver_invites import router as driver_invites_router
 from routers.driver_qualification import router as driver_qualification_router
 from routers.trip_domain import router as trip_domain_router
 from routers.fuel_domain import router as fuel_domain_ops_router
@@ -271,6 +272,7 @@ from routers.fuel_intelligence import router as fuel_intelligence_router
 from routers.copilot import router as copilot_router
 from routers.owner_dashboard import router as owner_dashboard_router
 from routers.owner_today import router as owner_today_router
+from routers.compliance_alerts import router as compliance_alerts_router
 from routers.whatsapp_webhook import router as whatsapp_webhook_router
 from routers.owner_emergency import router as owner_emergency_router
 from routers.notifications import router as notifications_router
@@ -402,10 +404,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             while True:
                 try:
                     from services.document_expiry_service import DocumentExpiryService
+                    from services.compliance_alert_service import run_daily_vehicle_compliance_scan_if_due
                     from services.maintenance_due_service import MaintenanceDueService
                     from services.report_generation_service import process_due_scheduled_reports
                     async with async_session_factory() as s_db:
                         await DocumentExpiryService(s_db).sweep_expiry_alerts()
+                        await run_daily_vehicle_compliance_scan_if_due(s_db)
                         await MaintenanceDueService(s_db).sweep_maintenance_status()
                         await process_due_scheduled_reports(s_db)
                 except asyncio.CancelledError:
@@ -586,6 +590,7 @@ app.include_router(dashboard_router, prefix="/api/v1")
 app.include_router(tickets_router, prefix=API_PREFIX)
 app.include_router(support_router, prefix="/api/v1")
 app.include_router(support_router, prefix=API_PREFIX)
+app.include_router(driver_invites_router)
 app.include_router(driver_domain_router, prefix=API_PREFIX)
 app.include_router(driver_qualification_router, prefix=API_PREFIX)
 app.include_router(trip_domain_router, prefix=API_PREFIX)
@@ -615,6 +620,7 @@ app.include_router(fuel_intelligence_router, prefix="/api/v1") # carries /intell
 app.include_router(copilot_router, prefix="/api/v1")
 app.include_router(owner_dashboard_router)
 app.include_router(owner_today_router)
+app.include_router(compliance_alerts_router)
 app.include_router(whatsapp_webhook_router)
 app.include_router(owner_emergency_router, prefix=API_PREFIX)
 app.include_router(owner_emergency_router)

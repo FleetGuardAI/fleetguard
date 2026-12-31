@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.approval_queue import CopilotApprovalQueueItem
+from models.compliance_alert import ComplianceAlert
 from models.driver_domain import Driver
 from models.maintenance_domain import MaintenanceRecord, MaintenanceStatus
 from models.operational_event import OperationalEvent
@@ -30,6 +31,10 @@ from schemas.fleet_intelligence import (
     FuelEfficiencyAnalysis,
 )
 from schemas.owner_today import TodayFeedResponse
+from services.compliance_alert_service import (
+    COMPLIANCE_DOC_MAP,
+    build_urgent_compliance_hinglish_mention,
+)
 from services.document_expiry_service import DocumentExpiryService
 from services.fleet_intelligence_engine import FleetIntelligenceEngine
 from services.operational_memory_service import (
@@ -620,12 +625,25 @@ class MorningBriefingService:
         )
         top_items = active_items[:limit]
 
+        headline = _build_headline(total_exceptions, total_inr_at_risk)
+        open_urgent_alerts = (
+            await self.session.execute(
+                select(ComplianceAlert).where(
+                    ComplianceAlert.org_id == self.company_id,
+                    ComplianceAlert.status.in_(("URGENT", "EXPIRED")),
+                )
+            )
+        ).scalars().all()
+        compliance_mention = build_urgent_compliance_hinglish_mention(open_urgent_alerts)
+        if compliance_mention:
+            headline = f"{headline} {compliance_mention}"
+
         return MorningBriefingResponse(
             generated_at=now,
             total_exceptions=total_exceptions,
             total_estimated_inr_at_risk=total_inr_at_risk,
             suppressed_count=suppressed_count,
-            headline=_build_headline(total_exceptions, total_inr_at_risk),
+            headline=headline,
             items=top_items,
         )
 
@@ -728,13 +746,22 @@ class MorningBriefingService:
 
         priority_order = {
             "FUEL_LEAK": 0,
-            "GPS_DROPOUT": 1,
-            "SETTLEMENT_READY": 2,
+            "COMPLIANCE_EXPIRY": 1,
+            "GPS_DROPOUT": 2,
+            "SETTLEMENT_READY": 3,
         }
         top_cards = sorted(
             list(today_feed.action_cards or []),
             key=lambda c: (-int(c.rupee_impact or 0), priority_order.get(c.card_type, 9)),
         )[:3]
+
+        urgent_compliance_cards = [
+            c
+            for c in (today_feed.action_cards or [])
+            if c.card_type == "COMPLIANCE_EXPIRY"
+            and ((c.days_remaining is not None and c.days_remaining <= 3) or c.severity in ("CRITICAL", "HIGH"))
+        ]
+        compliance_mention = build_urgent_compliance_hinglish_mention(urgent_compliance_cards)
 
         def _extract_plate(title: str) -> str:
             head = (title or "").split("•", 1)[0].strip()
@@ -754,6 +781,11 @@ class MorningBriefingService:
                     f"You have stopped ₹{leaks_mtd:,} in cash leaks this month."
                 )
 
+            if urgent_compliance_cards:
+                parts.append(
+                    f"{len(urgent_compliance_cards)} compliance document(s) require immediate renewal."
+                )
+
             if not top_cards:
                 parts.append(
                     "There are no pending bills or leak alerts today. All trucks are running normally."
@@ -769,6 +801,8 @@ class MorningBriefingService:
                         )
                     else:
                         parts.append(f"{plate} has a diesel bill awaiting review.")
+                elif card.card_type == "COMPLIANCE_EXPIRY":
+                    parts.append(card.explanation or f"{card.title} requires renewal.")
                 elif card.card_type == "GPS_DROPOUT":
                     parts.append(f"{plate} GPS signal is offline or truck is stopped.")
                 else:
@@ -793,6 +827,9 @@ class MorningBriefingService:
                 f"Is mahine ab tak ₹{leaks_mtd:,} ka leakage roka gaya hai."
             )
 
+        if compliance_mention:
+            parts.append(compliance_mention)
+
         if not top_cards:
             parts.append(
                 "Aaj koi pending bill ya cash leak alert nahi hai. Sab gaadiyaan normal chal rahi hain."
@@ -810,6 +847,15 @@ class MorningBriefingService:
                     parts.append(
                         f"{plate} par ek diesel bill review ke liye ready hai."
                     )
+            elif card.card_type == "COMPLIANCE_EXPIRY":
+                doc_label = COMPLIANCE_DOC_MAP.get(
+                    (card.doc_type or "").upper(),
+                    (None, None, "document"),
+                )[2]
+                if card.days_remaining is not None and card.days_remaining < 0:
+                    parts.append(f"{plate} ka {doc_label} expire ho chuka hai, turant renew karein.")
+                else:
+                    parts.append(f"{plate} ka {doc_label} jaldi expire hone wala hai.")
             elif card.card_type == "GPS_DROPOUT":
                 title_lower = (card.title or "").lower()
                 exp_lower = (card.explanation or "").lower()

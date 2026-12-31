@@ -244,10 +244,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           onTap: () => context.push('/fleet/add-truck'),
                         ),
                         _QuickActionTile(
-                          icon: Icons.person_add_alt_1_outlined,
-                          label: 'Add Driver',
+                          icon: Icons.qr_code_2_rounded,
+                          label: 'Invite Driver',
                           color: AppColors.info,
-                          onTap: () => context.push('/fleet/add-driver'),
+                          onTap: () => context.push('/fleet/invite-driver'),
                         ),
                         _QuickActionTile(
                           icon: Icons.assignment_ind_outlined,

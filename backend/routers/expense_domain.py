@@ -148,8 +148,8 @@ def build_expense_response(row: Any) -> ExpenseResponse:
         verification_status=ver_str,
         expense_date=expense.expense_date,
         description=expense.description,
-        receipt_reference=expense.receipt_reference,
-        receipt_url=resolve_receipt_url(expense.receipt_reference),
+        receipt_reference=expense.receipt_reference or expense.receipt_url,
+        receipt_url=resolve_receipt_url(expense.receipt_reference or expense.receipt_url),
         ocr_data=expense.ocr_data,
         vehicle_id=expense.vehicle_id,
         vehicle_plate=vehicle_plate,
@@ -497,6 +497,7 @@ async def create_expense_claim(
         expense_date=occurred_at,
         description=payload.description or title,
         receipt_reference=receipt_ref,
+        receipt_url=receipt_ref,
         ocr_data=payload.ocr_data,
         vehicle_id=resolved_vehicle.id if resolved_vehicle else None,
         driver_id=resolved_driver.id if resolved_driver else None,
@@ -517,6 +518,20 @@ async def create_expense_claim(
 
     db.add(expense)
     await db.flush()
+
+    staged_id = payload.receipt_staged_upload_id or payload.staged_upload_id
+    if staged_id:
+        from services.document_link_service import promote_staged_upload
+        await promote_staged_upload(
+            db,
+            org_id=current_user.company_id,
+            upload_id=staged_id,
+            entity_type="EXPENSE",
+            entity_id=expense.id,
+            doc_type="RECEIPT",
+            trip_id=expense.trip_id,
+            uploaded_by=submitted_by,
+        )
 
     submitter_label = current_user.full_name or current_user.mobile_number
     await emit_realtime_notification(
@@ -1259,26 +1274,18 @@ async def upload_standalone_receipt(
 @router.post("/expenses/receipt/ocr")
 async def extract_owner_receipt_ocr(
     file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Upload receipt and run AI/OCR extraction for Owner Web Dashboard, Owner App,
-    or Driver App claims. Strictly tenant-scoped to current_user.company_id.
+    Upload receipt to staging, run AI/OCR extraction, and return upload_id +
+    preview_url + extracted fields for Owner Web Dashboard, Owner App, or Driver App.
     """
     if not current_user.company_id:
         raise HTTPException(status_code=403, detail="User is not associated with a company")
 
     content = await read_bounded_file(file, MAX_OCR_FILE_SIZE_BYTES)
     await file.seek(0)
-    object_path = await storage_service.upload_file(
-        file, folder="receipts", company_id=current_user.company_id
-    )
-    signed_url = (
-        storage_service.create_signed_url(
-            object_path, expires_in=86400, expected_company_id=current_user.company_id
-        )
-        or object_path
-    )
 
     vendor: Optional[str] = None
     date_str: Optional[str] = None
@@ -1328,17 +1335,41 @@ async def extract_owner_receipt_ocr(
         ocr_available = False
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=f"Invalid receipt image: {ve}")
+    except Exception as exc:
+        logger.warning(f"Owner OCR extraction failed ({exc}); returning staged upload reference")
+        ocr_available = False
 
-    return {
+    from services.document_link_service import stage_ocr_upload
+    ocr_payload = {
         "vendor": vendor,
         "gst_number": gst_number,
         "date": date_str,
         "amount": amount,
         "category": category,
-        "storage_path": object_path,
-        "receipt_reference": object_path,
-        "signed_url": signed_url,
-        "receipt_url": signed_url,
+    }
+    staged = await stage_ocr_upload(
+        db,
+        org_id=current_user.company_id,
+        user_id=current_user.id,
+        doc_category="RECEIPT",
+        file_bytes=content,
+        mime_type=file.content_type or "image/jpeg",
+        ocr_payload=ocr_payload,
+    )
+    await db.commit()
+
+    return {
+        "upload_id": staged["upload_id"],
+        "preview_url": staged["preview_url"],
+        "vendor": vendor,
+        "gst_number": gst_number,
+        "date": date_str,
+        "amount": amount,
+        "category": category,
+        "storage_path": staged["storage_path"],
+        "receipt_reference": staged["storage_path"],
+        "signed_url": staged["preview_url"],
+        "receipt_url": staged["preview_url"],
         "filename": file.filename,
         "ocr_available": ocr_available,
     }

@@ -89,4 +89,66 @@ class TodayRepository {
       return null;
     }
   }
+
+  Future<Map<String, dynamic>> renewVehicleCompliance({
+    required int vehicleId,
+    required String docType,
+    required String newExpiryDate,
+    String? stagedUploadId,
+  }) async {
+    try {
+      final response = await _dio.post(
+        '/api/v1/vehicles/$vehicleId/compliance/renew',
+        data: {
+          'doc_type': docType,
+          'new_expiry_date': newExpiryDate,
+          if (stagedUploadId != null && stagedUploadId.isNotEmpty)
+            'staged_upload_id': stagedUploadId,
+        },
+      );
+      return response.data is Map
+          ? Map<String, dynamic>.from(response.data as Map)
+          : <String, dynamic>{'status': 'ok'};
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> snoozeComplianceAlert({
+    required String alertId,
+    int days = 3,
+  }) async {
+    final cleanId = alertId.startsWith('compliance:')
+        ? alertId.substring('compliance:'.length)
+        : alertId;
+    try {
+      final response = await _dio.post(
+        '/api/v1/compliance-alerts/$cleanId/snooze',
+        data: {'days': days},
+      );
+      return response.data is Map
+          ? Map<String, dynamic>.from(response.data as Map)
+          : <String, dynamic>{'status': 'ok'};
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> stageComplianceDocument({
+    required String filePath,
+    required String docCategory,
+  }) async {
+    try {
+      final formData = FormData.fromMap({
+        'file': await MultipartFile.fromFile(filePath),
+        'doc_category': docCategory,
+      });
+      final response = await _dio.post('/api/v1/documents/stage', data: formData);
+      return response.data is Map
+          ? Map<String, dynamic>.from(response.data as Map)
+          : <String, dynamic>{};
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
 }

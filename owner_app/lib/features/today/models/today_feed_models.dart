@@ -58,12 +58,17 @@ class TodaySummary {
 
 class TodayActionCard {
   final String id;
-  final String cardType; // FUEL_LEAK | GPS_DROPOUT | SETTLEMENT_READY
+  final String cardType; // FUEL_LEAK | GPS_DROPOUT | SETTLEMENT_READY | COMPLIANCE_EXPIRY
   final String title;
   final String explanation;
   final int rupeeImpact;
   final String? evidenceUrl;
   final String? driverPhone;
+  final int? vehicleId;
+  final String? docType;
+  final String? expiryDate;
+  final int? daysRemaining;
+  final String? severity;
 
   const TodayActionCard({
     required this.id,
@@ -73,6 +78,11 @@ class TodayActionCard {
     required this.rupeeImpact,
     this.evidenceUrl,
     this.driverPhone,
+    this.vehicleId,
+    this.docType,
+    this.expiryDate,
+    this.daysRemaining,
+    this.severity,
   });
 
   factory TodayActionCard.fromJson(Map<String, dynamic> json) {
@@ -84,6 +94,11 @@ class TodayActionCard {
       rupeeImpact: (json['rupee_impact'] as num?)?.toInt() ?? 0,
       evidenceUrl: json['evidence_url']?.toString(),
       driverPhone: json['driver_phone']?.toString(),
+      vehicleId: (json['vehicle_id'] as num?)?.toInt(),
+      docType: json['doc_type']?.toString(),
+      expiryDate: json['expiry_date']?.toString(),
+      daysRemaining: (json['days_remaining'] as num?)?.toInt(),
+      severity: json['severity']?.toString(),
     );
   }
 
@@ -95,6 +110,11 @@ class TodayActionCard {
         'rupee_impact': rupeeImpact,
         'evidence_url': evidenceUrl,
         'driver_phone': driverPhone,
+        if (vehicleId != null) 'vehicle_id': vehicleId,
+        if (docType != null) 'doc_type': docType,
+        if (expiryDate != null) 'expiry_date': expiryDate,
+        if (daysRemaining != null) 'days_remaining': daysRemaining,
+        if (severity != null) 'severity': severity,
       };
 }
 

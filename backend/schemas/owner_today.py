@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from services.settlement_slip_service import TripSettlementBreakdown
 
 
-TodayCardType = Literal["FUEL_LEAK", "GPS_DROPOUT", "SETTLEMENT_READY"]
+TodayCardType = Literal["FUEL_LEAK", "GPS_DROPOUT", "SETTLEMENT_READY", "COMPLIANCE_EXPIRY"]
 TripStatusPill = Literal["On Time", "GPS Offline", "Stopped", "Bill Pending"]
 ApprovalResolveDecision = Literal["APPROVE", "HOLD", "ACKNOWLEDGE"]
 
@@ -32,6 +32,11 @@ class TodayActionCard(BaseModel):
     rupee_impact: int = 0
     evidence_url: Optional[str] = None
     driver_phone: Optional[str] = None
+    vehicle_id: Optional[int] = None
+    doc_type: Optional[str] = None
+    expiry_date: Optional[str] = None
+    days_remaining: Optional[int] = None
+    severity: Optional[str] = None
 
 
 class ActiveTripPreview(BaseModel):

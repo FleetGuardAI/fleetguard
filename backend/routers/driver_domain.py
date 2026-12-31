@@ -257,13 +257,13 @@ async def get_driver(
     return resp
 
 
-@router.post("/drivers", response_model=DriverResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/drivers", response_model=DriverResponse, status_code=status.HTTP_201_CREATED, deprecated=True)
 async def create_driver(
     payload: DriverCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("drivers.create"))
 ) -> DriverResponse:
-    """Register a new driver in the database."""
+    """Register a new driver in the database (deprecated: prefer QR/WhatsApp driver invites)."""
 
     # Normalize phone to E.164 when 10/12 Indian digits and check all variants
     raw_phone = payload.phone_number.strip()

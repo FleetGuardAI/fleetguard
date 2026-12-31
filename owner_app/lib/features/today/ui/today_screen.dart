@@ -6,6 +6,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
@@ -16,6 +17,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/error_state_widget.dart';
 import '../../../core/widgets/skeleton_loader.dart';
 import '../../../core/widgets/vahan_components.dart';
+import '../../navigation/presentation/screens/scaffold_with_nav_bar.dart';
 import '../../notifications/presentation/screens/notifications_screen.dart';
 import '../../trip/data/trip_repository.dart';
 import '../../trip/presentation/screens/trip_detail_screen.dart';
@@ -102,7 +104,15 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
   StreamSubscription<bool>? _playingSub;
   StreamSubscription<void>? _completedSub;
   BriefingAudioStatus _audioStatus = BriefingAudioStatus.idle;
+  final ValueNotifier<BriefingAudioStatus> _audioStatusNotifier =
+      ValueNotifier<BriefingAudioStatus>(BriefingAudioStatus.idle);
   bool _audioLoaded = false;
+  bool _isBriefingSheetOpen = false;
+
+  void _setAudioStatus(BriefingAudioStatus next) {
+    _audioStatusNotifier.value = next;
+    setState(() => _audioStatus = next);
+  }
 
   @override
   void initState() {
@@ -112,17 +122,15 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     _playingSub = _audioPlayer.playingStream.listen((isPlaying) {
       if (!mounted) return;
       if (_audioStatus == BriefingAudioStatus.loading) return;
-      setState(() {
-        _audioStatus = isPlaying
+      _setAudioStatus(
+        isPlaying
             ? BriefingAudioStatus.playing
-            : (_audioLoaded ? BriefingAudioStatus.paused : BriefingAudioStatus.idle);
-      });
+            : (_audioLoaded ? BriefingAudioStatus.paused : BriefingAudioStatus.idle),
+      );
     });
     _completedSub = _audioPlayer.completedStream.listen((_) {
       if (!mounted) return;
-      setState(() {
-        _audioStatus = BriefingAudioStatus.idle;
-      });
+      _setAudioStatus(BriefingAudioStatus.idle);
     });
   }
 
@@ -130,6 +138,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
   void dispose() {
     _playingSub?.cancel();
     _completedSub?.cancel();
+    _audioStatusNotifier.dispose();
     if (_ownsAudioPlayer) {
       unawaited(_audioPlayer.dispose());
     }
@@ -145,22 +154,43 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
   }
 
   Future<void> _showBriefingTranscriptSheet(TodaySummary summary) async {
-    if (!mounted) return;
-    await showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => _MorningBriefingSheet(
-        previewText: summary.briefingPreviewText,
-        repo: ref.read(todayRepositoryProvider),
-        onAskVahan: () {
-          Navigator.of(ctx).pop();
-          context.push('/copilot');
-        },
-      ),
+    if (!mounted || _isBriefingSheetOpen) return;
+    _isBriefingSheetOpen = true;
+    unawaited(
+      ref.read(morningBriefingProvider.notifier).loadBriefing(refresh: true),
     );
+    ref.read(vahanFabHiddenProvider.notifier).state = true;
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useRootNavigator: true,
+        builder: (ctx) => _MorningBriefingSheet(
+          previewText: summary.briefingPreviewText,
+          hasAudio: summary.briefingAudioUrl?.trim().isNotEmpty ?? false,
+          audioStatusListenable: _audioStatusNotifier,
+          onToggleAudio: () =>
+              _handleBriefingAudioTap(summary, openSheetOnFallback: false),
+          onAskVahan: () {
+            Navigator.of(ctx).pop();
+            if (mounted) {
+              context.push('/copilot');
+            }
+          },
+        ),
+      );
+    } finally {
+      _isBriefingSheetOpen = false;
+      if (mounted) {
+        ref.read(vahanFabHiddenProvider.notifier).state = false;
+      }
+    }
   }
 
-  Future<void> _handleBriefingAudioTap(TodaySummary summary) async {
+  Future<void> _handleBriefingAudioTap(
+    TodaySummary summary, {
+    bool openSheetOnFallback = true,
+  }) async {
     if (_audioStatus == BriefingAudioStatus.loading) return;
 
     final audioUrl = summary.briefingAudioUrl?.trim();
@@ -172,25 +202,28 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
           ),
         );
       }
-      await _showBriefingTranscriptSheet(summary);
+      if (openSheetOnFallback) {
+        await _showBriefingTranscriptSheet(summary);
+      }
       return;
     }
 
     if (_audioStatus == BriefingAudioStatus.playing) {
       await _audioPlayer.pause();
       if (mounted) {
-        setState(() => _audioStatus = BriefingAudioStatus.paused);
+        _setAudioStatus(BriefingAudioStatus.paused);
       }
       return;
     }
 
     if (_audioLoaded) {
-      setState(() => _audioStatus = BriefingAudioStatus.playing);
+      _setAudioStatus(BriefingAudioStatus.playing);
       await _audioPlayer.play();
       return;
     }
 
-    setState(() => _audioStatus = BriefingAudioStatus.loading);
+    _setAudioStatus(BriefingAudioStatus.loading);
+    ref.read(morningBriefingProvider.notifier).setAudioLoading(true);
     try {
       final bytes = await ref
           .read(todayRepositoryProvider)
@@ -198,19 +231,23 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       await _audioPlayer.loadBytes(bytes);
       _audioLoaded = true;
       if (mounted) {
-        setState(() => _audioStatus = BriefingAudioStatus.playing);
+        _setAudioStatus(BriefingAudioStatus.playing);
+        ref.read(morningBriefingProvider.notifier).setAudioLoading(false);
       }
       await _audioPlayer.play();
     } catch (_) {
       _audioLoaded = false;
       if (!mounted) return;
-      setState(() => _audioStatus = BriefingAudioStatus.error);
+      _setAudioStatus(BriefingAudioStatus.error);
+      ref.read(morningBriefingProvider.notifier).setAudioLoading(false);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Audio unavailable right now — showing text briefing'),
         ),
       );
-      await _showBriefingTranscriptSheet(summary);
+      if (openSheetOnFallback) {
+        await _showBriefingTranscriptSheet(summary);
+      }
     }
   }
 
@@ -281,6 +318,46 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     }
     if (sendWhatsAppAfter) {
       await _launchWhatsAppSlip(card);
+    }
+  }
+
+  Future<void> _showComplianceRenewSheet(TodayActionCard card) async {
+    if (!mounted) return;
+    ref.read(vahanFabHiddenProvider.notifier).state = true;
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useRootNavigator: true,
+        builder: (ctx) => _ComplianceRenewSheet(card: card),
+      );
+    } finally {
+      if (mounted) {
+        ref.read(vahanFabHiddenProvider.notifier).state = false;
+      }
+    }
+  }
+
+  Future<void> _handleComplianceSnooze(TodayActionCard card) async {
+    if (_inFlightIds.contains(card.id)) return;
+    setState(() => _inFlightIds.add(card.id));
+
+    final errMsg = await ref
+        .read(todayFeedProvider.notifier)
+        .snoozeCompliance(card: card, days: 3);
+
+    if (mounted) {
+      setState(() => _inFlightIds.remove(card.id));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            errMsg != null
+                ? 'Snooze failed: $errMsg'
+                : 'Reminder snoozed for 3 days',
+          ),
+          backgroundColor: errMsg != null ? AppColors.statusRed : null,
+        ),
+      );
     }
   }
 
@@ -361,6 +438,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(morningBriefingProvider, (_, __) {});
     final feedAsync = ref.watch(todayFeedProvider);
     final profile = ref.watch(userProfileProvider).valueOrNull;
     final unread = ref.watch(unreadNotificationsCountProvider).valueOrNull ?? 0;
@@ -746,6 +824,23 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
         accent = AppColors.statusAmber;
         badgeLabel = 'GPS ALERT';
         break;
+      case 'COMPLIANCE_EXPIRY':
+        final days = card.daysRemaining;
+        if (days != null && days < 0) {
+          accent = AppColors.statusRed;
+          final absDays = days.abs();
+          badgeLabel = 'EXPIRED $absDays ${absDays == 1 ? 'DAY' : 'DAYS'} AGO';
+        } else if (days != null && days <= 3) {
+          accent = AppColors.statusRed;
+          badgeLabel = days == 0
+              ? 'EXPIRES TODAY'
+              : 'DUE IN $days ${days == 1 ? 'DAY' : 'DAYS'}';
+        } else {
+          accent = AppColors.statusAmber;
+          final rem = days ?? 15;
+          badgeLabel = 'EXPIRING IN $rem ${rem == 1 ? 'DAY' : 'DAYS'}';
+        }
+        break;
       case 'SETTLEMENT_READY':
       default:
         accent = AppColors.statusGreen;
@@ -940,6 +1035,38 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       );
     }
 
+    if (card.cardType == 'COMPLIANCE_EXPIRY') {
+      return Row(
+        children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              key: Key('compliance_snooze_btn_${card.id}'),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+              ),
+              onPressed: busy ? null : () => _handleComplianceSnooze(card),
+              icon: const Icon(Icons.snooze_rounded, size: 18),
+              label: const Text('Snooze 3d'),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: ElevatedButton.icon(
+              key: Key('compliance_renew_btn_${card.id}'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 10),
+              ),
+              onPressed: busy ? null : () => _showComplianceRenewSheet(card),
+              icon: const Icon(Icons.verified_outlined, size: 18),
+              label: const Text('Renew'),
+            ),
+          ),
+        ],
+      );
+    }
+
     // SETTLEMENT_READY
     return SizedBox(
       width: double.infinity,
@@ -1123,106 +1250,453 @@ class _ActiveTripRow extends StatelessWidget {
   }
 }
 
-class _MorningBriefingSheet extends StatelessWidget {
+class _MorningBriefingSheet extends ConsumerStatefulWidget {
   final String previewText;
-  final TodayRepository repo;
+  final bool hasAudio;
+  final ValueListenable<BriefingAudioStatus> audioStatusListenable;
+  final VoidCallback onToggleAudio;
   final VoidCallback onAskVahan;
 
   const _MorningBriefingSheet({
     required this.previewText,
-    required this.repo,
+    required this.hasAudio,
+    required this.audioStatusListenable,
+    required this.onToggleAudio,
     required this.onAskVahan,
   });
 
   @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: FutureBuilder<Map<String, dynamic>?>(
-          future: repo.getMorningBriefingDetails(),
-          builder: (context, snapshot) {
-            final data = snapshot.data;
-            final syncedScript = data?['today_script']?.toString().trim();
-            final headline = (syncedScript != null && syncedScript.isNotEmpty)
-                ? syncedScript
-                : (data?['headline']?.toString() ?? previewText);
-            final items = data?['items'] is List
-                ? (data!['items'] as List).whereType<Map>().toList()
-                : const <Map>[];
+  ConsumerState<_MorningBriefingSheet> createState() =>
+      _MorningBriefingSheetState();
+}
 
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.auto_awesome, color: AppColors.primary),
-                    const SizedBox(width: 8),
-                    Text(
+class _MorningBriefingSheetState extends ConsumerState<_MorningBriefingSheet> {
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (mounted) {
+        ref.read(morningBriefingProvider.notifier).loadBriefing();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final briefing = ref.watch(morningBriefingProvider);
+    final syncedScript = briefing.todayScript?.trim();
+    final headline = (syncedScript != null && syncedScript.isNotEmpty)
+        ? syncedScript
+        : (briefing.headline ?? widget.previewText);
+    final items = briefing.items;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final maxSheetHeight = screenHeight * 0.85;
+    final maxHeadlineHeight = (screenHeight * 0.22).clamp(80.0, 180.0);
+    final maxAlertsHeight = (screenHeight * 0.35).clamp(160.0, 320.0);
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxSheetHeight),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.auto_awesome, color: AppColors.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
                       'Vahan Morning Brief',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w800,
                           ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  headline,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 14,
                   ),
-                ),
-                if (snapshot.connectionState == ConnectionState.waiting)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 16),
-                    child: LinearProgressIndicator(),
-                  )
-                else if (items.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  for (final it in items.take(3))
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: VahanCard(
-                        padding: const EdgeInsets.all(10),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              it['title']?.toString() ?? 'Alert',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              it['summary']?.toString() ?? '',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                      ),
+                  if (widget.hasAudio || briefing.isAudioLoading)
+                    ValueListenableBuilder<BriefingAudioStatus>(
+                      valueListenable: widget.audioStatusListenable,
+                      builder: (context, audioStatus, _) {
+                        final isAudioLoading =
+                            audioStatus == BriefingAudioStatus.loading ||
+                                briefing.isAudioLoading;
+                        final isPlaying =
+                            audioStatus == BriefingAudioStatus.playing;
+                        return IconButton(
+                          key: const Key('briefing_sheet_audio_button'),
+                          tooltip: isAudioLoading
+                              ? 'Loading morning audio'
+                              : (isPlaying
+                                  ? 'Pause morning audio'
+                                  : 'Play morning audio'),
+                          onPressed:
+                              isAudioLoading ? null : widget.onToggleAudio,
+                          icon: isAudioLoading
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Icon(
+                                  isPlaying
+                                      ? Icons.pause_circle_filled_rounded
+                                      : Icons.play_circle_filled_rounded,
+                                  color: AppColors.primary,
+                                ),
+                        );
+                      },
                     ),
                 ],
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
-                      foregroundColor: Colors.white,
+              ),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeadlineHeight),
+                child: SingleChildScrollView(
+                  child: Text(
+                    headline,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
                     ),
-                    onPressed: onAskVahan,
-                    icon: const Icon(Icons.mic_rounded),
-                    label: const Text('Open Vahan Copilot'),
+                  ),
+                ),
+              ),
+              if (briefing.isBriefingLoading && !briefing.hasLoaded)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: LinearProgressIndicator(
+                    key: Key('briefing_content_loading_indicator'),
+                  ),
+                )
+              else if (items.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Flexible(
+                  fit: FlexFit.loose,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: maxAlertsHeight),
+                    child: SingleChildScrollView(
+                      key: const Key('briefing_alerts_scroll_view'),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (int i = 0; i < items.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 8),
+                            VahanCard(
+                              padding: const EdgeInsets.all(10),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    items[i].title,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    items[i].summary,
+                                    style: Theme.of(context).textTheme.bodySmall,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ],
-            );
-          },
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  key: const Key('briefing_open_copilot_button'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                  ),
+                  onPressed: widget.onAskVahan,
+                  icon: const Icon(Icons.mic_rounded),
+                  label: const Text(
+                    'Open Vahan Copilot',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ComplianceRenewSheet extends ConsumerStatefulWidget {
+  final TodayActionCard card;
+
+  const _ComplianceRenewSheet({required this.card});
+
+  @override
+  ConsumerState<_ComplianceRenewSheet> createState() =>
+      _ComplianceRenewSheetState();
+}
+
+class _ComplianceRenewSheetState extends ConsumerState<_ComplianceRenewSheet> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _dateController;
+  String? _stagedUploadId;
+  bool _isUploading = false;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final nextYear = DateTime.now().add(const Duration(days: 365));
+    final defaultDate =
+        '${nextYear.year}-${nextYear.month.toString().padLeft(2, '0')}-${nextYear.day.toString().padLeft(2, '0')}';
+    _dateController = TextEditingController(text: defaultDate);
+  }
+
+  @override
+  void dispose() {
+    _dateController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final initial = DateTime.tryParse(_dateController.text.trim()) ??
+        DateTime.now().add(const Duration(days: 365));
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2045),
+    );
+    if (picked != null) {
+      _dateController.text =
+          '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+    }
+  }
+
+  Future<void> _uploadDocument(ImageSource source) async {
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(source: source, imageQuality: 85);
+    if (picked == null) return;
+
+    setState(() => _isUploading = true);
+    try {
+      final docType = (widget.card.docType ?? 'COMPLIANCE').toUpperCase();
+      final res = await ref.read(todayRepositoryProvider).stageComplianceDocument(
+            filePath: picked.path,
+            docCategory: docType,
+          );
+      if (!mounted) return;
+      setState(() => _stagedUploadId = res['upload_id']?.toString());
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Document staged — will auto-save with renewal'),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Document upload failed: $e'),
+            backgroundColor: AppColors.statusRed,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isUploading = false);
+    }
+  }
+
+  Future<void> _saveRenewal() async {
+    if (!(_formKey.currentState?.validate() ?? false) || _isSaving) return;
+    final vehicleId = widget.card.vehicleId;
+    final docType = widget.card.docType;
+    if (vehicleId == null || docType == null || docType.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Missing vehicle compliance metadata.'),
+          backgroundColor: AppColors.statusRed,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isSaving = true);
+    final err = await ref.read(todayFeedProvider.notifier).renewCompliance(
+          card: widget.card,
+          vehicleId: vehicleId,
+          docType: docType,
+          newExpiryDate: _dateController.text.trim(),
+          stagedUploadId: _stagedUploadId,
+        );
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+
+    if (err != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Renewal failed: $err'),
+          backgroundColor: AppColors.statusRed,
+        ),
+      );
+      return;
+    }
+
+    Navigator.of(context).pop();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Compliance renewed & alert resolved')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomInset),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            key: const Key('compliance_renew_sheet'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.verified_user_outlined, color: AppColors.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      widget.card.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                widget.card.explanation,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                key: const Key('compliance_renew_date_field'),
+                controller: _dateController,
+                readOnly: true,
+                onTap: _pickDate,
+                decoration: InputDecoration(
+                  labelText: 'New Expiry Date (YYYY-MM-DD)',
+                  suffixIcon: IconButton(
+                    icon: const Icon(Icons.calendar_today_rounded),
+                    onPressed: _pickDate,
+                  ),
+                ),
+                validator: (v) {
+                  final raw = (v ?? '').trim();
+                  if (raw.isEmpty || DateTime.tryParse(raw) == null) {
+                    return 'Select a valid YYYY-MM-DD expiry date';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'Upload New Document (Optional)',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('compliance_upload_camera_btn'),
+                      onPressed: _isUploading
+                          ? null
+                          : () => _uploadDocument(ImageSource.camera),
+                      icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                      label: const Text('Camera'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('compliance_upload_gallery_btn'),
+                      onPressed: _isUploading
+                          ? null
+                          : () => _uploadDocument(ImageSource.gallery),
+                      icon: const Icon(Icons.photo_library_outlined, size: 18),
+                      label: const Text('Gallery'),
+                    ),
+                  ),
+                ],
+              ),
+              if (_isUploading) ...[
+                const SizedBox(height: 8),
+                const LinearProgressIndicator(),
+              ],
+              if (_stagedUploadId != null && _stagedUploadId!.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: const [
+                    Icon(Icons.check_circle_rounded,
+                        size: 16, color: AppColors.statusGreen),
+                    SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Document attached — auto-saves on renewal',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.statusGreen,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  key: const Key('compliance_save_renewal_btn'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  onPressed: (_isSaving || _isUploading) ? null : _saveRenewal,
+                  icon: const Icon(Icons.check_rounded),
+                  label: Text(
+                    _isSaving ? 'Saving Renewal...' : 'Save Renewal',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

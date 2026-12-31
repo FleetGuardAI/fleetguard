@@ -125,8 +125,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) {
           final extra = state.extra as Map<String, dynamic>?;
           return PhoneVerificationScreen(
-            companyName: extra?['company_name'] ?? '',
-            inviteToken: extra?['invite_token'] ?? '',
+            companyName: extra?['company_name']?.toString() ?? '',
+            inviteToken: extra?['invite_token']?.toString() ?? '',
+            inviteCode: extra?['invite_code']?.toString(),
           );
         },
       ),

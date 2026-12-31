@@ -50,7 +50,7 @@ class OpenAIOCRProvider(OCRProvider):
         start_time = time.monotonic()
         
         try:
-            base64_image = self._encode_image(file_path)
+            base64_image = self._encode_image(file_data)
             
             prompt = """
             Extract the following details from this receipt and return ONLY a valid JSON object:

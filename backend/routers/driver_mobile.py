@@ -137,6 +137,9 @@ class DriverProfileRequest(BaseModel):
     license_number: Optional[str] = None
     aadhaar_number: Optional[str] = None
     employee_id: Optional[str] = None
+    dl_staged_upload_id: Optional[str] = None
+    aadhaar_staged_upload_id: Optional[str] = None
+    staged_upload_id: Optional[str] = None
 
 class DriverProfileResponse(BaseModel):
     id: int
@@ -1060,6 +1063,41 @@ async def register_driver_profile(
     if driver.verification_status in (None, VerificationStatus.REJECTED):
         driver.verification_status = VerificationStatus.PENDING_DOCUMENTS
 
+    from services.document_link_service import promote_staged_upload
+    if payload.dl_staged_upload_id:
+        await promote_staged_upload(
+            db,
+            org_id=driver.company_id,
+            upload_id=payload.dl_staged_upload_id,
+            entity_type="DRIVER",
+            entity_id=driver.id,
+            doc_type="DL",
+            uploaded_by=f"driver_{driver.id}",
+            document_number=payload.license_number,
+        )
+    if payload.aadhaar_staged_upload_id:
+        await promote_staged_upload(
+            db,
+            org_id=driver.company_id,
+            upload_id=payload.aadhaar_staged_upload_id,
+            entity_type="DRIVER",
+            entity_id=driver.id,
+            doc_type="AADHAAR",
+            uploaded_by=f"driver_{driver.id}",
+            document_number=payload.aadhaar_number,
+        )
+    if payload.staged_upload_id and not payload.dl_staged_upload_id:
+        await promote_staged_upload(
+            db,
+            org_id=driver.company_id,
+            upload_id=payload.staged_upload_id,
+            entity_type="DRIVER",
+            entity_id=driver.id,
+            doc_type="DL",
+            uploaded_by=f"driver_{driver.id}",
+            document_number=payload.license_number,
+        )
+
     from services.audit_service import record_driver_audit_event
     await record_driver_audit_event(
         db,
@@ -1089,7 +1127,8 @@ async def register_driver_profile(
 @router.post("/upload-document")
 async def upload_document(
     document_type: str = Form(..., description="license_front, license_back, aadhaar_front, aadhaar_back, selfie, signature, pod_photo, invoice, receipt"),
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    staged_upload_id: Optional[str] = Form(None),
     expiry_date: Optional[str] = Form(None),
     is_non_expiring: bool = Form(False),
     non_expiring_justification: Optional[str] = Form(None),
@@ -1197,6 +1236,82 @@ async def upload_document(
                 "verification_status": driver.verification_status.value if driver.verification_status else None,
                 "extracted_fields": None,
             }
+
+        if staged_upload_id and file is None:
+            from services.document_link_service import promote_staged_upload
+            from services.document_expiry_service import parse_date_safe, validate_expiry_or_raise
+
+            norm_exp_staged: Optional[str] = None
+            if document_type in ("license_front", "license_back"):
+                norm_exp_staged, _ = validate_expiry_or_raise(
+                    expiry_date=expiry_date,
+                    is_non_expiring=False,
+                    user_role=UserRole.DRIVER,
+                )
+            elif expiry_date:
+                norm_exp_staged, _ = validate_expiry_or_raise(expiry_date=expiry_date, is_non_expiring=False)
+
+            doc_row = await promote_staged_upload(
+                db,
+                org_id=driver.company_id,
+                upload_id=staged_upload_id,
+                entity_type="DRIVER",
+                entity_id=driver.id,
+                doc_type=document_type,
+                uploaded_by=f"driver_{driver.id}",
+                expiry_date=norm_exp_staged,
+                document_number=document_number,
+            )
+            if document_type in ("license_front", "license_back") and norm_exp_staged:
+                parsed_lic = parse_date_safe(norm_exp_staged)
+                if parsed_lic:
+                    driver.license_valid_until = parsed_lic
+            if document_number and document_type in ("license_front", "license_back") and not driver.license_number:
+                driver.license_number = document_number
+            elif document_number and document_type in ("aadhaar_front", "aadhaar_back") and not driver.aadhaar_number:
+                driver.aadhaar_number = document_number
+
+            from models.document import Document, DocumentVerificationStatus
+            all_docs_result = await db.execute(
+                select(Document)
+                .where(Document.target_id == str(driver.id))
+                .where(Document.target_type == "DRIVER")
+                .where(Document.company_id == driver.company_id)
+                .order_by(desc(Document.created_at))
+            )
+            all_docs = all_docs_result.scalars().all()
+            latest_by_category = {}
+            for d in all_docs:
+                if d.category and d.category not in latest_by_category:
+                    latest_by_category[d.category] = d
+            required_categories = ["license_front", "license_back", "aadhaar_front", "aadhaar_back", "selfie"]
+            has_all_required = all(latest_by_category.get(cat) is not None for cat in required_categories)
+            any_latest_rejected = any(
+                latest_by_category.get(cat) is not None
+                and latest_by_category[cat].verification_status == DocumentVerificationStatus.REJECTED
+                for cat in required_categories
+            )
+            if has_all_required:
+                driver.verification_status = VerificationStatus.PENDING_APPROVAL
+            elif any_latest_rejected:
+                driver.verification_status = VerificationStatus.REJECTED
+            else:
+                driver.verification_status = VerificationStatus.PENDING_DOCUMENTS
+
+            await db.commit()
+            await db.refresh(driver)
+            signed_url = storage_service.create_signed_url(
+                doc_row.storage_path, expected_company_id=driver.company_id
+            ) or doc_row.storage_path
+            return {
+                "message": f"{document_type} uploaded successfully",
+                "url": signed_url,
+                "verification_status": driver.verification_status.value if driver.verification_status else None,
+                "extracted_fields": doc_row.document_metadata,
+            }
+
+        if file is None:
+            raise HTTPException(status_code=400, detail="Either file or staged_upload_id is required.")
 
         from services.unified_pipeline_service import UnifiedPipelineService
         from services.document_expiry_service import parse_date_safe, validate_expiry_or_raise

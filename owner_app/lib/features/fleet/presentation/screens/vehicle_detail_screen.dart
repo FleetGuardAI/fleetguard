@@ -445,10 +445,10 @@ class _VehicleDetailScreenState extends ConsumerState<VehicleDetailScreen> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      InfoRow(label: 'Insurance Expiry', value: v.insuranceExpiry ?? 'Missing'),
-                      InfoRow(label: 'PUC Expiry', value: v.pucExpiry ?? 'Missing'),
-                      InfoRow(label: 'Fitness Expiry', value: v.fitnessExpiry ?? 'Missing'),
-                      InfoRow(label: 'Permit Expiry', value: v.permitExpiry ?? 'Missing'),
+                      _ComplianceExpiryRow(label: 'Insurance Expiry', rawDate: v.insuranceExpiry),
+                      _ComplianceExpiryRow(label: 'PUC Expiry', rawDate: v.pucExpiry),
+                      _ComplianceExpiryRow(label: 'Fitness Expiry', rawDate: v.fitnessExpiry),
+                      _ComplianceExpiryRow(label: 'Permit Expiry', rawDate: v.permitExpiry),
                       const SizedBox(height: 10),
                       Row(
                         children: [
@@ -538,6 +538,108 @@ class _VehicleDetailScreenState extends ConsumerState<VehicleDetailScreen> {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _ComplianceExpiryRow extends StatelessWidget {
+  final String label;
+  final String? rawDate;
+
+  const _ComplianceExpiryRow({
+    required this.label,
+    required this.rawDate,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmed = rawDate?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            const Text(
+              'Missing',
+              style: TextStyle(
+                color: AppColors.coolGray,
+                fontWeight: FontWeight.w600,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final shortDate = trimmed.substring(0, trimmed.length.clamp(0, 10));
+    final parsed = DateTime.tryParse(shortDate);
+    final Color statusColor;
+    final String statusLabel;
+
+    if (parsed == null) {
+      statusColor = AppColors.coolGray;
+      statusLabel = shortDate;
+    } else {
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      final diffDays = DateTime(parsed.year, parsed.month, parsed.day)
+          .difference(today)
+          .inDays;
+      if (diffDays < 0) {
+        statusColor = AppColors.statusRed;
+        statusLabel = 'Expired';
+      } else if (diffDays <= 15) {
+        statusColor = AppColors.statusAmber;
+        statusLabel = '${diffDays}d left';
+      } else {
+        statusColor = AppColors.statusGreen;
+        statusLabel = 'Valid';
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+          Text(
+            shortDate,
+            style: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: statusColor.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: statusColor.withValues(alpha: 0.4)),
+            ),
+            child: Text(
+              statusLabel,
+              style: TextStyle(
+                color: statusColor,
+                fontWeight: FontWeight.w700,
+                fontSize: 11,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

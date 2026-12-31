@@ -4,6 +4,8 @@ class ApiEndpoints {
 
   // --- Driver App Auth ---
   static const String verifyInvite = '/api/v1/driver-app/verify-invite';
+  static String driverMobileInviteLookup(String inviteCode) => '/api/v1/driver-mobile/invites/$inviteCode';
+  static String driverMobileInviteAccept(String inviteCode) => '/api/v1/driver-mobile/invites/$inviteCode/accept';
   static const String sendOtp = '/api/v1/driver-app/send-otp';
   static const String resendOtp = '/api/v1/driver-app/resend-otp';
   static const String verifyOtp = '/api/v1/driver-app/verify-otp';

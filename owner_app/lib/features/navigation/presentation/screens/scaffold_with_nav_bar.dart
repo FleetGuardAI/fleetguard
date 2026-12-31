@@ -8,6 +8,8 @@ import '../../../../core/services/owner_realtime_service.dart';
 import '../../../../core/storage/offline_cache_service.dart';
 import '../../../../core/theme/app_colors.dart';
 
+final vahanFabHiddenProvider = StateProvider<bool>((ref) => false);
+
 class ScaffoldWithNavBar extends ConsumerStatefulWidget {
   const ScaffoldWithNavBar({
     required this.child,
@@ -61,6 +63,10 @@ class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
     final isSocketDown = ref.watch(ownerConnectionLostProvider);
     final isOffline = ref.watch(isOfflineModeProvider);
     final pendingSync = ref.watch(pendingSyncCountProvider);
+    final hideVahanFab = ref.watch(vahanFabHiddenProvider);
+    final showOfflineBanner = isOffline || pendingSync > 0;
+    final showSocketBanner = !showOfflineBanner && isSocketDown;
+    final hasTopBanner = showOfflineBanner || showSocketBanner;
 
     return PopScope(
       canPop: currentIndex == 0,
@@ -72,68 +78,88 @@ class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
       child: Scaffold(
         body: Column(
           children: [
-            if (isOffline || pendingSync > 0)
-              MaterialBanner(
-                backgroundColor: Colors.amber.shade100,
-                leading: const Icon(Icons.cloud_off_rounded, color: Colors.brown),
-                content: Text(
-                  isOffline
-                      ? 'Offline mode — showing last verified snapshot.${pendingSync > 0 ? ' $pendingSync queued action(s).' : ''}'
-                      : '$pendingSync offline action(s) queued to sync.',
-                  style: const TextStyle(
-                      color: Colors.brown,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () async {
-                      await ref.read(apiClientProvider).flushPendingActions();
-                      final left = await ref
-                          .read(offlineCacheServiceProvider)
-                          .getPendingActions();
-                      ref.read(pendingSyncCountProvider.notifier).state =
-                          left.length;
-                    },
-                    child: const Text('Sync Now'),
+            if (showOfflineBanner)
+              ColoredBox(
+                color: Colors.amber.shade100,
+                child: SafeArea(
+                  bottom: false,
+                  child: MaterialBanner(
+                    backgroundColor: Colors.amber.shade100,
+                    leading: const Icon(Icons.cloud_off_rounded, color: Colors.brown),
+                    content: Text(
+                      isOffline
+                          ? 'Offline mode — showing last verified snapshot.${pendingSync > 0 ? ' $pendingSync queued action(s).' : ''}'
+                          : '$pendingSync offline action(s) queued to sync.',
+                      style: const TextStyle(
+                          color: Colors.brown,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () async {
+                          await ref.read(apiClientProvider).flushPendingActions();
+                          final left = await ref
+                              .read(offlineCacheServiceProvider)
+                              .getPendingActions();
+                          ref.read(pendingSyncCountProvider.notifier).state =
+                              left.length;
+                        },
+                        child: const Text('Sync Now'),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               )
-            else if (isSocketDown)
-              MaterialBanner(
-                backgroundColor: Colors.orange.shade100,
-                leading: const Icon(Icons.wifi_off, color: Colors.deepOrange),
-                content: const Text(
-                  'Live fleet connection interrupted. Reconnecting...',
-                  style: TextStyle(
-                      color: Colors.deepOrange,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => ref
-                        .read(ownerRealtimeServiceProvider)
-                        .resetAndReconnect(),
-                    child: const Text('Retry'),
+            else if (showSocketBanner)
+              ColoredBox(
+                color: Colors.orange.shade100,
+                child: SafeArea(
+                  bottom: false,
+                  child: MaterialBanner(
+                    backgroundColor: Colors.orange.shade100,
+                    leading: const Icon(Icons.wifi_off, color: Colors.deepOrange),
+                    content: const Text(
+                      'Live fleet connection interrupted. Reconnecting...',
+                      style: TextStyle(
+                          color: Colors.deepOrange,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => ref
+                            .read(ownerRealtimeServiceProvider)
+                            .resetAndReconnect(),
+                        child: const Text('Retry'),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
-            Expanded(child: widget.child),
+            Expanded(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: hasTopBanner,
+                child: widget.child,
+              ),
+            ),
           ],
         ),
         extendBody: true,
-        floatingActionButton: FloatingActionButton.extended(
-          heroTag: 'vahan_copilot_fab',
-          onPressed: () => context.push('/copilot'),
-          backgroundColor: AppColors.primary,
-          foregroundColor: Colors.white,
-          icon: const Icon(Icons.mic_rounded),
-          label: const Text(
-            'Vahan',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-        ),
+        floatingActionButton: hideVahanFab
+            ? null
+            : FloatingActionButton.extended(
+                heroTag: 'vahan_copilot_fab',
+                onPressed: () => context.push('/copilot'),
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+                icon: const Icon(Icons.mic_rounded),
+                label: const Text(
+                  'Vahan',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
         bottomNavigationBar: SafeArea(
           bottom: true,
           child: Container(

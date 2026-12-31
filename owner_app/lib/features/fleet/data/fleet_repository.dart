@@ -30,6 +30,11 @@ class Vehicle {
   final String? pucExpiry;
   final String? fitnessExpiry;
   final String? permitExpiry;
+  final double? expectedMileageKmpl;
+  final double? currentOdometerKm;
+  final String ownershipType;
+  final String? chassisNumber;
+  final String? rcUrl;
   final String? vin;
   final String? engineNumber;
 
@@ -53,6 +58,11 @@ class Vehicle {
     this.pucExpiry,
     this.fitnessExpiry,
     this.permitExpiry,
+    this.expectedMileageKmpl,
+    this.currentOdometerKm,
+    this.ownershipType = 'OWNED',
+    this.chassisNumber,
+    this.rcUrl,
     this.vin,
     this.engineNumber,
   });
@@ -100,6 +110,15 @@ class Vehicle {
       pucExpiry: json['puc_expiry']?.toString(),
       fitnessExpiry: json['fitness_expiry']?.toString(),
       permitExpiry: json['permit_expiry']?.toString(),
+      expectedMileageKmpl: (json['expected_mileage_kmpl'] as num?)?.toDouble(),
+      currentOdometerKm:
+          (json['current_odometer_km'] ?? json['current_odometer']) is num
+              ? ((json['current_odometer_km'] ?? json['current_odometer']) as num)
+                  .toDouble()
+              : null,
+      ownershipType: (json['ownership_type'] ?? 'OWNED').toString(),
+      chassisNumber: (json['chassis_number'] ?? json['vin'])?.toString(),
+      rcUrl: json['rc_url']?.toString(),
       vin: json['vin']?.toString(),
       engineNumber: json['engine_number']?.toString(),
     );
@@ -146,6 +165,51 @@ class Driver {
       licenseValidUntil: json['license_valid_until']?.toString(),
       employeeId: json['employee_id']?.toString(),
       avatarUrl: json['avatar_url']?.toString(),
+    );
+  }
+}
+
+class DriverInvite {
+  final String inviteId;
+  final String inviteCode;
+  final String qrPayload;
+  final String shareUrl;
+  final String whatsappText;
+  final int? vehicleId;
+  final String? vehicleRegistration;
+  final int maxUses;
+  final int usesCount;
+  final DateTime expiresAt;
+  final DateTime? createdAt;
+
+  const DriverInvite({
+    required this.inviteId,
+    required this.inviteCode,
+    required this.qrPayload,
+    required this.shareUrl,
+    required this.whatsappText,
+    this.vehicleId,
+    this.vehicleRegistration,
+    required this.maxUses,
+    required this.usesCount,
+    required this.expiresAt,
+    this.createdAt,
+  });
+
+  factory DriverInvite.fromJson(Map<String, dynamic> json) {
+    return DriverInvite(
+      inviteId: (json['invite_id'] ?? '').toString(),
+      inviteCode: (json['invite_code'] ?? '').toString(),
+      qrPayload: (json['qr_payload'] ?? '').toString(),
+      shareUrl: (json['share_url'] ?? '').toString(),
+      whatsappText: (json['whatsapp_text'] ?? '').toString(),
+      vehicleId: (json['vehicle_id'] as num?)?.toInt(),
+      vehicleRegistration: json['vehicle_registration']?.toString(),
+      maxUses: (json['max_uses'] as num?)?.toInt() ?? 1,
+      usesCount: (json['uses_count'] as num?)?.toInt() ?? 0,
+      expiresAt: DateTime.tryParse((json['expires_at'] ?? '').toString()) ??
+          DateTime.now().toUtc().add(const Duration(hours: 24)),
+      createdAt: DateTime.tryParse((json['created_at'] ?? '').toString()),
     );
   }
 }
@@ -200,6 +264,49 @@ class FleetRepository {
 
   FleetRepository(this._dio, this._cache);
 
+  Future<DriverInvite> createDriverInvite({
+    int? vehicleId,
+    int maxUses = 1,
+    int expiresInHours = 24,
+  }) async {
+    try {
+      final response = await _dio.post(
+        '/api/v1/drivers/invites',
+        data: {
+          if (vehicleId != null) 'vehicle_id': vehicleId,
+          'max_uses': maxUses,
+          'expires_in_hours': expiresInHours,
+        },
+      );
+      return DriverInvite.fromJson(
+        Map<String, dynamic>.from(response.data as Map),
+      );
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<List<DriverInvite>> listDriverInvites() async {
+    try {
+      final response = await _dio.get('/api/v1/drivers/invites');
+      final raw = response.data is List ? response.data as List : const [];
+      return raw
+          .whereType<Map>()
+          .map((e) => DriverInvite.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  Future<void> revokeDriverInvite(String inviteId) async {
+    try {
+      await _dio.delete('/api/v1/drivers/invites/$inviteId');
+    } catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
   Future<String> generateInviteQR(
     String label, {
     int maxUses = 1,
@@ -226,7 +333,19 @@ class FleetRepository {
         'file': await MultipartFile.fromFile(filePath),
       });
       final response = await _dio.post('/api/v1/documents/ocr/rc', data: formData);
-      return Map<String, dynamic>.from(response.data['data'] as Map);
+      final root = response.data is Map
+          ? Map<String, dynamic>.from(response.data as Map)
+          : <String, dynamic>{};
+      final rawData = root['data'] is Map
+          ? Map<String, dynamic>.from(root['data'] as Map)
+          : <String, dynamic>{};
+      if (root['upload_id'] != null) {
+        rawData['upload_id'] = root['upload_id'];
+      }
+      if (root['preview_url'] != null) {
+        rawData['preview_url'] = root['preview_url'];
+      }
+      return rawData;
     } catch (e) {
       throw ApiException.fromDio(e);
     }
@@ -239,7 +358,19 @@ class FleetRepository {
       });
       final response =
           await _dio.post('/api/v1/documents/ocr/license', data: formData);
-      return Map<String, dynamic>.from(response.data['data'] as Map);
+      final root = response.data is Map
+          ? Map<String, dynamic>.from(response.data as Map)
+          : <String, dynamic>{};
+      final rawData = root['data'] is Map
+          ? Map<String, dynamic>.from(root['data'] as Map)
+          : <String, dynamic>{};
+      if (root['upload_id'] != null) {
+        rawData['upload_id'] = root['upload_id'];
+      }
+      if (root['preview_url'] != null) {
+        rawData['preview_url'] = root['preview_url'];
+      }
+      return rawData;
     } catch (e) {
       throw ApiException.fromDio(e);
     }
