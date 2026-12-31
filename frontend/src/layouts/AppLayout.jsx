@@ -1,25 +1,25 @@
-import { useState, useEffect, useRef } from 'react';
+import { Suspense, useState, useEffect, useRef } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
-  AudioLines,
   History,
   Menu,
   MessageSquare,
   Mic,
-  Pause,
   Plus,
   Search,
   Sparkles,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useSubscription } from '@/context/SubscriptionContext';
+import { useLanguage } from '@/i18n/LanguageContext';
 import { Sidebar, SIDEBAR_WIDTH } from '@/components/shared/Sidebar';
+import { MorningBriefAudioPill } from '@/components/shared/MorningBriefAudioPill';
 import {
   SubscriptionStatusBlockingScreen,
   SubscriptionWorkspaceBanner,
 } from '@/components/shared/SubscriptionStatusBanner';
-import { Loader } from '@/components/ui/Loader';
+import { TruckLoader } from '@/components/ui/TruckLoader';
 import { MatteButton } from '@/components/ui/MatteButton';
 import { useIsMobile } from '@/hooks/useMediaQuery';
 import { cn } from '@/utils/cn';
@@ -47,7 +47,30 @@ function getTodayFormatted() {
   });
 }
 
-function resolveHeaderMeta(pathname, search, userName) {
+function buildWarmPulseSubtitle(urgentCount, language) {
+  const dateStr = getTodayFormatted();
+  const hour = new Date().getHours();
+  const isHindi = language === 'hi';
+
+  if (urgentCount > 0) {
+    if (isHindi) {
+      return `${dateStr} · ${urgentCount} ${urgentCount === 1 ? 'चीज़' : 'चीज़ें'} आज आपके ध्यान के लिए हैं।`;
+    }
+    return `${dateStr} · ${urgentCount} ${urgentCount === 1 ? 'item needs' : 'items need'} your nod today.`;
+  }
+
+  if (hour >= 19 || hour < 5) {
+    return isHindi
+      ? `${dateStr} · आज का हिसाब तैयार है।`
+      : `${dateStr} · Today's wrap-up is ready.`;
+  }
+
+  return isHindi
+    ? `${dateStr} · सब गाड़ियां smooth चल रही हैं — कोई urgent alert नहीं।`
+    : `${dateStr} · Everything’s running smoothly — no urgent alerts.`;
+}
+
+function resolveHeaderMeta(pathname, search, userName, { language = 'en', urgentCount = 0 } = {}) {
   const isLiveFleet =
     pathname.startsWith('/dashboard/vehicles') &&
     new URLSearchParams(search).get('view') === 'live';
@@ -59,9 +82,11 @@ function resolveHeaderMeta(pathname, search, userName) {
     };
   }
   if (pathname === '/dashboard' || pathname === '/dashboard/') {
+    const isHindi = language === 'hi';
     return {
-      title: `${getGreeting()}, ${userName}`,
-      subtitle: `${getTodayFormatted()} · ${BRAND_NAME}`,
+      isToday: true,
+      title: isHindi ? `नमस्ते, ${userName} जी` : `Namaste, ${userName} ji`,
+      subtitle: buildWarmPulseSubtitle(urgentCount, language),
     };
   }
   if (pathname.startsWith('/dashboard/trips')) {
@@ -179,16 +204,15 @@ function AppLayoutShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { user, loading: authChecking } = useAuth();
   const { loading: subLoading, isSuspended, isExpired, hasFeature } = useSubscription();
+  const { language } = useLanguage();
   const contentWrapperRef = useRef(null);
   const askInputRef = useRef(null);
   const copilotBarRef = useRef(null);
-  const briefAudioRef = useRef(null);
-  const briefTimerRef = useRef(null);
 
   const [askValue, setAskValue] = useState('');
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [recentChats, setRecentChats] = useState([]);
-  const [briefPlaying, setBriefPlaying] = useState(false);
+  const [todayUrgentCount, setTodayUrgentCount] = useState(0);
 
   const isMobile = useIsMobile();
   const navigate = useNavigate();
@@ -256,58 +280,17 @@ function AppLayoutShell() {
     };
   }, [copilotOpen]);
 
+  // Sync live urgent action count from Today dashboard (single source of truth)
   useEffect(() => {
-    return () => {
-      if (briefTimerRef.current) clearTimeout(briefTimerRef.current);
-      if (briefAudioRef.current) {
-        try {
-          briefAudioRef.current.pause();
-        } catch {
-          // ignore cleanup error
-        }
+    const onPulse = (e) => {
+      const count = Number(e?.detail?.urgentCount ?? 0);
+      if (Number.isFinite(count) && count >= 0) {
+        setTodayUrgentCount(count);
       }
     };
+    window.addEventListener('fleetguard:today-pulse', onPulse);
+    return () => window.removeEventListener('fleetguard:today-pulse', onPulse);
   }, []);
-
-  const handleToggleMorningBrief = async () => {
-    if (briefPlaying) {
-      if (briefTimerRef.current) clearTimeout(briefTimerRef.current);
-      if (briefAudioRef.current) {
-        try {
-          briefAudioRef.current.pause();
-        } catch {
-          // ignore
-        }
-      }
-      setBriefPlaying(false);
-      return;
-    }
-
-    setBriefPlaying(true);
-    try {
-      const res = await fetch(`${API_BASE}/v1/copilot/morning-briefing/audio?lang=en`, {
-        credentials: 'include',
-      });
-      if (res.ok) {
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
-        briefAudioRef.current = audio;
-        audio.onended = () => {
-          setBriefPlaying(false);
-          URL.revokeObjectURL(url);
-        };
-        await audio.play();
-        return;
-      }
-    } catch {
-      // Fallback to gentle timed playback state if TTS audio is unavailable
-    }
-
-    briefTimerRef.current = setTimeout(() => {
-      setBriefPlaying(false);
-    }, 10000);
-  };
 
   const handleAskSubmit = (promptText) => {
     const query = (promptText ?? askValue).trim();
@@ -319,10 +302,11 @@ function AppLayoutShell() {
     }
   };
 
-  if (authChecking || subLoading) {
+  // Only render a full-viewport loader on the initial cold auth boot
+  if (authChecking) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[#F5F4F0] text-[#1C1F22]">
-        <Loader size="lg" />
+        <TruckLoader message="Preparing your fleet workspace..." subtext="Verifying session securely" />
       </div>
     );
   }
@@ -332,7 +316,10 @@ function AppLayoutShell() {
   }
 
   const userName = user?.name?.split(' ')[0] || user?.name || 'Owner';
-  const headerMeta = resolveHeaderMeta(location.pathname, location.search, userName);
+  const headerMeta = resolveHeaderMeta(location.pathname, location.search, userName, {
+    language,
+    urgentCount: todayUrgentCount,
+  });
   const isTodayRoute =
     location.pathname === '/dashboard' || location.pathname === '/dashboard/';
 
@@ -351,21 +338,26 @@ function AppLayoutShell() {
         className="transition-all duration-300 min-h-screen flex flex-col flex-1 min-w-0 max-w-full overflow-x-hidden relative"
         style={!isMobile ? { marginLeft: `${SIDEBAR_WIDTH}px` } : undefined}
       >
-        {/* Compact #1C1F22 Anodized Graphite Header */}
+        {/* Compact #1C1F22 Anodized Graphite Header with subtle warm ambient glow */}
         <header
           className={cn(
-            'sticky top-0 z-30 bg-[#1C1F22] v2-graphite-sheen text-[#F5F4F0] px-4 md:px-6 lg:px-8 py-3 shrink-0',
-            !isTodayRoute && 'border-b border-white/[0.08]'
+            'sticky top-0 z-30 bg-[#1C1F22] v2-graphite-sheen text-[#FAFAF9] px-4 md:px-6 lg:px-8 shrink-0 relative overflow-visible',
+            isTodayRoute ? 'pt-4 pb-5' : 'py-3 border-b border-white/[0.08]'
           )}
+          style={{
+            backgroundImage: isTodayRoute
+              ? 'radial-gradient(ellipse 52% 130% at 0% 0%, rgba(217, 161, 27, 0.085), transparent 65%)'
+              : undefined,
+          }}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {/* Left: Mobile toggle + Personal Greeting / Page Title */}
+            {/* Left: Mobile toggle + Warm Namaste Greeting / Page Title */}
             <div className="flex items-center gap-3 min-w-0">
               {isMobile && (
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(true)}
-                  className="p-2 rounded-[8px] border border-white/[0.14] text-[#F5F4F0] hover:bg-white/[0.06]"
+                  className="p-2 rounded-[8px] border border-white/[0.14] text-[#FAFAF9] hover:bg-white/[0.06]"
                   title="Open Navigation Menu"
                   aria-label="Open navigation menu"
                 >
@@ -373,10 +365,15 @@ function AppLayoutShell() {
                 </button>
               )}
               <div className="min-w-0">
-                <h1 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.015em] text-[#F5F4F0] leading-tight truncate">
+                <h1
+                  className={cn(
+                    'font-semibold tracking-tight text-[#FAFAF9] leading-tight truncate',
+                    headerMeta.isToday ? 'text-[22px] sm:text-[24px]' : 'text-[18px] sm:text-[20px]'
+                  )}
+                >
                   {headerMeta.title}
                 </h1>
-                <p className="text-[11px] sm:text-[12px] text-[#A8ADB5] truncate">
+                <p className="text-[12px] text-[#B8B4AC] truncate mt-0.5">
                   {headerMeta.subtitle}
                 </p>
               </div>
@@ -507,23 +504,8 @@ function AppLayoutShell() {
                 </div>
               )}
 
-              {/* Play Morning Brief */}
-              {canIntelligence && (
-                <MatteButton
-                  variant="outline-dark"
-                  size="sm"
-                  onClick={handleToggleMorningBrief}
-                  icon={
-                    briefPlaying ? (
-                      <Pause className="h-3.5 w-3.5" />
-                    ) : (
-                      <AudioLines className="h-3.5 w-3.5" />
-                    )
-                  }
-                >
-                  {briefPlaying ? 'Pause brief' : 'Play morning brief'}
-                </MatteButton>
-              )}
+              {/* Morphing Morning Brief Audio Pill */}
+              {canIntelligence && <MorningBriefAudioPill lang={language} />}
 
               {/* + New trip Primary Inverted Key */}
               {canCreateTrip && (
@@ -555,7 +537,21 @@ function AppLayoutShell() {
           )}
         >
           <SubscriptionWorkspaceBanner />
-          <Outlet />
+          {subLoading ? (
+            <div className="flex items-center justify-center py-24 min-h-[360px]">
+              <TruckLoader message="Loading workspace..." />
+            </div>
+          ) : (
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center py-24 min-h-[360px]">
+                  <TruckLoader message="Loading view..." />
+                </div>
+              }
+            >
+              <Outlet />
+            </Suspense>
+          )}
         </main>
         {hasFeature('gps_tracking') && <PersistentFleetMapLayer />}
       </div>

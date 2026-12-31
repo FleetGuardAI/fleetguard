@@ -1,26 +1,24 @@
-import { Loader2 } from 'lucide-react';
+import { TruckLoader } from '@/components/ui/TruckLoader';
 import { cn } from '@/utils/cn';
 
-export function Loader({ size = 'md', className, fullPage, text }) {
-  const sizes = { sm: 'h-4 w-4', md: 'h-8 w-8', lg: 'h-12 w-12' };
+/**
+ * Shared Loader wrapper — delegates all page, route, and inline loaders
+ * to the monochrome animated TruckLoader component.
+ */
+export function Loader({ size = 'md', className, fullPage, text, subtext }) {
+  const compact = size === 'sm';
 
   if (fullPage) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface/80 backdrop-blur-sm">
-        <div className="flex flex-col items-center gap-3">
-          <Loader2 className={cn('animate-spin text-brand-600', sizes[size])} />
-          {text && <p className="text-sm text-content-secondary animate-pulse">{text}</p>}
-        </div>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#F5F4F0]/90 backdrop-blur-sm">
+        <TruckLoader message={text} subtext={subtext} />
       </div>
     );
   }
 
   return (
-    <div className={cn('flex items-center justify-center py-12', className)}>
-      <div className="flex flex-col items-center gap-3">
-        <Loader2 className={cn('animate-spin text-brand-600', sizes[size])} />
-        {text && <p className="text-sm text-content-secondary">{text}</p>}
-      </div>
+    <div className={cn('flex items-center justify-center', compact ? 'py-4' : 'py-10', className)}>
+      <TruckLoader message={text} subtext={subtext} compact={compact} />
     </div>
   );
 }

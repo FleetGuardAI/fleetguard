@@ -29,7 +29,7 @@ const STARTER_CARDS = [
     subtitle: 'Trucks active, idle & priority alerts',
     prompt: 'Show me the fleet health overview with active trucks, idle vehicles, and priority alerts',
     icon: HeartPulse,
-    accent: 'text-emerald-600 bg-emerald-50 border-emerald-200/70',
+    accent: 'text-zinc-900 bg-zinc-100 border-zinc-200',
   },
   {
     id: 'fuel-spikes',
@@ -1174,8 +1174,8 @@ export default function ChatBox() {
                     className={cn(
                       'group relative flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 text-xs transition-all cursor-pointer border',
                       isActive
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950 font-medium shadow-2xs'
-                        : 'border-transparent hover:bg-slate-50 text-slate-700'
+                        ? 'bg-zinc-900/[0.06] border-zinc-900/20 text-zinc-900 font-medium shadow-2xs'
+                        : 'border-transparent hover:bg-zinc-100/70 text-zinc-700'
                     )}
                   >
                     {isEditing ? (
@@ -1193,14 +1193,14 @@ export default function ChatBox() {
                           }}
                           autoFocus
                           aria-label="Rename conversation title"
-                          className="flex-1 min-w-0 px-2 py-1 rounded-md border border-emerald-300 bg-white text-xs text-slate-900 focus:outline-none"
+                          className="flex-1 min-w-0 px-2 py-1 rounded-md border border-zinc-400 bg-white text-xs text-zinc-900 focus:outline-none focus:border-zinc-900"
                         />
                         <button
                           type="button"
                           disabled={isRenaming}
                           onClick={() => commitInlineRename(conv.id)}
                           aria-label="Save title"
-                          className="p-1 rounded-md text-[#16A34A] hover:bg-emerald-100 cursor-pointer"
+                          className="p-1 rounded-md text-zinc-900 hover:bg-zinc-200 cursor-pointer"
                         >
                           <Check className="w-3.5 h-3.5" />
                         </button>
@@ -1219,7 +1219,7 @@ export default function ChatBox() {
                           <MessageSquare
                             className={cn(
                               'w-3.5 h-3.5 flex-shrink-0',
-                              isActive ? 'text-[#16A34A]' : 'text-slate-400'
+                              isActive ? 'text-zinc-900' : 'text-zinc-400'
                             )}
                           />
                           <div className="min-w-0 flex-1">
@@ -1394,14 +1394,14 @@ export default function ChatBox() {
           </div>
 
           <div className="flex items-center gap-2 flex-shrink-0">
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 text-[11px] font-medium text-emerald-700 whitespace-nowrap">
-              <Sparkles className="w-3 h-3 text-[#16A34A]" />
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-zinc-100 border border-zinc-200 text-[11px] font-medium text-zinc-800 whitespace-nowrap">
+              <Sparkles className="w-3 h-3 text-zinc-700" />
               <span>the vahan Intelligence</span>
             </span>
             <button
               type="button"
               onClick={startNewChat}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-emerald-50 hover:border-[#16A34A]/40 hover:text-[#16A34A] text-xs font-medium text-slate-700 transition-colors cursor-pointer whitespace-nowrap flex-shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-zinc-200 bg-white hover:bg-zinc-100 hover:border-zinc-400 hover:text-zinc-900 text-xs font-medium text-zinc-700 transition-colors cursor-pointer whitespace-nowrap flex-shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>New</span>
@@ -1420,7 +1420,7 @@ export default function ChatBox() {
             <div className="max-w-3xl mx-auto space-y-5">
               {isLoading ? (
                 <div className="flex items-center justify-center py-16 text-slate-400 text-xs gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin text-[#16A34A]" />
+                  <Loader2 className="w-4 h-4 animate-spin text-zinc-700" />
                   <span>Loading conversation...</span>
                 </div>
               ) : isEmpty ? (
@@ -1430,7 +1430,7 @@ export default function ChatBox() {
                   className="py-8 sm:py-12 flex flex-col items-center text-center space-y-7"
                 >
                   <div className="space-y-3 max-w-md">
-                    <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-center shadow-xs p-2">
+                    <div className="w-12 h-12 mx-auto rounded-xl bg-zinc-100 border border-zinc-200 flex items-center justify-center shadow-xs p-2">
                       <img
                         src="/assets/the_vahan_logo.png"
                         alt="the vahan"
@@ -1438,7 +1438,7 @@ export default function ChatBox() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#16A34A]">
+                      <span className="text-[11px] font-semibold tracking-wider text-zinc-600">
                         the vahan AI Co-Pilot
                       </span>
                       <h2 className="text-xl font-semibold text-slate-900 tracking-tight">
@@ -1458,13 +1458,13 @@ export default function ChatBox() {
                           key={card.id}
                           type="button"
                           onClick={() => handleSend(card.prompt)}
-                          className="group flex items-start gap-3 p-4 rounded-2xl border border-slate-200 bg-white hover:border-[#16A34A]/50 hover:bg-emerald-50/30 hover:shadow-sm transition-all text-left cursor-pointer"
+                          className="group flex items-start gap-3 p-4 rounded-[8px] border border-zinc-200 bg-white hover:border-zinc-900/40 hover:bg-zinc-50 hover:shadow-sm transition-all text-left cursor-pointer"
                         >
-                          <div className={cn('p-2 rounded-xl border flex-shrink-0', card.accent)}>
+                          <div className={cn('p-2 rounded-[8px] border flex-shrink-0', card.accent)}>
                             <CardIcon className="w-4 h-4" />
                           </div>
                           <div className="min-w-0 space-y-0.5">
-                            <p className="text-sm font-semibold text-slate-900 group-hover:text-[#15803D] transition-colors">
+                            <p className="text-sm font-semibold text-zinc-900 group-hover:text-zinc-950 transition-colors">
                               {card.title}
                             </p>
                             <p className="text-xs text-slate-500 leading-snug">{card.subtitle}</p>
@@ -1664,7 +1664,7 @@ export default function ChatBox() {
                               setQuickPromptsOpen(false);
                               handleSend(qp.prompt);
                             }}
-                            className="w-full text-left px-2.5 py-2 rounded-xl text-xs text-slate-700 hover:bg-emerald-50 hover:text-[#15803D] transition-colors cursor-pointer"
+                            className="w-full text-left px-2.5 py-2 rounded-[6px] text-xs text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950 transition-colors cursor-pointer"
                           >
                             {qp.label}
                           </button>
@@ -1699,8 +1699,8 @@ export default function ChatBox() {
                     className={cn(
                       'px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer',
                       autoSendVoice
-                        ? 'bg-emerald-50 border-emerald-200 text-[#16A34A]'
-                        : 'bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-700'
+                        ? 'bg-zinc-900 border-zinc-900 text-white'
+                        : 'bg-zinc-50 border-zinc-200 text-zinc-600 hover:text-zinc-900'
                     )}
                   >
                     Auto-send: {autoSendVoice ? 'On' : 'Off'}

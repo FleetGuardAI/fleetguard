@@ -3,6 +3,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
+  ChevronDown,
+  ChevronUp,
   History,
   MessageSquare,
   PhoneCall,
@@ -23,12 +25,27 @@ import { useLanguage } from '@/i18n/LanguageContext';
 import { getDashboardData, getFleetHealth, getUpcomingAlerts } from '@/api/dashboardApi';
 import { getLiveTracking } from '@/api/telematicsApi';
 import { usePersistentMap } from '@/context/PersistentMapContext';
-import { OperationsEngine } from '@/components/dashboard/OperationsEngine';
 import { useFleetWebSocket } from '@/hooks/useFleetWebSocket';
-import MorningBriefCard from '@/components/MorningBriefCard';
+import { isStaleOverdueTrip } from '@/components/MorningBriefCard';
 import { useSubscription } from '@/context/SubscriptionContext';
 import { LockedFeatureScreen } from '@/components/shared/LockedFeatureScreen';
 import EventEvidenceDrawer from '@/components/shared/EventEvidenceDrawer';
+
+function formatCleanOverdueText(raw) {
+  if (!raw) return '';
+  return String(raw)
+    // Convert large hour counts (e.g. +305.3h / 305.3 hours overdue) into compact days (12d overdue)
+    .replace(/\+?(\d+(?:\.\d+)?)\s*h(?:ours?)?\b/gi, (match, numStr) => {
+      const hrs = Number(numStr);
+      if (Number.isFinite(hrs) && hrs >= 48) {
+        const days = Math.floor(hrs / 24);
+        return `${days}d`;
+      }
+      return match;
+    })
+    // Shorten comma-heavy geocoded addresses inside "A → B" segments
+    .replace(/([^→·\n,]{2,32}),[^→\n]{4,60}→\s*([^→·\n,]{2,32}),[^→\n]{4,60}/g, '$1 → $2');
+}
 
 function PersistentFleetMapSlot({ trucks, onRefresh, isRefreshing }) {
   const slotRef = useRef(null);
@@ -130,6 +147,7 @@ export default function DashboardOverview() {
   const [khataFilter, setKhataFilter] = useState('all'); // 'all' | 'flagged' | 'verified'
   const [selectedCitation, setSelectedCitation] = useState(null);
   const [apiWarning, setApiWarning] = useState(null);
+  const [showStaleDrawer, setShowStaleDrawer] = useState(false);
 
   // Standalone Copilot bar state (used when rendered outside AppLayout, e.g. unit tests)
   const [searchValue, setSearchValue] = useState('');
@@ -441,8 +459,8 @@ export default function DashboardOverview() {
         id: item.id,
         kind: isFuel ? 'fuel' : isCompliance ? 'compliance' : 'gps',
         severity: isCritical ? 'critical' : 'warning',
-        title: item.title,
-        subtitle: item.summary,
+        title: formatCleanOverdueText(item.title),
+        subtitle: formatCleanOverdueText(item.summary),
         plate: item.vehicle_registration || item.entity_label || null,
         amount: Number(item.estimated_inr_impact || 0),
         secondaryLabel: isFuel ? (heldDecisionIds.has(item.id) ? 'Held' : 'Hold') : isCompliance ? 'Snooze' : 'Dismiss',
@@ -451,6 +469,7 @@ export default function DashboardOverview() {
           item.action_handoff ||
           (isFuel ? '/dashboard/expenses' : isCompliance ? '/dashboard/documents' : '/dashboard/drivers'),
         citations: item.citations || [],
+        isStale: isStaleOverdueTrip(item),
         raw: item,
       });
     });
@@ -499,6 +518,25 @@ export default function DashboardOverview() {
 
     return items;
   }, [briefingItems, alerts, liveTrucks, dismissedDecisionIds, heldDecisionIds]);
+
+  const activeDecisionItems = useMemo(
+    () => decisionItems.filter((item) => !item.isStale),
+    [decisionItems]
+  );
+
+  const staleDecisionItems = useMemo(
+    () => decisionItems.filter((item) => item.isStale),
+    [decisionItems]
+  );
+
+  // Broadcast live urgent count to AppLayout's warm Namaste header pulse
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('fleetguard:today-pulse', {
+        detail: { urgentCount: activeDecisionItems.length },
+      })
+    );
+  }, [activeDecisionItems.length]);
 
   const handleDecisionSecondary = async (item) => {
     if (item.kind === 'fuel') {
@@ -699,56 +737,51 @@ export default function DashboardOverview() {
         </div>
       )}
 
-      {/* Seam Backdrop extending #1C1F22 cleanly behind the 4-cell KPI strip */}
-      <div className="-mx-4 md:-mx-6 lg:-mx-8 bg-[#1C1F22] v2-graphite-sheen px-4 md:px-6 lg:px-8 pt-1 pb-11 flex justify-end">
-        <button
-          type="button"
-          onClick={() => loadData(true)}
-          aria-label="Refresh today feed"
-          className="inline-flex items-center gap-1.5 rounded-[6px] border border-white/[0.14] bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-[#F5F4F0]/80 hover:bg-white/[0.08] transition-colors"
-        >
-          <RefreshCw className={cn('w-3 h-3', refreshing && 'animate-spin')} />
-          <span>Refresh</span>
-        </button>
-      </div>
+      {/* Subtle Graphite Seam Backdrop behind the 4-KPI summary strip */}
+      <div className="-mx-4 md:-mx-6 lg:-mx-8 bg-[#1C1F22] v2-graphite-sheen px-4 md:px-6 lg:px-8 pt-1 pb-10" />
 
-      {/* Seam-Bridging 4-Cell White KPI Strip */}
-      <div className="-mt-9 relative z-10 rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] shadow-v2-card">
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#E6E3DC]">
+      {/* Crisp Monochrome 4-Cell KPI Summary Strip */}
+      <div className="-mt-9 relative z-10 rounded-2xl border border-zinc-200/80 bg-white shadow-xs">
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-zinc-200/80">
           <div className="px-5 py-4 text-center">
-            <div className="font-tabular-mono text-[24px] sm:text-[26px] font-semibold text-[#1C1F22] leading-tight">
+            <div className="font-tabular-mono text-[26px] font-semibold text-zinc-900 leading-tight">
               {runningCount} / {totalTrucks}
             </div>
-            <div className="mt-1 inline-flex items-center gap-1.5 text-[12px] text-[#525860]">
-              <span className="h-2 w-2 rounded-full bg-[#166534]" />
-              <span>Running</span>
+            <div className="mt-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              Running
             </div>
           </div>
 
           <div className="px-5 py-4 text-center">
             <div
               className={cn(
-                'font-tabular-mono text-[24px] sm:text-[26px] font-semibold leading-tight',
-                flaggedVarianceTotal > 0 ? 'text-[#B91C1C]' : 'text-[#1C1F22]'
+                'font-tabular-mono text-[26px] font-semibold leading-tight',
+                flaggedVarianceTotal > 0 ? 'text-red-700' : 'text-zinc-900'
               )}
             >
               {formatInr(flaggedVarianceTotal)}
             </div>
-            <div className="mt-1 text-[12px] text-[#525860]">Fuel variance flagged</div>
-          </div>
-
-          <div className="px-5 py-4 text-center">
-            <div className="font-tabular-mono text-[24px] sm:text-[26px] font-semibold text-[#1C1F22] leading-tight">
-              {decisionItems.length || dashboardData.kpis.pending_approvals || 0}
+            <div className="mt-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              Fuel variance flagged
             </div>
-            <div className="mt-1 text-[12px] text-[#525860]">Needs action</div>
           </div>
 
           <div className="px-5 py-4 text-center">
-            <div className="font-tabular-mono text-[24px] sm:text-[26px] font-semibold text-[#1C1F22] leading-tight">
+            <div className="font-tabular-mono text-[26px] font-semibold text-zinc-900 leading-tight">
+              {activeDecisionItems.length || dashboardData.kpis.pending_approvals || 0}
+            </div>
+            <div className="mt-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              Needs action
+            </div>
+          </div>
+
+          <div className="px-5 py-4 text-center">
+            <div className="font-tabular-mono text-[26px] font-semibold text-zinc-900 leading-tight">
               {fleetAvgKmpl}
             </div>
-            <div className="mt-1 text-[12px] text-[#525860]">Fleet avg</div>
+            <div className="mt-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              Fleet avg
+            </div>
           </div>
         </div>
       </div>
@@ -757,22 +790,22 @@ export default function DashboardOverview() {
       {apiWarning && (
         <div
           role="status"
-          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#B45309]/30 bg-[#FFFBEB] px-4 py-2.5 text-[12px] text-[#B45309]"
+          className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300/60 bg-amber-50 px-4 py-2.5 text-[12px] text-amber-800"
         >
           <span>{apiWarning}</span>
           <button
             type="button"
             onClick={() => loadData(true)}
-            className="font-semibold underline hover:no-underline"
+            className="font-semibold underline hover:no-underline cursor-pointer"
           >
             Retry now
           </button>
         </div>
       )}
 
-      {/* Quick Copilot Chips & Visible Recent Chats Strip */}
-      {canIntelligence && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5">
+      {/* Lighter Single-Row Quick Copilot Chips + Recent Chats + Refresh */}
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        {canIntelligence ? (
           <div className="flex flex-wrap items-center gap-2">
             {quickActionChips.map((chip) => (
               <button
@@ -781,98 +814,112 @@ export default function DashboardOverview() {
                 onClick={() =>
                   navigate('/dashboard/chatbox', { state: { initialMessage: chip.prompt } })
                 }
-                className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#E2DFD7] bg-[#FFFFFF] hover:bg-[#ECEAE4] px-3 py-1.5 text-[12px] font-medium text-[#1C1F22] transition-colors shadow-2xs"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-100 px-3 py-1.5 text-[12px] font-medium text-zinc-700 hover:text-zinc-900 transition-colors cursor-pointer"
               >
-                <Sparkles className="h-3.5 w-3.5 text-[#2B4C7E]" />
+                <Sparkles className="h-3.5 w-3.5 text-zinc-500" />
                 <span>{chip.label}</span>
               </button>
             ))}
           </div>
-          {hasLayoutHeader && (
+        ) : (
+          <div />
+        )}
+
+        <div className="flex items-center gap-2 shrink-0">
+          {canIntelligence && hasLayoutHeader && (
             <button
               type="button"
               onClick={() => navigate('/dashboard/chatbox', { state: { openRecent: true } })}
-              className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#E2DFD7] bg-[#ECEAE4] hover:bg-[#E2DFD7] px-3 py-1.5 text-[12px] font-medium text-[#1C1F22] transition-colors shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-zinc-100 hover:bg-zinc-200/80 px-3 py-1.5 text-[12px] font-medium text-zinc-800 transition-colors cursor-pointer"
             >
-              <History className="h-3.5 w-3.5 text-[#2B4C7E]" />
+              <History className="h-3.5 w-3.5 text-zinc-600" />
               <span>Recent chats</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => loadData(true)}
+            aria-label="Refresh today feed"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-100 px-3 py-1.5 text-[12px] font-medium text-zinc-700 hover:text-zinc-900 transition-colors cursor-pointer"
+          >
+            <RefreshCw className={cn('w-3.5 h-3.5 text-zinc-500', refreshing && 'animate-spin')} />
+            <span>Refresh</span>
+          </button>
         </div>
-      )}
+      </div>
 
-      {/* 60% / 40% Primary Today Workspace */}
+      {/* Balanced 65% / 35% Today Workspace */}
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left 60% -> 7 cols: Needs Your Decision + Recent Fuel & Trip Khata */}
-        <div className="lg:col-span-7 space-y-6">
-          {/* Promoted Needs Your Decision Queue */}
-          <section aria-label="Needs your decision" className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
+        {/* Left 65% -> 8 cols: Unified Action Queue + Recent Fuel & Trip Khata */}
+        <div className="lg:col-span-8 space-y-6">
+          {/* Unified Needs Your Decision Card (with tucked Stale Drawer footer) */}
+          <section
+            aria-label="Needs your decision"
+            className="rounded-2xl border border-zinc-200/80 bg-white shadow-xs overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-zinc-100">
               <div className="flex items-center gap-2.5">
-                <h2 className="text-[16px] font-semibold text-[#1C1F22]">Needs your decision</h2>
-                {decisionItems.length > 0 ? (
-                  <StatusTag
-                    status="leak"
-                    label={`${decisionItems.length} pending`}
-                    showIcon={false}
-                    size="sm"
-                  />
+                <h2 className="text-[16px] font-semibold text-zinc-900">Needs your decision</h2>
+                {activeDecisionItems.length > 0 ? (
+                  <span className="inline-flex items-center rounded-[5px] border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700 font-tabular-mono">
+                    {activeDecisionItems.length} pending
+                  </span>
                 ) : (
-                  <StatusTag status="verified" label="All clear" size="sm" />
+                  <span className="inline-flex items-center rounded-[5px] border border-zinc-200 bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700">
+                    All clear
+                  </span>
                 )}
               </div>
               {canIntelligence && (
                 <button
                   type="button"
                   onClick={() => navigate('/dashboard/chatbox')}
-                  className="text-[12px] font-medium text-[#2B4C7E] hover:underline"
+                  className="text-[12px] font-medium text-zinc-600 hover:text-zinc-900 hover:underline cursor-pointer"
                 >
-                  Open Ask Vahan →
+                  Ask Vahan →
                 </button>
               )}
             </div>
 
-            {decisionItems.length === 0 ? (
-              <div className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-5 shadow-v2-card text-[13px] text-[#525860]">
+            {activeDecisionItems.length === 0 ? (
+              <div className="px-5 py-8 text-center text-[13px] text-zinc-500">
                 All urgent diesel bills, GPS dropouts, and compliance alerts are resolved.
               </div>
             ) : (
-              <div className="space-y-3">
-                {decisionItems.slice(0, 5).map((item) => {
+              <div className="divide-y divide-zinc-100">
+                {activeDecisionItems.slice(0, 6).map((item) => {
                   const isCritical = item.severity === 'critical';
                   return (
                     <div
                       key={item.id}
                       className={cn(
-                        'rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-4 shadow-v2-card border-l-[3px] transition-all duration-150 hover:border-[#D2CEC2]',
-                        isCritical ? 'border-l-[#B91C1C]' : 'border-l-[#B45309]'
+                        'px-5 py-4 border-l-[3px] transition-colors hover:bg-zinc-50/70',
+                        isCritical ? 'border-l-red-600' : 'border-l-amber-600'
                       )}
                     >
-                      {/* Line 1: Issue first + right-aligned ₹ variance */}
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             className={cn(
                               'h-2 w-2 rounded-full shrink-0',
-                              isCritical ? 'bg-[#B91C1C]' : 'bg-[#B45309]'
+                              isCritical ? 'bg-red-600' : 'bg-amber-600'
                             )}
                           />
-                          <h3 className="text-[14px] font-semibold text-[#1C1F22] truncate">
+                          <h3 className="text-[14px] font-semibold text-zinc-900 truncate">
                             {item.title}
                           </h3>
                         </div>
                         {item.amount > 0 && (
-                          <span className="font-tabular-mono text-[14px] font-semibold text-[#B91C1C] shrink-0">
+                          <span className="font-tabular-mono text-[14px] font-semibold text-red-700 shrink-0">
                             {formatInr(item.amount)}
                           </span>
                         )}
                       </div>
 
-                      {/* Line 2: PlateBadge + context + uniform right-aligned matte actions */}
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 flex-wrap min-w-0">
                           {item.plate && <PlateBadge plate={item.plate} size="sm" />}
-                          <span className="text-[12px] text-[#525860] truncate max-w-[340px]">
+                          <span className="text-[12px] text-zinc-600 truncate max-w-[380px]">
                             {item.subtitle}
                           </span>
                         </div>
@@ -905,21 +952,60 @@ export default function DashboardOverview() {
               </div>
             )}
 
-            {/* Full Live Ops Briefing card with [E1] citations & Snooze/Explain popover */}
-            {canIntelligence && (
-              <MorningBriefCard
-                dismissible
-                compact
-                limit={5}
-                onSelectCitation={(cit) => setSelectedCitation(cit)}
-              />
+            {/* Tucked Stale / Likely Unclosed collapsible footer drawer */}
+            {staleDecisionItems.length > 0 && (
+              <div className="border-t border-zinc-200/80 bg-zinc-50/70">
+                <button
+                  type="button"
+                  onClick={() => setShowStaleDrawer((v) => !v)}
+                  className="w-full flex items-center justify-between px-5 py-3 text-[12px] font-medium text-zinc-600 hover:text-zinc-900 transition-colors cursor-pointer"
+                >
+                  <span>Stale / Likely Unclosed ({staleDecisionItems.length})</span>
+                  {showStaleDrawer ? (
+                    <ChevronUp className="h-4 w-4 text-zinc-500" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-zinc-500" />
+                  )}
+                </button>
+                {showStaleDrawer && (
+                  <div className="divide-y divide-zinc-200/70 border-t border-zinc-200/70">
+                    {staleDecisionItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-zinc-800 truncate">{item.title}</p>
+                          <p className="text-[11px] text-zinc-500 truncate">{item.subtitle}</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleDecisionSecondary(item)}
+                            className="px-2.5 py-1 rounded-[6px] border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-[11px] font-medium cursor-pointer"
+                          >
+                            Snooze
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => navigate(item.actionHandoff)}
+                            className="px-2.5 py-1 rounded-[6px] bg-zinc-900 hover:bg-zinc-800 text-white text-[11px] font-medium cursor-pointer"
+                          >
+                            Open trip
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </section>
 
           {/* Recent Fuel & Trip Khata Table */}
           <section
             aria-label="Recent fuel and trip khata"
-            className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-4 sm:p-5 shadow-v2-card"
+            className="rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-xs"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[15px] font-semibold text-[#1C1F22]">
@@ -999,8 +1085,20 @@ export default function DashboardOverview() {
                       <td className="py-2.5 px-2 font-tabular-mono text-right font-medium text-[#1C1F22] whitespace-nowrap">
                         {row.amount}
                       </td>
-                      <td className="py-2.5 pl-2 text-right whitespace-nowrap">
-                        <StatusTag status={row.status} size="xs" />
+                      <td className="py-3 pl-2 text-right whitespace-nowrap">
+                        {row.status === 'leak' ? (
+                          <span className="inline-flex items-center rounded-[5px] border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700">
+                            Leak flagged
+                          </span>
+                        ) : row.status === 'verified' ? (
+                          <span className="inline-flex items-center rounded-[5px] border border-zinc-200 bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700">
+                            Verified
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center rounded-[5px] border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                            Pending
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1017,25 +1115,25 @@ export default function DashboardOverview() {
           </section>
         </div>
 
-        {/* Right 40% -> 5 cols: Live Fleet Map + Live Vehicles */}
-        <div className="lg:col-span-5 space-y-6">
+        {/* Right 35% -> 4 cols: Live Fleet Map + Live Vehicles */}
+        <div className="lg:col-span-4 space-y-6">
           {/* Live Fleet Map */}
           <section
             aria-label="Live fleet map"
-            className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-4 shadow-v2-card"
+            className="rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-xs"
           >
             <div className="flex items-center justify-between gap-2 mb-3">
-              <h2 className="text-[15px] font-semibold text-[#1C1F22]">Live fleet map</h2>
+              <h2 className="text-[15px] font-semibold text-zinc-900">Live fleet map</h2>
               <Link
                 to="/dashboard/vehicles?view=live"
-                className="text-[12px] font-medium text-[#2B4C7E] hover:underline"
+                className="text-[12px] font-medium text-zinc-600 hover:text-zinc-900 hover:underline"
               >
                 Full tracking →
               </Link>
             </div>
 
             {canGpsTracking ? (
-              <div className="rounded-[8px] border border-[#E5E2DA] overflow-hidden bg-[#F2EFE8]">
+              <div className="rounded-xl border border-zinc-200/80 overflow-hidden bg-zinc-100">
                 <div className="relative h-[300px]">
                   {trackingError && (
                     <div
@@ -1080,13 +1178,13 @@ export default function DashboardOverview() {
                           : 'Active corridor tracking'}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0 font-tabular-mono text-[12px] font-medium text-[#166534]">
+                    <div className="flex items-center gap-1.5 shrink-0 font-tabular-mono text-[12px] font-medium text-zinc-800">
                       <span>
                         {activeSelectedTruck.speed_kmh != null
                           ? `${Math.round(activeSelectedTruck.speed_kmh)} km/h`
                           : '0 km/h'}
                       </span>
-                      <span className="h-2 w-2 rounded-full bg-[#166534]" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-zinc-900" />
                     </div>
                   </div>
                 )}
@@ -1101,19 +1199,19 @@ export default function DashboardOverview() {
           {/* Live Vehicles List */}
           <section
             aria-label="Live vehicles"
-            className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-4 shadow-v2-card"
+            className="rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-xs"
           >
             <div className="flex items-center justify-between gap-2 mb-3">
-              <h2 className="text-[15px] font-semibold text-[#1C1F22]">Live vehicles</h2>
+              <h2 className="text-[15px] font-semibold text-zinc-900">Live vehicles</h2>
               <Link
                 to="/dashboard/vehicles?view=live"
-                className="text-[12px] font-medium text-[#2B4C7E] hover:underline"
+                className="text-[12px] font-medium text-zinc-600 hover:text-zinc-900 hover:underline"
               >
                 View all →
               </Link>
             </div>
 
-            <div className="divide-y divide-[#ECEAE4]">
+            <div className="divide-y divide-zinc-100">
               {liveTrucks.slice(0, 5).map((truck) => {
                 const freshness = truck.freshness_status || classifyGpsFreshness(truck.lastUpdate);
                 const isOffline = freshness === 'OFFLINE';
@@ -1124,8 +1222,8 @@ export default function DashboardOverview() {
                     type="button"
                     onClick={() => setSelectedTruckId(truck.id)}
                     className={cn(
-                      'w-full flex items-center justify-between gap-3 py-2.5 px-2 rounded-[6px] text-left transition-colors hover:bg-[#F5F4F0]',
-                      String(activeSelectedTruck?.id) === String(truck.id) && 'bg-[#F5F4F0]'
+                      'w-full flex items-center justify-between gap-3 py-2.5 px-2 rounded-lg text-left transition-colors hover:bg-zinc-50 cursor-pointer',
+                      String(activeSelectedTruck?.id) === String(truck.id) && 'bg-zinc-100/80'
                     )}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -1133,91 +1231,31 @@ export default function DashboardOverview() {
                         plate={truck.vehicle_registration || `TRK-${truck.vehicle_id || truck.id}`}
                         size="sm"
                       />
-                      <span className="text-[13px] font-medium text-[#1C1F22] truncate">
+                      <span className="text-[13px] font-medium text-zinc-900 truncate">
                         {truck.driver_name || 'Unassigned'}
                       </span>
                     </div>
                     <span
                       className={cn(
                         'font-tabular-mono text-[12px] font-medium shrink-0',
-                        isOffline ? 'text-[#B45309]' : 'text-[#166534]'
+                        isOffline ? 'text-amber-700' : 'text-zinc-700'
                       )}
                     >
                       {isOffline
                         ? formatOfflineDuration(truck.lastUpdate)
-                        : `${speedVal} km/h moving`}
+                        : `${speedVal} km/h`}
                     </span>
                   </button>
                 );
               })}
 
               {liveTrucks.length === 0 && (
-                <p className="py-5 text-center text-[13px] text-[#6E747C]">
+                <p className="py-5 text-center text-[13px] text-zinc-500">
                   No live GPS telemetry reported yet.
                 </p>
               )}
             </div>
           </section>
-        </div>
-      </div>
-
-      {/* Prominent Operations Engine & Actionable Alerts Section */}
-      {canIntelligence && (
-        <div className="mt-6">
-          <OperationsEngine />
-        </div>
-      )}
-
-      {/* Financial Overview Strip */}
-      <div className="mt-6">
-        <div className="rounded-[8px] border border-[#E5E2DA] bg-[#FFFFFF] p-5 shadow-v2-card">
-          <h3 className="text-[14px] font-semibold text-[#1C1F22] mb-4">
-            {t('Financial Overview')}
-          </h3>
-          {(() => {
-            const rev = dashboardData?.kpis?.monthly_revenue || 0;
-            const exp = dashboardData?.kpis?.monthly_expenses || 0;
-            const netProfit = rev - exp;
-            const margin = rev > 0 ? ((netProfit / rev) * 100).toFixed(1) : '0.0';
-            return (
-              <dl className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-[13px]">
-                <div className="rounded-[6px] border border-[#E5E2DA] bg-[#F5F4F0]/50 p-3">
-                  <dt className="text-[12px] text-[#525860]">{t('Total Revenue')}</dt>
-                  <dd className="mt-1 font-tabular-mono text-[16px] font-semibold text-[#1C1F22]">
-                    ₹{rev.toLocaleString('en-IN')}
-                  </dd>
-                </div>
-                <div className="rounded-[6px] border border-[#E5E2DA] bg-[#F5F4F0]/50 p-3">
-                  <dt className="text-[12px] text-[#525860]">{t('Total Expenses')}</dt>
-                  <dd className="mt-1 font-tabular-mono text-[16px] font-semibold text-[#B91C1C]">
-                    -₹{exp.toLocaleString('en-IN')}
-                  </dd>
-                </div>
-                <div className="rounded-[6px] border border-[#E5E2DA] bg-[#F5F4F0]/50 p-3">
-                  <dt className="text-[12px] text-[#525860]">{t('Net Profit')}</dt>
-                  <dd
-                    className={cn(
-                      'mt-1 font-tabular-mono text-[16px] font-semibold',
-                      netProfit >= 0 ? 'text-[#166534]' : 'text-[#B91C1C]'
-                    )}
-                  >
-                    {netProfit >= 0 ? '+' : ''}₹{netProfit.toLocaleString('en-IN')}
-                  </dd>
-                </div>
-                <div className="rounded-[6px] border border-[#E5E2DA] bg-[#F5F4F0]/50 p-3">
-                  <dt className="text-[12px] text-[#525860]">{t('Profit Margin')}</dt>
-                  <dd
-                    className={cn(
-                      'mt-1 font-tabular-mono text-[16px] font-semibold',
-                      netProfit >= 0 ? 'text-[#166534]' : 'text-[#B91C1C]'
-                    )}
-                  >
-                    {margin}%
-                  </dd>
-                </div>
-              </dl>
-            );
-          })()}
         </div>
       </div>
 

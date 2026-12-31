@@ -188,60 +188,102 @@ export default function TripList() {
     return (status || 'UNKNOWN').toUpperCase();
   };
 
+  const formatShortPlace = (raw, fallback) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return fallback;
+    const first = clean.split(',')[0].trim();
+    return first || clean;
+  };
+
+  const formatRouteTitle = (t) => {
+    const rawName = String(t.route_name || '').trim();
+    if (rawName && rawName.includes('→')) {
+      const [orig, dest] = rawName.split('→').map((p) => formatShortPlace(p, ''));
+      if (orig && dest) return `${orig} → ${dest}`;
+    }
+    if (rawName && rawName.length <= 42 && !rawName.includes(',')) {
+      return rawName;
+    }
+    const start = formatShortPlace(t.start_point, 'Origin');
+    const end = formatShortPlace(t.end_point, 'Destination');
+    if (t.start_point || t.end_point) return `${start} → ${end}`;
+    return t.trip_id || rawName || 'Route';
+  };
+
   const columns = [
     {
       key: 'route_name',
       label: 'Route / Trip ID',
-      render: (t) => (
-        <div>
-          <span className="font-semibold text-content block">{t.route_name || t.trip_id}</span>
-          <span className="text-xs text-content-secondary flex items-center gap-1 mt-0.5">
-            <MapPin className="h-3 w-3 text-content-muted" />
-            {(t.start_point || 'Origin').split(',')[0]} → {(t.end_point || 'Destination').split(',')[0]}
-          </span>
-        </div>
-      )
+      className: 'min-w-[260px] max-w-[340px]',
+      render: (t) => {
+        const title = formatRouteTitle(t);
+        const fullAddr = `${t.start_point || 'Origin'} → ${t.end_point || 'Destination'}`;
+        return (
+          <div className="min-w-[240px] max-w-[320px]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-semibold text-zinc-900 truncate" title={title}>
+                {title}
+              </span>
+              {t.trip_id && (
+                <span className="text-[10px] font-tabular-mono text-zinc-500 bg-zinc-100 border border-zinc-200 rounded-[4px] px-1.5 py-0.5 shrink-0">
+                  {t.trip_id}
+                </span>
+              )}
+            </div>
+            <span
+              className="text-xs text-zinc-500 flex items-center gap-1 mt-0.5 truncate"
+              title={fullAddr}
+            >
+              <MapPin className="h-3 w-3 text-zinc-400 shrink-0" />
+              <span className="truncate">{fullAddr}</span>
+            </span>
+          </div>
+        );
+      }
     },
     {
       key: 'truck_plate',
       label: 'Vehicle',
+      className: 'whitespace-nowrap',
       render: (t) =>
         t.truck_plate ? (
           <PlateBadge plate={t.truck_plate} size="sm" />
         ) : (
-          <span className="text-xs text-[#6E747C]">Unassigned</span>
+          <span className="text-xs text-[#6E747C] whitespace-nowrap">Unassigned</span>
         )
     },
     {
       key: 'driver_name',
       label: 'Driver',
-      render: (t) => <span className="text-sm text-content">{t.driver_name || 'Unassigned'}</span>
+      className: 'whitespace-nowrap',
+      render: (t) => <span className="text-sm text-zinc-900 whitespace-nowrap">{t.driver_name || 'Unassigned'}</span>
     },
     {
       key: 'dates',
       label: 'Dispatch / Delivery',
+      className: 'whitespace-nowrap',
       render: (t) => (
-        <div className="text-xs text-content-secondary space-y-0.5">
+        <div className="text-xs text-zinc-600 space-y-0.5 whitespace-nowrap">
           <div className="flex items-center gap-1">
-            <Calendar className="h-3 w-3 text-content-muted" />
+            <Calendar className="h-3 w-3 text-zinc-400 shrink-0" />
             {t.start_date || t.planned_start_time
               ? new Date(t.start_date || t.planned_start_time).toLocaleDateString()
               : '—'}
           </div>
           {t.end_date || t.actual_end_time ? (
-            <div className="flex items-center gap-1 text-green-600">
-              <CheckCircle className="h-3 w-3" />
+            <div className="flex items-center gap-1 text-zinc-800 font-medium">
+              <CheckCircle className="h-3 w-3 text-zinc-700 shrink-0" />
               {new Date(t.end_date || t.actual_end_time).toLocaleDateString()}
             </div>
           ) : (
             <div className="flex items-center gap-1">
-              <Clock className="h-3 w-3 text-content-muted" />
+              <Clock className="h-3 w-3 text-zinc-400 shrink-0" />
               {t.estimated_arrival_time ? (
-                <span className="text-brand-600 font-medium">ETA: {new Date(t.estimated_arrival_time).toLocaleString()}</span>
+                <span className="text-zinc-800 font-medium">ETA: {new Date(t.estimated_arrival_time).toLocaleString()}</span>
               ) : (t.expected_delivery || t.planned_end_time) ? (
                 <span>Est: {new Date(t.expected_delivery || t.planned_end_time).toLocaleDateString()}</span>
               ) : (
-                <span className="text-content-muted">No ETA yet</span>
+                <span className="text-zinc-400">No ETA yet</span>
               )}
             </div>
           )}
@@ -251,18 +293,18 @@ export default function TripList() {
     {
       key: 'progress',
       label: 'Progress',
+      className: 'whitespace-nowrap',
       render: (t) => (
-        <div className="w-28 space-y-1">
-          <div className="flex justify-between text-[10px] font-medium text-content-secondary">
+        <div className="w-28 space-y-1 whitespace-nowrap">
+          <div className="flex justify-between text-[10px] font-medium text-zinc-600 font-tabular-mono">
             <span>{t.progress ?? 0}%</span>
             <span>{t.distance_km != null ? `${t.distance_km} km` : '—'}</span>
           </div>
-          <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
+          <div className="w-full bg-zinc-200 h-1.5 rounded-full overflow-hidden">
             <div className={cn(
               "h-full transition-all duration-300",
-              t.status === 'completed' ? 'bg-green-600' :
-              t.status === 'cancelled' ? 'bg-red-400' :
-              t.status === 'paused' ? 'bg-amber-500' : 'bg-brand-600'
+              t.status === 'cancelled' ? 'bg-zinc-400' :
+                t.status === 'paused' ? 'bg-amber-600' : 'bg-zinc-900'
             )} style={{ width: `${t.progress ?? 0}%` }} />
           </div>
         </div>
@@ -271,23 +313,24 @@ export default function TripList() {
     {
       key: 'economics',
       label: 'Intel / Margin',
+      className: 'whitespace-nowrap',
       render: (t) => (
-        <div className="text-xs space-y-0.5">
+        <div className="text-xs space-y-0.5 whitespace-nowrap">
           {t.recommendation_decision ? (
             <Badge
               variant={
                 t.recommendation_decision === 'TAKE' ? 'success' :
-                t.recommendation_decision === 'REVIEW' ? 'warning' : 'danger'
+                  t.recommendation_decision === 'REVIEW' ? 'warning' : 'danger'
               }
               size="sm"
             >
               {t.recommendation_decision}
             </Badge>
           ) : (
-            <span className="text-content-muted">—</span>
+            <span className="text-zinc-400">—</span>
           )}
           {t.expected_margin != null && (
-            <div className="text-[10px] text-content-secondary">
+            <div className="text-[10px] text-zinc-600 font-tabular-mono">
               Exp: {Number(t.expected_margin).toFixed(1)}%
             </div>
           )}
@@ -297,10 +340,13 @@ export default function TripList() {
     {
       key: 'status',
       label: 'Status',
+      className: 'whitespace-nowrap',
       render: (t) => (
-        <Badge variant={getStatusVariant(t.status)}>
-          {getStatusLabel(t.status)}
-        </Badge>
+        <span className="whitespace-nowrap inline-flex">
+          <Badge variant={getStatusVariant(t.status)}>
+            {getStatusLabel(t.status)}
+          </Badge>
+        </span>
       )
     },
     {

@@ -663,3 +663,106 @@ html.lenis, html.lenis body {
   background: #1C1F22;
 }
 
+/* ── Monochrome TruckLoader Animations ── */
+@keyframes truck-loader-road-scroll {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 52;
+  }
+}
+
+@keyframes truck-loader-bounce {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.2px);
+  }
+}
+
+@keyframes truck-loader-puff {
+  0% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.75);
+  }
+  30% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-18px, -10px) scale(1.45);
+  }
+}
+
+.truck-loader-road {
+  animation: truck-loader-road-scroll 0.65s linear infinite;
+}
+
+.truck-loader-body {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: truck-loader-bounce 0.55s ease-in-out infinite;
+}
+
+.truck-loader-puff {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+}
+
+.truck-loader-puff-1 {
+  animation: truck-loader-puff 1.2s ease-out infinite;
+}
+
+.truck-loader-puff-2 {
+  animation: truck-loader-puff 1.2s ease-out 0.35s infinite;
+}
+
+.truck-loader-puff-3 {
+  animation: truck-loader-puff 1.2s ease-out 0.7s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .truck-loader-road,
+  .truck-loader-body,
+  .truck-loader-puff {
+    animation: none;
+  }
+  .truck-loader-puff {
+    opacity: 0.35;
+  }
+}
+
+/* ── Morning Brief Equalizer Bars ── */
+@keyframes brief-eq-bounce {
+  0%, 100% {
+    height: 4px;
+  }
+  50% {
+    height: 13px;
+  }
+}
+
+.brief-eq-bar {
+  display: inline-block;
+  width: 2.5px;
+  height: 5px;
+  border-radius: 2px;
+  background: #FAFAF9;
+  animation: brief-eq-bounce 0.85s ease-in-out infinite;
+}
+
+.brief-eq-bar-1 { animation-delay: 0s; }
+.brief-eq-bar-2 { animation-delay: 0.18s; }
+.brief-eq-bar-3 { animation-delay: 0.34s; }
+.brief-eq-bar-4 { animation-delay: 0.52s; }
+
+.brief-eq-paused .brief-eq-bar {
+  animation-play-state: paused;
+  opacity: 0.65;
+}
+
+
+

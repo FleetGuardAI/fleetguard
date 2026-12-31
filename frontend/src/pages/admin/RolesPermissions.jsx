@@ -133,13 +133,13 @@ export default function RolesPermissions() {
                 key={r.id}
                 onClick={() => handleSelectRole(r)}
                 className={cn(
-                  'w-full text-left p-4 rounded-2xl border transition-all bg-white',
-                  active ? 'border-[#0F9D58] ring-2 ring-emerald-500/15 shadow-sm' : 'border-slate-200 hover:border-emerald-200'
+                  'w-full text-left p-4 rounded-[8px] border transition-all bg-white',
+                  active ? 'border-zinc-900 ring-1 ring-zinc-900 shadow-sm' : 'border-zinc-200 hover:border-zinc-400'
                 )}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900">{r.name}</span>
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-50 text-[#087540] font-semibold">
+                  <span className="font-semibold text-zinc-900">{r.name}</span>
+                  <span className="text-xs px-2 py-0.5 rounded-[5px] bg-zinc-100 text-zinc-700 font-medium font-tabular-mono">
                     {r.permissions?.length || 0} perms
                   </span>
                 </div>
@@ -198,7 +198,7 @@ export default function RolesPermissions() {
                       </Button>
                     )}
                     {selectedRole.code !== 'COMPANY_OWNER' && (
-                      <Button size="sm" loading={saving} onClick={handleSaveMatrix} className="bg-[#0F9D58] hover:bg-[#087540] text-white gap-1.5">
+                      <Button size="sm" loading={saving} onClick={handleSaveMatrix} className="bg-zinc-900 hover:bg-zinc-800 text-white gap-1.5">
                         <Save className="w-3.5 h-3.5" /> Save Permissions
                       </Button>
                     )}
@@ -226,7 +226,7 @@ export default function RolesPermissions() {
                                 return next;
                               });
                             }}
-                            className="text-[11px] font-semibold text-[#0F9D58] hover:underline"
+                            className="text-[11px] font-medium text-zinc-900 hover:underline"
                           >
                             {allOn ? 'Clear' : 'Select All'}
                           </button>
@@ -249,7 +249,7 @@ export default function RolesPermissions() {
                                     return next;
                                   });
                                 }}
-                                className="rounded text-[#0F9D58]"
+                                className="rounded accent-zinc-900"
                               />
                               <span>{p.label}</span>
                             </label>
@@ -277,7 +277,7 @@ export default function RolesPermissions() {
           </div>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button type="submit" className="bg-[#0F9D58] hover:bg-[#087540] text-white">Create</Button>
+            <Button type="submit" className="bg-zinc-900 hover:bg-zinc-800 text-white">Create</Button>
           </div>
         </form>
       </Modal>

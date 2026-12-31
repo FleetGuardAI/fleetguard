@@ -51,6 +51,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Loader } from '@/components/ui/Loader';
+import { PageTabs } from '@/components/ui/PageTabs';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { cn } from '@/utils/cn';
@@ -781,7 +782,7 @@ export default function Reports() {
 
           <div>
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              Trend Grouping {!groupingOverridden && <span className="text-[10px] text-[#087540]">(Auto)</span>}
+              Trend Grouping {!groupingOverridden && <span className="text-[10px] text-zinc-500">(Auto)</span>}
             </label>
             <select
               aria-label="Trend Grouping"
@@ -801,33 +802,19 @@ export default function Reports() {
       </div>
       )}
 
-      {/* Tab Navigation: 5 Core Tabs + Reports Hub Dropdown */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#E5E2DA]">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {CORE_TABS.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            const locked = tab.feature && !hasFeature(tab.feature);
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={cn(
-                  'flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium rounded-t-[8px] border-b-2 transition-all whitespace-nowrap',
-                  active
-                    ? 'border-[#2B4C7E] text-[#1C1F22] bg-[#FFFFFF] font-semibold'
-                    : 'border-transparent text-[#525860] hover:text-[#1C1F22] hover:bg-[#ECEAE4]/60',
-                  locked && 'opacity-70'
-                )}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                {tab.label}
-                {locked && <Lock className="w-3 h-3 text-[#6E747C]" />}
-              </button>
-            );
-          })}
-        </div>
+      {/* Tab Navigation: Unified PageTabs + Reports Hub Dropdown */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <PageTabs
+          ariaLabel="Reports sections"
+          items={CORE_TABS.map((tab) => ({
+            key: tab.id,
+            label: tab.label,
+            icon: tab.icon,
+            badge: tab.feature && !hasFeature(tab.feature) ? <Lock className="w-3 h-3" /> : undefined,
+          }))}
+          activeKey={activeTab}
+          onChange={setActiveTab}
+        />
 
         <div className="relative" ref={hubMenuRef}>
           <button

@@ -25,6 +25,7 @@ import { SearchBox } from '@/components/shared/SearchBox';
 import { Pagination } from '@/components/ui/Pagination';
 import { SkeletonTable, Skeleton } from '@/components/ui/Skeleton';
 import { Loader } from '@/components/ui/Loader';
+import { PageTabs } from '@/components/ui/PageTabs';
 import { ErrorState } from '@/components/shared/ErrorState';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { useToast } from '@/components/ui/Toast';
@@ -620,24 +621,13 @@ export default function FuelDashboard() {
         ))}
       </div>
 
-      {/* ── Tab Navigation ──────────────────────────────────────── */}
-      <div className="flex border-b border-border gap-1 overflow-x-auto pb-px">
-        {TABS.map(({ key, label, icon: TabIcon }) => (
-          <button
-            key={key}
-            onClick={() => setActiveTab(key)}
-            className={cn(
-              'flex items-center gap-1.5 px-4 py-2.5 text-sm font-semibold border-b-2 transition-all whitespace-nowrap',
-              activeTab === key
-                ? 'border-emerald-600 text-emerald-600'
-                : 'border-transparent text-content-secondary hover:text-content'
-            )}
-          >
-            <TabIcon className="h-4 w-4" />
-            {label}
-          </button>
-        ))}
-      </div>
+      {/* ── Tab Navigation (Unified PageTabs) ──────────────────── */}
+      <PageTabs
+        ariaLabel="Fuel management tabs"
+        items={TABS.map(({ key, label, icon }) => ({ key, label, icon }))}
+        activeKey={activeTab}
+        onChange={setActiveTab}
+      />
 
       {/* ═══════════════════════════════════════════════════════════
           TAB: Overview & Analytics
@@ -649,7 +639,7 @@ export default function FuelDashboard() {
             <Card className="lg:col-span-2 space-y-4">
               <CardHeader className="flex flex-col sm:flex-row justify-between items-start sm:items-center p-0 gap-4">
                 <CardTitle className="text-base flex items-center gap-2">
-                  <TrendingUp className="h-4 w-4 text-emerald-600" />
+                  <TrendingUp className="h-4 w-4 text-[#18181B]" />
                   Fuel Level Telemetry (Liters)
                 </CardTitle>
                 <div className="w-full sm:max-w-xs">
@@ -657,7 +647,7 @@ export default function FuelDashboard() {
                     value={selectedVehicleId}
                     onChange={(e) => setSelectedVehicleId(e.target.value)}
                     aria-label="Select vehicle for fuel telemetry"
-                    className="w-full h-9 px-3 border border-border bg-surface text-content text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                    className="w-full h-9 px-3 border border-zinc-200 bg-white text-zinc-900 text-sm rounded-[8px] focus:outline-none focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
                   >
                     {allVehicles.length === 0 ? (
                       <option value="">No vehicles available</option>

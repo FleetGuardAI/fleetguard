@@ -29,9 +29,19 @@ import { MaintenanceDetailsModal } from './MaintenanceDetailsModal';
 import { Input, Select } from '@/components/ui/Input';
 import { useOwnerWebSocket } from '@/hooks/useOwnerWebSocket';
 import { FleetSubNav } from '@/components/shared/WorkspaceSubNav';
+import { PageTabs } from '@/components/ui/PageTabs';
 import { cn } from '@/utils/cn';
 
-const PIE_COLORS = ['#0f766e', '#2563eb', '#f59e0b', '#dc2626', '#7c3aed', '#0891b2'];
+const PIE_COLORS = ['#18181b', '#52525b', '#71717a', '#a1a1aa', '#27272a', '#d4d4d8'];
+
+function toSafeIsoDate(raw, endOfDay = false) {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const d = new Date(endOfDay ? `${trimmed}T23:59:59.999Z` : `${trimmed}T00:00:00.000Z`);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
+}
 
 const FALLBACK_SERVICE_TYPES = [
   { code: 'PREVENTIVE_SERVICE', label: 'Preventive Service (PM)', category: 'PREVENTIVE' },
@@ -116,9 +126,11 @@ export default function Maintenance() {
     setErr(null);
     try {
       const aParams = {};
-      if (analyticsFilters.start) aParams.start_date = new Date(analyticsFilters.start).toISOString();
-      if (analyticsFilters.end) aParams.end_date = new Date(analyticsFilters.end).toISOString();
-      if (analyticsFilters.vehicle_id) aParams.vehicle_id = analyticsFilters.vehicle_id;
+      const startIso = toSafeIsoDate(analyticsFilters.start, false);
+      const endIso = toSafeIsoDate(analyticsFilters.end, true);
+      if (startIso) aParams.start_date = startIso;
+      if (endIso) aParams.end_date = endIso;
+      if (analyticsFilters.vehicle_id) aParams.vehicle_id = Number(analyticsFilters.vehicle_id);
       if (analyticsFilters.category) aParams.category = analyticsFilters.category;
 
       const [lData, vData, analData, invData, schedData, brkData, stData] = await Promise.all([
@@ -418,26 +430,19 @@ export default function Maintenance() {
         </div>
       </div>
 
-      {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-border pb-3">
-        {[
-          { id: 'dashboard', label: 'Analytics Dashboard', icon: Activity },
-          { id: 'logs', label: `Service Logs (${logs.length})`, icon: FileText },
-          { id: 'preventive', label: `Preventive Engine (${schedules.length})`, icon: Calendar },
-          { id: 'breakdowns', label: `Breakdown Tickets (${breakdowns.filter(b => b.status !== 'CLOSED' && b.status !== 'RESOLVED').length})`, icon: ShieldAlert },
-          { id: 'inventory', label: `Spare Parts (${inventoryParts.length} SKUs)`, icon: Package },
-        ].map(t => (
-          <Button
-            key={t.id}
-            variant={activeTab === t.id ? 'primary' : 'outline'}
-            size="sm"
-            icon={<t.icon className="h-4 w-4" />}
-            onClick={() => setActiveTab(t.id)}
-          >
-            {t.label}
-          </Button>
-        ))}
-      </div>
+      {/* Navigation Tabs (Unified PageTabs) */}
+      <PageTabs
+        ariaLabel="Maintenance tabs"
+        items={[
+          { key: 'dashboard', label: 'Analytics Dashboard', icon: Activity },
+          { key: 'logs', label: `Service Logs (${logs.length})`, icon: FileText },
+          { key: 'preventive', label: `Preventive Engine (${schedules.length})`, icon: Calendar },
+          { key: 'breakdowns', label: `Breakdown Tickets (${breakdowns.filter(b => b.status !== 'CLOSED' && b.status !== 'RESOLVED').length})`, icon: ShieldAlert },
+          { key: 'inventory', label: `Spare Parts (${inventoryParts.length} SKUs)`, icon: Package },
+        ]}
+        activeKey={activeTab}
+        onChange={setActiveTab}
+      />
 
       {err && !loading && <ErrorState onRetry={loadMaintenanceData} />}
 
@@ -476,9 +481,9 @@ export default function Maintenance() {
               <p className="text-xs text-content-secondary mt-1">{analytics?.completed_count || 0} completed • Avg ₹{Number(analytics?.avg_cost_per_service || 0).toLocaleString('en-IN')}</p>
             </Card>
             <Card className="p-5">
-              <p className="text-xs font-semibold text-content-secondary uppercase">Preventive vs Corrective</p>
-              <p className="text-xl font-bold text-emerald-700 mt-2">PM: ₹{Number(analytics?.preventive_spend || 0).toLocaleString('en-IN')}</p>
-              <p className="text-xs text-amber-700 font-medium mt-1">Corrective: ₹{Number(analytics?.corrective_spend || 0).toLocaleString('en-IN')}</p>
+              <p className="text-xs font-medium text-zinc-500">Preventive vs Corrective</p>
+              <p className="text-xl font-bold text-zinc-900 font-tabular-mono mt-2">PM: ₹{Number(analytics?.preventive_spend || 0).toLocaleString('en-IN')}</p>
+              <p className="text-xs text-amber-700 font-medium font-tabular-mono mt-1">Corrective: ₹{Number(analytics?.corrective_spend || 0).toLocaleString('en-IN')}</p>
             </Card>
             <Card className="p-5">
               <p className="text-xs font-semibold text-content-secondary uppercase">PM Alerts & Breakdowns</p>
@@ -506,8 +511,8 @@ export default function Maintenance() {
                       <YAxis fontSize={12} />
                       <Tooltip formatter={(val) => `₹${Number(val).toLocaleString('en-IN')}`} />
                       <Legend />
-                      <Bar dataKey="preventive_spend" name="Preventive" fill="#0f766e" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="corrective_spend" name="Corrective / Emergency" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="preventive_spend" name="Preventive" fill="#18181b" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="corrective_spend" name="Corrective / Emergency" fill="#a1a1aa" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 ) : (
@@ -555,8 +560,8 @@ export default function Maintenance() {
                   key={st}
                   onClick={() => setStatusFilter(st)}
                   className={cn(
-                    'px-3 py-1 rounded-full text-xs font-semibold border transition-colors',
-                    statusFilter === st ? 'bg-brand-600 text-white border-brand-600' : 'bg-surface text-content-secondary border-border'
+                    'px-3 py-1 rounded-[6px] text-xs font-medium border transition-colors',
+                    statusFilter === st ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-100'
                   )}
                 >
                   {st.replace('_', ' ')}

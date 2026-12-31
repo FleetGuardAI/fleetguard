@@ -20,10 +20,11 @@ export function OpportunitySidebar({ opportunities = [], recentActivity = [] }) 
     .sort((a, b) => new Date(a.pickupDate) - new Date(b.pickupDate))
     .slice(0, 4);
 
-  const totalRevenue = accepted.reduce((sum, o) => sum + o.revenue, 0);
-  const avgDistance = opportunities.length
+  const totalRevenue = accepted.reduce((sum, o) => sum + Number(o.revenue || 0), 0);
+  const distancedOpps = opportunities.filter((o) => Number.isFinite(Number(o.distance)) && Number(o.distance) > 0);
+  const avgDistance = distancedOpps.length
     ? Math.round(
-        opportunities.reduce((sum, o) => sum + parseInt(o.distance), 0) / opportunities.length
+        distancedOpps.reduce((sum, o) => sum + Number(o.distance || 0), 0) / distancedOpps.length
       )
     : 0;
 
@@ -32,10 +33,10 @@ export function OpportunitySidebar({ opportunities = [], recentActivity = [] }) 
       {/* Quick stats */}
       <SidebarCard title="Quick Statistics" icon={TrendingUp}>
         <div className="grid grid-cols-2 gap-3">
-          <MiniStat label="Accepted Revenue" value={`₹${totalRevenue.toLocaleString('en-IN')}`} color="text-emerald-500" />
-          <MiniStat label="Avg Distance" value={`${avgDistance} km`} color="text-blue-500" />
-          <MiniStat label="Available" value={opportunities.filter((o) => o.status === 'available').length} color="text-violet-500" />
-          <MiniStat label="Negotiating" value={opportunities.filter((o) => o.status === 'negotiating').length} color="text-amber-500" />
+          <MiniStat label="Accepted Revenue" value={`₹${totalRevenue.toLocaleString('en-IN')}`} color="text-zinc-900" />
+          <MiniStat label="Avg Distance" value={avgDistance > 0 ? `${avgDistance} km` : '—'} color="text-zinc-900" />
+          <MiniStat label="Available" value={opportunities.filter((o) => o.status === 'available').length} color="text-zinc-900" />
+          <MiniStat label="Negotiating" value={opportunities.filter((o) => o.status === 'negotiating').length} color="text-amber-700" />
         </div>
       </SidebarCard>
 
@@ -50,8 +51,8 @@ export function OpportunitySidebar({ opportunities = [], recentActivity = [] }) 
                 key={o.id}
                 className="flex items-center gap-3 p-2 rounded-lg hover:bg-surface-secondary/80 transition-colors cursor-pointer group"
               >
-                <div className="w-8 h-8 rounded-lg bg-emerald-50 flex items-center justify-center flex-shrink-0">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                <div className="w-8 h-8 rounded-[6px] bg-zinc-100 border border-zinc-200 flex items-center justify-center flex-shrink-0">
+                  <CheckCircle2 className="h-4 w-4 text-zinc-800" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-medium text-content truncate">{o.customer}</p>
@@ -81,7 +82,9 @@ export function OpportunitySidebar({ opportunities = [], recentActivity = [] }) 
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-medium text-content truncate">{o.customer}</p>
                   <p className="text-[10px] text-content-muted">
-                    {new Date(o.pickupDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                    {o.pickupDate || o.postedAt
+                      ? new Date(o.pickupDate || o.postedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+                      : 'TBD'}
                     {' · '}
                     {o.pickup}
                   </p>

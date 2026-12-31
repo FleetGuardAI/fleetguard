@@ -214,7 +214,7 @@ export default function ReceiptDraftCard({ draft, onSelectCitation, onUpdateDraf
 
           <div>
             <div className="flex items-center gap-1.5">
-              <Fuel className="w-3.5 h-3.5 text-brand-500" />
+              <Fuel className="w-3.5 h-3.5 text-[#18181B]" />
               <span className="text-xs font-semibold text-content">Fuel Receipt Draft</span>
             </div>
             {draft.vehicle_reg_raw && (
@@ -384,7 +384,7 @@ export default function ReceiptDraftCard({ draft, onSelectCitation, onUpdateDraf
             type="button"
             onClick={handleLogExpense}
             disabled={status === 'SUBMITTING'}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[8px] bg-[#18181B] hover:bg-[#27272A] text-[#FAFAFA] text-xs font-medium shadow-xs cursor-pointer disabled:opacity-60"
           >
             {status === 'SUBMITTING' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>Log Fuel Expense</span>

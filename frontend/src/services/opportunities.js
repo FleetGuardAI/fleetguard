@@ -32,17 +32,22 @@ async function buildOpportunitiesFromTrips() {
       const origin = t.origin_location || 'Unknown';
       const dest = t.destination_location || 'Unknown';
 
+      const postedAt = t.actual_start_time || t.planned_start_time || t.created_at || new Date().toISOString();
+      const distanceNum = Number(t.planned_distance ?? t.actual_distance ?? 0);
+
       opportunities.push({
         id: `TRIP-${t.id}`,
         customer: `Trip ${t.trip_id || t.id}`,
         pickup: origin,
         drop: dest,
-        distance: t.planned_distance || t.actual_distance || null,
+        distance: Number.isFinite(distanceNum) && distanceNum > 0 ? Math.round(distanceNum) : null,
         vehicleType: 'Trailer',
         source: 'system',
+        priority: distanceNum > 500 ? 'high' : distanceNum > 200 ? 'medium' : 'low',
         status: (t.status || 'CREATED').toLowerCase(),
-        revenue: t.planned_distance ? Math.round(t.planned_distance * 35) : 0, // Estimated ₹35/km
-        postedAt: t.actual_start_time || t.planned_start_time || t.created_at || new Date().toISOString(),
+        revenue: distanceNum > 0 ? Math.round(distanceNum * 35) : 0, // Estimated ₹35/km
+        postedAt,
+        pickupDate: t.planned_start_time || postedAt,
         expiresAt: t.planned_end_time || null,
         vehicleId: t.vehicle_id || null,
         driverId: t.driver_id || null,

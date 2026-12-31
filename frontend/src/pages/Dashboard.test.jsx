@@ -31,9 +31,9 @@ describe('Dashboard Component', () => {
     
     renderWithMemoryRouter(<Dashboard />, { initialEntries: ['/'] });
     
-    // The page title or section should be visible after lazy loading
+    // The unified Today action queue should be visible after loading
     await waitFor(() => {
-      expect(screen.getByText('Financial Overview')).toBeInTheDocument();
+      expect(screen.getByText('Needs your decision')).toBeInTheDocument();
     });
   });
 

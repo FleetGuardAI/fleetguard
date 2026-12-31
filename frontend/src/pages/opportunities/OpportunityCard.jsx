@@ -41,9 +41,9 @@ export function OpportunityCard({ opportunity, onViewDetails, onAccept, onNegoti
   return (
     <div
       className={cn(
-        'group relative bg-surface border border-border rounded-2xl overflow-hidden',
-        'transition-all duration-300',
-        'hover:shadow-elevated hover:-translate-y-1 hover:border-brand-200:border-brand-800/50',
+        'group relative bg-white border border-zinc-200 rounded-[8px] overflow-hidden',
+        'transition-all duration-200',
+        'hover:shadow-md hover:-translate-y-0.5 hover:border-zinc-400',
         'animate-slide-up',
         o.status === 'expired' && 'opacity-60'
       )}
@@ -53,9 +53,9 @@ export function OpportunityCard({ opportunity, onViewDetails, onAccept, onNegoti
       <div
         className={cn(
           'h-1 w-full',
-          o.priority === 'high' && 'bg-gradient-to-r from-red-500 to-orange-500',
-          o.priority === 'medium' && 'bg-gradient-to-r from-amber-400 to-yellow-500',
-          o.priority === 'low' && 'bg-gradient-to-r from-emerald-400 to-green-500'
+          o.priority === 'high' && 'bg-rose-600',
+          o.priority === 'medium' && 'bg-amber-600',
+          (!o.priority || o.priority === 'low') && 'bg-zinc-900'
         )}
       />
 
@@ -64,9 +64,9 @@ export function OpportunityCard({ opportunity, onViewDetails, onAccept, onNegoti
         <div className="flex items-start justify-between mb-4">
           <div className="flex items-center gap-3 min-w-0">
             {/* Customer avatar */}
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-brand-100 to-brand-200 flex items-center justify-center flex-shrink-0 border border-brand-200/50">
-              <span className="text-sm font-bold text-brand-700">
-                {o.customer.charAt(0)}
+            <div className="w-10 h-10 rounded-[8px] bg-zinc-100 flex items-center justify-center flex-shrink-0 border border-zinc-200">
+              <span className="text-sm font-bold text-zinc-900">
+                {(o.customer || 'T').charAt(0)}
               </span>
             </div>
             <div className="min-w-0">
@@ -89,7 +89,7 @@ export function OpportunityCard({ opportunity, onViewDetails, onAccept, onNegoti
         {/* Route visualization */}
         <div className="flex items-center gap-2 mb-4 px-3 py-2.5 rounded-xl bg-surface-secondary border border-border/50">
           <div className="flex items-center gap-1.5 min-w-0">
-            <div className="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0" />
+            <div className="w-2 h-2 rounded-full bg-zinc-900 flex-shrink-0" />
             <span className="text-sm font-medium text-content truncate">{o.pickup}</span>
           </div>
           <div className="flex items-center gap-1 flex-shrink-0 text-content-muted">

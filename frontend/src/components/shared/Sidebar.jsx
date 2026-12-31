@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
+  Compass,
   Cpu,
   CreditCard,
   FileText,
@@ -133,6 +134,14 @@ const NAV_SECTIONS = [
         icon: Route,
         permissions: ['trips.view'],
         feature: 'trip_management',
+      },
+      {
+        key: 'opportunities',
+        label: 'Opportunities',
+        path: '/dashboard/opportunities',
+        icon: Compass,
+        permissions: ['dashboard.view', 'trips.view'],
+        feature: 'operational_intelligence',
       },
       {
         key: 'fuel',
