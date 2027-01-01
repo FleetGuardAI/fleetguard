@@ -510,10 +510,15 @@ _CORS_ALLOWED_HEADERS = [
     "Cache-Control",
     "Pragma",
 ]
+import re
+
+_LOCAL_DEV_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+_LOCAL_DEV_ORIGIN_RE = re.compile(_LOCAL_DEV_ORIGIN_REGEX)
 _CORS_EXPOSED_HEADERS = ["X-Total-Count", "Content-Disposition", "X-Request-Id", "X-CSRF-Token"]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
+    allow_origin_regex=_LOCAL_DEV_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
@@ -529,7 +534,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     logger.exception(f"Unhandled server error on {request.method} {request.url.path}: {exc}")
     origin = request.headers.get("origin")
     headers = {}
-    if origin and origin in settings.CORS_ORIGINS:
+    if origin and (origin in settings.CORS_ORIGINS or _LOCAL_DEV_ORIGIN_RE.match(origin)):
         headers["Access-Control-Allow-Origin"] = origin
         headers["Access-Control-Allow-Credentials"] = "true"
         headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
