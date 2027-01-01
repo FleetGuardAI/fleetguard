@@ -28,7 +28,7 @@ class FleetGuardOwnerApp extends ConsumerWidget {
       title: 'the vahan Owner',
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
-      themeMode: settings.themeMode,
+      themeMode: ThemeMode.light,
       locale: settings.locale,
       localizationsDelegates: const [
         AppLocalizations.delegate,

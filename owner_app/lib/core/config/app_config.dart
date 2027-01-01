@@ -8,13 +8,22 @@ class AppConfig {
   static const String appName = 'THE VAHAN';
   static const String appSubtitle = 'Owner Command Center';
 
+  static const String _defaultProdApiUrl = 'https://fleetguard-hpip.onrender.com';
+
   static const String apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://fleetguard-hpip.onrender.com',
+    defaultValue: _defaultProdApiUrl,
   );
 
   static String get normalizedApiBaseUrl {
-    final trimmed = apiBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    var trimmed = apiBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    // Never point Flutter Web at Android-only loopback alias 10.0.2.2
+    if (kIsWeb && trimmed.contains('10.0.2.2')) {
+      debugPrint(
+        '[AppConfig] 10.0.2.2 is Android-only; falling back to $_defaultProdApiUrl on Web.',
+      );
+      trimmed = _defaultProdApiUrl;
+    }
     if (kReleaseMode) {
       final isLocal = trimmed.contains('127.0.0.1') ||
           trimmed.contains('localhost') ||

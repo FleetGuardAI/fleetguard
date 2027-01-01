@@ -1,15 +1,14 @@
 import 'dart:async';
-import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/services/auth_service.dart';
@@ -30,9 +29,12 @@ enum BriefingAudioStatus { idle, loading, playing, paused, error }
 abstract class BriefingAudioPlayer {
   Stream<bool> get playingStream;
   Stream<void> get completedStream;
+  Stream<Duration> get positionStream => const Stream.empty();
+  Stream<Duration?> get durationStream => const Stream.empty();
   Future<void> loadBytes(Uint8List bytes);
   Future<void> play();
   Future<void> pause();
+  Future<void> seek(Duration position) async {}
   Future<void> dispose();
 }
 
@@ -41,7 +43,6 @@ class _JustAudioBriefingPlayer implements BriefingAudioPlayer {
   final StreamController<void> _completedController =
       StreamController<void>.broadcast();
   late final StreamSubscription<PlayerState> _stateSub;
-  File? _tempFile;
 
   _JustAudioBriefingPlayer() {
     _stateSub = _player.playerStateStream.listen((state) {
@@ -58,12 +59,16 @@ class _JustAudioBriefingPlayer implements BriefingAudioPlayer {
   Stream<void> get completedStream => _completedController.stream;
 
   @override
+  Stream<Duration> get positionStream => _player.positionStream;
+
+  @override
+  Stream<Duration?> get durationStream => _player.durationStream;
+
+  @override
   Future<void> loadBytes(Uint8List bytes) async {
-    final tempDir = await getTemporaryDirectory();
-    final file = File('${tempDir.path}/fleetguard_morning_briefing.mp3');
-    await file.writeAsBytes(bytes, flush: true);
-    _tempFile = file;
-    await _player.setFilePath(file.path);
+    // Web- & mobile-safe data URI (zero dart:io filesystem usage)
+    final dataUri = Uri.dataFromBytes(bytes, mimeType: 'audio/mpeg').toString();
+    await _player.setUrl(dataUri);
   }
 
   @override
@@ -73,16 +78,13 @@ class _JustAudioBriefingPlayer implements BriefingAudioPlayer {
   Future<void> pause() => _player.pause();
 
   @override
+  Future<void> seek(Duration position) => _player.seek(position);
+
+  @override
   Future<void> dispose() async {
     await _stateSub.cancel();
     await _completedController.close();
     await _player.dispose();
-    final file = _tempFile;
-    if (file != null && await file.exists()) {
-      try {
-        await file.delete();
-      } catch (_) {}
-    }
   }
 }
 
@@ -98,20 +100,52 @@ class TodayScreen extends ConsumerStatefulWidget {
 class _TodayScreenState extends ConsumerState<TodayScreen> {
   final Set<String> _inFlightIds = <String>{};
   bool _openingTrip = false;
+  String _khataFilter = 'all'; // 'all' | 'flagged' | 'verified'
+
+  String _cleanOpsText(String raw) {
+    // Convert large hour/min strings like "2413h 54m" or "2413h" into compact "100d"
+    var out = raw.replaceAllMapped(
+      RegExp(r'(\d+)\s*h(?:\s*\d+\s*m)?', caseSensitive: false),
+      (m) {
+        final hrs = int.tryParse(m.group(1) ?? '');
+        if (hrs != null && hrs >= 48) {
+          return '${hrs ~/ 24}d';
+        }
+        return m.group(0) ?? '';
+      },
+    );
+    // Shorten comma-heavy geocoded addresses around "→"
+    out = out.replaceAllMapped(
+      RegExp(r'([^→·\n,]{2,28}),[^→\n]{4,60}→\s*([^→·\n,]{2,28}),[^→\n]{4,60}'),
+      (m) => '${m.group(1)?.trim()} → ${m.group(2)?.trim()}',
+    );
+    return out;
+  }
 
   late final BriefingAudioPlayer _audioPlayer;
   late final bool _ownsAudioPlayer;
   StreamSubscription<bool>? _playingSub;
   StreamSubscription<void>? _completedSub;
+  StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<Duration?>? _durationSub;
   BriefingAudioStatus _audioStatus = BriefingAudioStatus.idle;
   final ValueNotifier<BriefingAudioStatus> _audioStatusNotifier =
       ValueNotifier<BriefingAudioStatus>(BriefingAudioStatus.idle);
+  Duration _audioPosition = Duration.zero;
+  Duration _audioDuration = Duration.zero;
   bool _audioLoaded = false;
   bool _isBriefingSheetOpen = false;
 
   void _setAudioStatus(BriefingAudioStatus next) {
     _audioStatusNotifier.value = next;
     setState(() => _audioStatus = next);
+  }
+
+  String _formatClock(Duration d) {
+    final total = d.inSeconds.clamp(0, 36000);
+    final m = total ~/ 60;
+    final s = total % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
   }
 
   @override
@@ -130,7 +164,16 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     });
     _completedSub = _audioPlayer.completedStream.listen((_) {
       if (!mounted) return;
+      setState(() => _audioPosition = Duration.zero);
       _setAudioStatus(BriefingAudioStatus.idle);
+    });
+    _positionSub = _audioPlayer.positionStream.listen((pos) {
+      if (!mounted) return;
+      setState(() => _audioPosition = pos);
+    });
+    _durationSub = _audioPlayer.durationStream.listen((dur) {
+      if (!mounted || dur == null) return;
+      setState(() => _audioDuration = dur);
     });
   }
 
@@ -138,6 +181,8 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
   void dispose() {
     _playingSub?.cancel();
     _completedSub?.cancel();
+    _positionSub?.cancel();
+    _durationSub?.cancel();
     _audioStatusNotifier.dispose();
     if (_ownsAudioPlayer) {
       unawaited(_audioPlayer.dispose());
@@ -443,93 +488,146 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     final profile = ref.watch(userProfileProvider).valueOrNull;
     final unread = ref.watch(unreadNotificationsCountProvider).valueOrNull ?? 0;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isHindi = Localizations.maybeLocaleOf(context)?.languageCode == 'hi';
 
-    final companyName = profile?.companyName?.isNotEmpty == true
-        ? profile!.companyName!
-        : 'THE VAHAN';
+    final rawName = profile?.fullName.trim() ?? '';
+    final firstName = rawName.isNotEmpty ? rawName.split(' ').first : 'Owner';
     final ownerInitial =
-        (profile?.fullName.isNotEmpty ?? false) ? profile!.fullName[0].toUpperCase() : 'O';
+        rawName.isNotEmpty ? rawName[0].toUpperCase() : 'O';
+    final todayDateStr = DateFormat('EEE, d MMM').format(DateTime.now());
+    final pendingTotal = feedAsync.valueOrNull?.actionCards.length ?? 0;
+    final greetingText = isHindi ? 'नमस्ते, $firstName जी' : 'Namaste, $firstName ji';
+    final pulseSubtitle = pendingTotal > 0
+        ? (isHindi
+            ? '$todayDateStr · $pendingTotal चीज़${pendingTotal > 1 ? 'ें' : ''} आज आपके ध्यान के लिए हैं।'
+            : '$todayDateStr · $pendingTotal ${pendingTotal == 1 ? 'item needs' : 'items need'} your nod today.')
+        : (isHindi
+            ? '$todayDateStr · सब गाड़ियां smooth चल रही हैं।'
+            : '$todayDateStr · Everything\'s running smoothly.');
 
     return Scaffold(
+      backgroundColor: isDark ? AppColors.darkBackground : const Color(0xFFECEAE4),
       body: RefreshIndicator(
         color: AppColors.primary,
         onRefresh: () => ref.read(todayFeedProvider.notifier).refresh(),
         child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
-            SliverAppBar(
-              pinned: true,
-              elevation: 0,
-              backgroundColor: isDark
-                  ? AppColors.darkCardBackground
-                  : AppColors.lightCardBackground,
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Today',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
+            SliverToBoxAdapter(
+              child: Container(
+                decoration: const BoxDecoration(
+                  color: Color(0xFF1C1F22),
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color(0xFF23272B),
+                      Color(0xFF1C1F22),
+                    ],
                   ),
-                  Text(
-                    companyName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-              ),
-              actions: [
-                Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.notifications_none_rounded),
-                      tooltip: 'Notifications',
-                      onPressed: () => context.push('/notifications'),
-                    ),
-                    if (unread > 0)
-                      Positioned(
-                        right: 8,
-                        top: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 5, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: AppColors.statusRed,
-                            borderRadius: BorderRadius.circular(10),
+                ),
+                child: SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                greetingText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 22,
+                                  letterSpacing: -0.4,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                pulseSubtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: Color(0xFFA1A1AA),
+                                ),
+                              ),
+                            ],
                           ),
-                          child: Text(
-                            unread > 9 ? '9+' : '$unread',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
+                        ),
+                        const SizedBox(width: 8),
+                        // Notifications bell on dark header
+                        Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            IconButton(
+                              icon: const Icon(
+                                Icons.notifications_none_rounded,
+                                color: Color(0xFFFAFAF9),
+                              ),
+                              tooltip: 'Notifications',
+                              style: IconButton.styleFrom(
+                                backgroundColor: Colors.white.withValues(alpha: 0.08),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  side: BorderSide(
+                                    color: Colors.white.withValues(alpha: 0.14),
+                                  ),
+                                ),
+                              ),
+                              onPressed: () => context.push('/notifications'),
+                            ),
+                            if (unread > 0)
+                              Positioned(
+                                right: 6,
+                                top: 6,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 5, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.statusRed,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    unread > 9 ? '9+' : '$unread',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(width: 8),
+                        InkWell(
+                          onTap: () => context.push('/profile'),
+                          borderRadius: BorderRadius.circular(20),
+                          child: CircleAvatar(
+                            radius: 17,
+                            backgroundColor: Colors.white.withValues(alpha: 0.14),
+                            child: Text(
+                              ownerInitial,
+                              style: const TextStyle(
+                                color: Color(0xFFFAFAF9),
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: InkWell(
-                    onTap: () => context.push('/profile'),
-                    borderRadius: BorderRadius.circular(20),
-                    child: CircleAvatar(
-                      radius: 16,
-                      backgroundColor: AppColors.primary.withValues(alpha: 0.14),
-                      child: Text(
-                        ownerInitial,
-                        style: const TextStyle(
-                          color: AppColors.primary,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 14,
-                        ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
-              ],
+              ),
             ),
             if (_openingTrip)
               const SliverToBoxAdapter(
@@ -555,90 +653,231 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                   onRetry: () => ref.read(todayFeedProvider.notifier).load(),
                 ),
               ),
-              data: (feed) => SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 110),
-                sliver: SliverList(
-                  delegate: SliverChildListDelegate([
-                    if (feed.isFromCache)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Text(
-                          'Showing cached snapshot — pull down to refresh.',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: AppColors.statusAmber,
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
+              data: (feed) => SliverList(
+                delegate: SliverChildListDelegate([
+                  // SIGNATURE OVERLAPPING KPI STRIP straddling #1C1F22 header & #F5F4F0 canvas
+                  Stack(
+                    children: [
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: 44,
+                        child: Container(color: const Color(0xFF1C1F22)),
                       ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+                        child: _buildOverlappingKpiStrip(context, feed.summary, isDark),
+                      ),
+                    ],
+                  ),
 
-                    // ZONE 1 — 3-Second Pulse Header
-                    _buildPulseHeader(context, feed.summary, isDark),
-                    const SizedBox(height: 22),
-
-                    // ZONE 2 — Action Cards Feed (NEEDS YOUR DECISION)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(
-                          'NEEDS YOUR DECISION',
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelLarge
-                              ?.copyWith(
-                                fontSize: 12,
-                                letterSpacing: 0.9,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.coolGray,
-                              ),
-                        ),
-                        if (feed.actionCards.isNotEmpty)
-                          VahanStatusBadge(
-                            label: '${feed.actionCards.length} pending',
-                            color: AppColors.statusRed,
+                        if (feed.isFromCache)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Text(
+                              'Showing cached snapshot — pull down to refresh.',
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: AppColors.statusAmber,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
                           ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    if (feed.actionCards.isEmpty)
-                      _buildAllClearCard(context)
-                    else
-                      for (final card in feed.actionCards) ...[
-                        _buildActionCard(context, card, isDark),
-                        const SizedBox(height: 12),
-                      ],
 
-                    const SizedBox(height: 18),
+                        // 1B. 4-BUTTON QUICK ACTIONS GRID (New Trip, Log Fuel, QR Driver, Add Vehicle)
+                        _buildQuickActionsRow(context),
+                        const SizedBox(height: 14),
 
-                    // ZONE 3 — Active Trips Strip
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'ACTIVE TRIPS',
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelLarge
-                              ?.copyWith(
-                                fontSize: 12,
-                                letterSpacing: 0.9,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.coolGray,
+                        // 2. HORIZONTALLY SCROLLABLE QUICK / AI CHIPS
+                        _buildQuickAiChips(context),
+                        const SizedBox(height: 14),
+
+                        // 3. MORNING BRIEF CARD (inline play / progress bar / Read)
+                        _buildMorningBriefCard(context, feed.summary, isDark),
+                        const SizedBox(height: 16),
+
+                        // 4. NEEDS YOUR DECISION CARD (restrained badge + Ask Vahan ->)
+                        Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFDCD8CE)),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.06),
+                                blurRadius: 10,
+                                offset: const Offset(0, 2),
                               ),
+                            ],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(16, 14, 14, 12),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Row(
+                                        children: [
+                                          const Flexible(
+                                            child: Text(
+                                              'Needs your decision',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w700,
+                                                color: Color(0xFF1C1F22),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 8, vertical: 3),
+                                            decoration: BoxDecoration(
+                                              color: feed.actionCards.isEmpty
+                                                  ? const Color(0xFFF4F4F5)
+                                                  : const Color(0xFF1C1F22),
+                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: feed.actionCards.isEmpty
+                                                    ? const Color(0xFFDCD8CE)
+                                                    : const Color(0xFF1C1F22),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              feed.actionCards.isEmpty
+                                                  ? 'All clear'
+                                                  : '${feed.actionCards.length} pending',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: feed.actionCards.isEmpty
+                                                    ? const Color(0xFF52525B)
+                                                    : Colors.white,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    InkWell(
+                                      onTap: () => context.push('/copilot'),
+                                      borderRadius: BorderRadius.circular(6),
+                                      child: const Padding(
+                                        padding: EdgeInsets.symmetric(
+                                            horizontal: 4, vertical: 2),
+                                        child: Text(
+                                          'Ask Vahan →',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFF1C1F22),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const Divider(height: 1, color: Color(0xFFECEAE4)),
+                              if (feed.actionCards.isEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(
+                                      horizontal: 16, vertical: 26),
+                                  child: Text(
+                                    'All urgent diesel bills, GPS dropouts, and compliance alerts are resolved.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: Color(0xFF71717A),
+                                    ),
+                                  ),
+                                )
+                              else
+                                for (int i = 0; i < feed.actionCards.length; i++) ...[
+                                  if (i > 0)
+                                    const Divider(height: 1, color: Color(0xFFECEAE4)),
+                                  _buildActionCard(
+                                      context, feed.actionCards[i], isDark),
+                                ],
+                            ],
+                          ),
                         ),
-                        TextButton(
-                          onPressed: () => context.go('/trips'),
-                          child: const Text('View All'),
+                        const SizedBox(height: 16),
+
+                        // 5. ACTIVE TRIPS PREVIEW CARD
+                        Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFDCD8CE)),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.06),
+                                blurRadius: 10,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+                                child: Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text(
+                                      'Active trips',
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w700,
+                                        color: Color(0xFF1C1F22),
+                                      ),
+                                    ),
+                                    TextButton(
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: const Color(0xFF52525B),
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      onPressed: () => context.go('/trips'),
+                                      child: const Text(
+                                        'View all →',
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const Divider(height: 1, color: Color(0xFFECEAE4)),
+                              _buildActiveTripsStrip(
+                                context,
+                                feed.activeTripsPreview,
+                                isDark,
+                              ),
+                            ],
+                          ),
                         ),
+                        const SizedBox(height: 16),
+
+                        // 6. RECENT FUEL & TRIP KHATA CARD (matching web segmented pill filter)
+                        _buildRecentKhataCard(context, feed),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    _buildActiveTripsStrip(
-                      context,
-                      feed.activeTripsPreview,
-                      isDark,
-                    ),
-                  ]),
-                ),
+                  ),
+                ]),
               ),
             ),
           ],
@@ -647,160 +886,53 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     );
   }
 
-  Widget _buildPulseHeader(
+  Widget _buildOverlappingKpiStrip(
     BuildContext context,
     TodaySummary summary,
     bool isDark,
   ) {
     final pendingColor =
-        summary.pendingCount > 0 ? AppColors.statusRed : AppColors.statusGreen;
+        summary.pendingCount > 0 ? const Color(0xFFB91C1C) : const Color(0xFF1C1F22);
 
-    return Column(
-      children: [
-        // Morning Briefing Play Strip
-        VahanCard(
-          onTap: () => _handleBriefingAudioTap(summary),
-          backgroundColor: isDark ? AppColors.darkCardBackground : AppColors.softGreenTint,
-          borderColor: AppColors.primary.withValues(alpha: 0.28),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              InkWell(
-                key: const Key('briefing_play_button'),
-                onTap: () => _handleBriefingAudioTap(summary),
-                borderRadius: BorderRadius.circular(20),
-                child: Container(
-                  width: 38,
-                  height: 38,
-                  decoration: const BoxDecoration(
-                    color: AppColors.primary,
-                    shape: BoxShape.circle,
-                  ),
-                  child: _audioStatus == BriefingAudioStatus.loading
-                      ? const Padding(
-                          padding: EdgeInsets.all(10),
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : Icon(
-                          _audioStatus == BriefingAudioStatus.playing
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded,
-                          color: Colors.white,
-                          size: 24,
-                        ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _audioStatus == BriefingAudioStatus.playing
-                          ? 'Playing Morning Brief...'
-                          : (summary.briefingAudioUrl != null
-                              ? 'Morning Audio Brief'
-                              : 'Vahan Morning Brief'),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 13,
-                        color: AppColors.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      summary.briefingPreviewText,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              ActionChip(
-                key: const Key('briefing_read_button'),
-                avatar: const Icon(
-                  Icons.article_outlined,
-                  size: 16,
-                  color: AppColors.primary,
-                ),
-                label: const Text(
-                  'Read',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.primary,
-                  ),
-                ),
-                backgroundColor: Colors.white.withValues(alpha: 0.85),
-                side: BorderSide(color: AppColors.primary.withValues(alpha: 0.25)),
-                onPressed: () => _showBriefingTranscriptSheet(summary),
-              ),
-            ],
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFDCD8CE)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
           ),
-        ),
-        const SizedBox(height: 10),
-
-        // Single row of 3 counters
-        Row(
-          children: [
-            Expanded(
-              child: _PulseCounterTile(
-                label: 'Leaks Caught',
-                value: _formatInr(summary.leaksCaughtMtdInr),
-                valueColor: AppColors.statusGreen,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _PulseCounterTile(
-                label: 'Needs Action',
-                value: '${summary.pendingCount}',
-                valueColor: pendingColor,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _PulseCounterTile(
-                label: 'Running',
-                value: '${summary.activeTrucks}/${summary.totalTrucks}',
-                valueColor: AppColors.primary,
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildAllClearCard(BuildContext context) {
-    return VahanCard(
-      backgroundColor: AppColors.softGreenTint,
-      borderColor: AppColors.statusGreen.withValues(alpha: 0.4),
-      padding: const EdgeInsets.all(18),
-      child: const Row(
+        ],
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 6),
+      child: Row(
         children: [
-          Icon(
-            Icons.verified_rounded,
-            color: AppColors.statusGreen,
-            size: 28,
-          ),
-          SizedBox(width: 12),
           Expanded(
-            child: Text(
-              'All clear. No cash leaks or pending bills right now.',
-              style: TextStyle(
-                color: AppColors.primaryDark,
-                fontWeight: FontWeight.w700,
-                fontSize: 14,
-              ),
+            child: _PulseCounterTile(
+              label: 'RUNNING',
+              value: '${summary.activeTrucks} / ${summary.totalTrucks}',
+              valueColor: const Color(0xFF1C1F22),
+            ),
+          ),
+          Container(width: 1, height: 34, color: const Color(0xFFECEAE4)),
+          Expanded(
+            child: _PulseCounterTile(
+              label: 'FUEL VARIANCE',
+              value: _formatInr(summary.leaksCaughtMtdInr),
+              valueColor: summary.leaksCaughtMtdInr > 0
+                  ? const Color(0xFFB91C1C)
+                  : const Color(0xFF1C1F22),
+            ),
+          ),
+          Container(width: 1, height: 34, color: const Color(0xFFECEAE4)),
+          Expanded(
+            child: _PulseCounterTile(
+              label: 'NEEDS ACTION',
+              value: '${summary.pendingCount}',
+              valueColor: pendingColor,
             ),
           ),
         ],
@@ -808,121 +940,602 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     );
   }
 
+  Widget _buildQuickActionsRow(BuildContext context) {
+    final actions = [
+      (
+        icon: Icons.add_road_rounded,
+        label: 'New Trip',
+        onTap: () => context.push('/trips/create'),
+      ),
+      (
+        icon: Icons.local_gas_station_rounded,
+        label: 'Log Fuel',
+        onTap: () => context.push('/finance/add-expense'),
+      ),
+      (
+        icon: Icons.location_on_outlined,
+        label: 'Live Map',
+        onTap: () => context.push('/tracking'),
+      ),
+      (
+        icon: Icons.account_balance_wallet_outlined,
+        label: 'Khata',
+        onTap: () => context.go('/khata'),
+      ),
+    ];
+
+    return Row(
+      children: [
+        for (int i = 0; i < actions.length; i++) ...[
+          if (i > 0) const SizedBox(width: 8),
+          Expanded(
+            child: InkWell(
+              onTap: actions[i].onTap,
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFDCD8CE)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.06),
+                      blurRadius: 10,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1C1F22),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        actions[i].icon,
+                        size: 18,
+                        color: i == 0 ? const Color(0xFFD9A11B) : Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      actions[i].label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF1C1F22),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildQuickAiChips(BuildContext context) {
+    const chips = [
+      ("Summarize today's delays", "Summarize today's delayed trips"),
+      ('Trips missing GPS', 'Which active trips are missing GPS updates?'),
+      ('Clear stale trips', 'List stale unclosed trips overdue > 7 days'),
+      ('Fuel spend spikes', 'Check unusual diesel spend spikes'),
+    ];
+    return SizedBox(
+      height: 36,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: chips.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (context, idx) {
+          final (label, _) = chips[idx];
+          return InkWell(
+            onTap: () => context.push('/copilot'),
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFDCD8CE)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.auto_awesome_outlined,
+                    size: 13.5,
+                    color: Color(0xFF52525B),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: Color(0xFF27272A),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildRecentKhataCard(BuildContext context, TodayFeedData feed) {
+    final tabs = [
+      ('all', 'All'),
+      ('flagged', 'Flagged'),
+      ('verified', 'Verified'),
+    ];
+    final fuelCards = feed.actionCards
+        .where((c) => c.cardType == 'FUEL_LEAK' || c.cardType == 'SETTLEMENT_READY')
+        .where((c) {
+      if (_khataFilter == 'flagged') return c.cardType == 'FUEL_LEAK';
+      if (_khataFilter == 'verified') return c.cardType != 'FUEL_LEAK';
+      return true;
+    }).toList();
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFDCD8CE)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Recent fuel & trip khata',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF1C1F22),
+                  ),
+                ),
+              ),
+              InkWell(
+                onTap: () => context.go('/khata'),
+                child: const Text(
+                  'View all ledger →',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF2B4C7E),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          // Exact Web Segmented Pill Filter (#ECEAE4 track + crisp white active pill)
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: const Color(0xFFECEAE4),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFE2DFD7)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (id, label) in tabs)
+                  InkWell(
+                    onTap: () => setState(() => _khataFilter = id),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 5),
+                      decoration: BoxDecoration(
+                        color:
+                            _khataFilter == id ? Colors.white : Colors.transparent,
+                        borderRadius: BorderRadius.circular(6),
+                        boxShadow: _khataFilter == id
+                            ? [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.06),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 1),
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: _khataFilter == id
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: _khataFilter == id
+                              ? const Color(0xFF1C1F22)
+                              : const Color(0xFF52525B),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (fuelCards.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 14),
+              child: Text(
+                'No matching fuel or trip khata entries.',
+                style: TextStyle(fontSize: 12.5, color: Color(0xFF71717A)),
+              ),
+            )
+          else
+            for (final item in fuelCards.take(4)) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _cleanOpsText(item.title),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: Color(0xFF1C1F22),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (item.rupeeImpact > 0)
+                      Text(
+                        _formatInr(item.rupeeImpact),
+                        style: GoogleFonts.ibmPlexMono(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF1C1F22),
+                        ),
+                      ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: item.cardType == 'FUEL_LEAK'
+                            ? const Color(0xFFFEF2F2)
+                            : const Color(0xFFF4F4F5),
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: item.cardType == 'FUEL_LEAK'
+                              ? const Color(0xFFFECACA)
+                              : const Color(0xFFE4E4E7),
+                        ),
+                      ),
+                      child: Text(
+                        item.cardType == 'FUEL_LEAK' ? 'Flagged' : 'Verified',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: item.cardType == 'FUEL_LEAK'
+                              ? const Color(0xFFB91C1C)
+                              : const Color(0xFF52525B),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: Color(0xFFECEAE4)),
+            ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMorningBriefCard(
+    BuildContext context,
+    TodaySummary summary,
+    bool isDark,
+  ) {
+    final hasDuration = _audioDuration.inMilliseconds > 0;
+    final progress = hasDuration
+        ? (_audioPosition.inMilliseconds / _audioDuration.inMilliseconds)
+            .clamp(0.0, 1.0)
+        : 0.0;
+    final isPlaying = _audioStatus == BriefingAudioStatus.playing;
+    final isPaused = _audioStatus == BriefingAudioStatus.paused;
+    final isLoading = _audioStatus == BriefingAudioStatus.loading;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFDCD8CE)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: Column(
+              children: [
+                InkWell(
+                  onTap: () => _handleBriefingAudioTap(summary),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: [
+                        InkWell(
+                          key: const Key('briefing_play_button'),
+                          onTap: () => _handleBriefingAudioTap(summary),
+                          borderRadius: BorderRadius.circular(20),
+                          child: Container(
+                            width: 38,
+                            height: 38,
+                            decoration: const BoxDecoration(
+                              color: AppColors.primary,
+                              shape: BoxShape.circle,
+                            ),
+                            child: isLoading
+                                ? const Padding(
+                                    padding: EdgeInsets.all(10),
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : Icon(
+                                    isPlaying
+                                        ? Icons.pause_rounded
+                                        : Icons.play_arrow_rounded,
+                                    color: Colors.white,
+                                    size: 22,
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      isLoading
+                                          ? 'Preparing brief...'
+                                          : isPlaying
+                                              ? 'Playing morning brief'
+                                              : isPaused
+                                                  ? 'Paused · Morning brief'
+                                                  : 'Morning brief',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13.5,
+                                        color: isDark
+                                            ? AppColors.darkOnSurface
+                                            : AppColors.primary,
+                                      ),
+                                    ),
+                                  ),
+                                  if (isPlaying || isPaused) ...[
+                                    const SizedBox(width: 8),
+                                    _BriefEqualizerBars(playing: isPlaying),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                (isPlaying || isPaused) && hasDuration
+                                    ? '${_formatClock(_audioPosition)} / ${_formatClock(_audioDuration)}'
+                                    : summary.briefingPreviewText,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      fontSize: 12,
+                                      color: AppColors.coolGray,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures()
+                                      ],
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ActionChip(
+                          key: const Key('briefing_read_button'),
+                          avatar: const Icon(
+                            Icons.article_outlined,
+                            size: 15,
+                            color: Color(0xFF1C1F22),
+                          ),
+                          label: const Text(
+                            'Read',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF1C1F22),
+                            ),
+                          ),
+                          backgroundColor: Colors.white,
+                          side: const BorderSide(
+                            color: Color(0xFFC8C4BA),
+                            width: 1.2,
+                          ),
+                          onPressed: () => _showBriefingTranscriptSheet(summary),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (isPlaying || isPaused || isLoading)
+                  LinearProgressIndicator(
+                    value: isLoading ? null : (hasDuration ? progress : null),
+                    minHeight: 2.5,
+                    backgroundColor:
+                        isDark ? AppColors.darkBorder : AppColors.lightBorder,
+                    valueColor: const AlwaysStoppedAnimation<Color>(
+                      AppColors.primary,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+  }
+
   Widget _buildActionCard(
     BuildContext context,
     TodayActionCard card,
     bool isDark,
   ) {
-    final Color accent;
     final String badgeLabel;
     switch (card.cardType) {
       case 'FUEL_LEAK':
-        accent = AppColors.statusRed;
         badgeLabel = 'FUEL CHECK';
         break;
       case 'GPS_DROPOUT':
-        accent = AppColors.statusAmber;
         badgeLabel = 'GPS ALERT';
         break;
       case 'COMPLIANCE_EXPIRY':
         final days = card.daysRemaining;
         if (days != null && days < 0) {
-          accent = AppColors.statusRed;
           final absDays = days.abs();
           badgeLabel = 'EXPIRED $absDays ${absDays == 1 ? 'DAY' : 'DAYS'} AGO';
         } else if (days != null && days <= 3) {
-          accent = AppColors.statusRed;
           badgeLabel = days == 0
               ? 'EXPIRES TODAY'
               : 'DUE IN $days ${days == 1 ? 'DAY' : 'DAYS'}';
         } else {
-          accent = AppColors.statusAmber;
           final rem = days ?? 15;
           badgeLabel = 'EXPIRING IN $rem ${rem == 1 ? 'DAY' : 'DAYS'}';
         }
         break;
       case 'SETTLEMENT_READY':
       default:
-        accent = AppColors.statusGreen;
         badgeLabel = 'SETTLEMENT';
         break;
     }
 
     final busy = _inFlightIds.contains(card.id);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: isDark ? AppColors.darkCardBackground : AppColors.lightCardBackground,
-        borderRadius: BorderRadius.circular(AppRadii.lg),
-        border: Border.all(
-          color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
-        ),
-        boxShadow: isDark
-            ? null
-            : [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.03),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppRadii.lg),
-        child: IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Padding(
+      padding: const EdgeInsets.all(15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Container(width: 5, color: accent),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: card.cardType == 'GPS_DROPOUT'
+                      ? const Color(0xFFFEF3C7)
+                      : card.cardType == 'FUEL_LEAK'
+                          ? const Color(0xFFFEF2F2)
+                          : const Color(0xFFF4F4F5),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: card.cardType == 'GPS_DROPOUT'
+                        ? const Color(0xFFF59E0B)
+                        : card.cardType == 'FUEL_LEAK'
+                            ? const Color(0xFFFECACA)
+                            : const Color(0xFFE4E4E7),
+                  ),
+                ),
+                child: Text(
+                  badgeLabel,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: card.cardType == 'GPS_DROPOUT'
+                        ? const Color(0xFF92400E)
+                        : card.cardType == 'FUEL_LEAK'
+                            ? const Color(0xFFB91C1C)
+                            : const Color(0xFF52525B),
+                    letterSpacing: 0.2,
+                  ),
+                ),
+              ),
+              const Spacer(),
+              if (card.rupeeImpact > 0)
+                Text(
+                  _formatInr(card.rupeeImpact),
+                  style: GoogleFonts.ibmPlexMono(
+                    color: card.cardType == 'FUEL_LEAK'
+                        ? const Color(0xFFB91C1C)
+                        : const Color(0xFF1C1F22),
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          VahanStatusBadge(label: badgeLabel, color: accent),
-                          const Spacer(),
-                          if (card.rupeeImpact > 0)
-                            Text(
-                              _formatInr(card.rupeeImpact),
-                              style: TextStyle(
-                                color: accent,
-                                fontWeight: FontWeight.w800,
-                                fontSize: 15,
-                              ),
-                            ),
-                        ],
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _cleanOpsText(card.title),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14.5,
+                        color: Color(0xFF1C1F22),
                       ),
-                      const SizedBox(height: 8),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  card.title,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 15,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  card.explanation,
-                                  maxLines: 3,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                        fontSize: 13,
-                                        height: 1.35,
-                                      ),
-                                ),
-                              ],
-                            ),
-                          ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _cleanOpsText(card.explanation),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        height: 1.35,
+                        color: Color(0xFF52525B),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
                           if (card.evidenceUrl != null &&
                               card.evidenceUrl!.isNotEmpty) ...[
                             const SizedBox(width: 10),
@@ -959,12 +1572,6 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                       const SizedBox(height: 12),
                       _buildCardButtons(card, busy),
                     ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -1008,27 +1615,43 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       return Row(
         children: [
           Expanded(
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.statusAmber,
-                side: const BorderSide(color: AppColors.statusAmber),
-                padding: const EdgeInsets.symmetric(vertical: 10),
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1C1F22),
+                foregroundColor: Colors.white,
+                elevation: 0,
+                minimumSize: const Size(0, 44),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
               ),
               onPressed: busy ? null : () => _callPhone(card.driverPhone),
-              icon: const Icon(Icons.call_rounded, size: 18),
-              label: const Text('Call Driver'),
+              icon: const Icon(Icons.call_rounded, size: 17),
+              label: const Text(
+                'Call Driver',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
             ),
           ),
           const SizedBox(width: 10),
           Expanded(
             child: OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 10),
+                backgroundColor: Colors.white,
+                foregroundColor: const Color(0xFF1C1F22),
+                side: const BorderSide(color: Color(0xFFC8C4BA), width: 1.2),
+                minimumSize: const Size(0, 44),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
               ),
               onPressed:
                   busy ? null : () => _handleAction(card, 'ACKNOWLEDGE'),
-              icon: const Icon(Icons.done_all_rounded, size: 18),
-              label: const Text('Dismiss'),
+              icon: const Icon(Icons.done_all_rounded, size: 17),
+              label: const Text(
+                'Dismiss',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
             ),
           ),
         ],
@@ -1146,33 +1769,112 @@ class _PulseCounterTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return VahanCard(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Text(
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
+            style: GoogleFonts.ibmPlexMono(
               color: valueColor,
-              fontWeight: FontWeight.w800,
-              fontSize: 18,
+              fontWeight: FontWeight.w700,
+              fontSize: 20,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: 4),
           Text(
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.6,
+              color: Color(0xFF71717A),
+            ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _BriefEqualizerBars extends StatefulWidget {
+  final bool playing;
+
+  const _BriefEqualizerBars({required this.playing});
+
+  @override
+  State<_BriefEqualizerBars> createState() => _BriefEqualizerBarsState();
+}
+
+class _BriefEqualizerBarsState extends State<_BriefEqualizerBars>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 850),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.playing) {
+      _controller.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _BriefEqualizerBars oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.playing && !_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    } else if (!widget.playing && _controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final color = isDark ? const Color(0xFFFAFAF9) : AppColors.primary;
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final t = _controller.value;
+        final heights = [
+          4 + (9 * t),
+          12 - (7 * t),
+          6 + (7 * (1 - t)),
+          10 - (5 * (1 - t)),
+        ];
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            for (final h in heights)
+              Container(
+                width: 2.5,
+                height: h,
+                margin: const EdgeInsets.symmetric(horizontal: 1),
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

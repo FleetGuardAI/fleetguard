@@ -739,6 +739,15 @@ class _FakeBriefingAudioPlayer implements BriefingAudioPlayer {
   Stream<void> get completedStream => _completedController.stream;
 
   @override
+  Stream<Duration> get positionStream => const Stream<Duration>.empty();
+
+  @override
+  Stream<Duration?> get durationStream => const Stream<Duration?>.empty();
+
+  @override
+  Future<void> seek(Duration position) async {}
+
+  @override
   Future<void> loadBytes(Uint8List bytes) async {}
 
   @override

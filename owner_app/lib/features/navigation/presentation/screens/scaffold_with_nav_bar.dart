@@ -1,12 +1,10 @@
 import 'dart:async';
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/services/owner_realtime_service.dart';
 import '../../../../core/storage/offline_cache_service.dart';
-import '../../../../core/theme/app_colors.dart';
 
 final vahanFabHiddenProvider = StateProvider<bool>((ref) => false);
 
@@ -146,69 +144,65 @@ class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
             ),
           ],
         ),
-        extendBody: true,
-        floatingActionButton: hideVahanFab
-            ? null
-            : FloatingActionButton.extended(
-                heroTag: 'vahan_copilot_fab',
-                onPressed: () => context.push('/copilot'),
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-                icon: const Icon(Icons.mic_rounded),
-                label: const Text(
-                  'Vahan',
-                  style: TextStyle(fontWeight: FontWeight.w700),
-                ),
-              ),
-        bottomNavigationBar: SafeArea(
-          bottom: true,
-          child: Container(
-            margin: const EdgeInsets.only(left: 12, right: 12, bottom: 12),
-            decoration: BoxDecoration(
-              color: isDark
-                  ? AppColors.darkCardBackground.withValues(alpha: 0.9)
-                  : AppColors.lightCardBackground.withValues(alpha: 0.94),
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.1)
-                    : AppColors.lightBorder,
-                width: 1,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.08),
-                  blurRadius: 18,
-                  offset: const Offset(0, 8),
-                ),
-              ],
+        extendBody: false,
+        bottomNavigationBar: Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            border: Border(
+              top: BorderSide(color: Color(0xFFDCD8CE), width: 1),
             ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(28),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      _buildNavItem(context, Icons.today_rounded, 'Today', 0,
-                          currentIndex, isDark),
-                      _buildNavItem(context, Icons.route_rounded, 'Trips', 1,
-                          currentIndex, isDark),
-                      _buildNavItem(
-                          context,
-                          Icons.account_balance_wallet_rounded,
-                          'Khata',
-                          2,
-                          currentIndex,
-                          isDark),
-                      _buildNavItem(context, Icons.local_shipping_rounded,
-                          'Fleet', 3, currentIndex, isDark),
-                    ],
-                  ),
-                ),
+          ),
+          child: SafeArea(
+            top: false,
+            bottom: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _buildNavItem(context, Icons.today_rounded, 'Today', 0,
+                      currentIndex, isDark),
+                  _buildNavItem(context, Icons.route_rounded, 'Trips', 1,
+                      currentIndex, isDark),
+                  if (!hideVahanFab)
+                    Semantics(
+                      label: 'Ask Vahan',
+                      button: true,
+                      child: InkWell(
+                        onTap: () => context.push('/copilot'),
+                        borderRadius: BorderRadius.circular(24),
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1C1F22),
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.14),
+                                blurRadius: 8,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: const Icon(
+                            Icons.mic_rounded,
+                            color: Colors.white,
+                            size: 21,
+                          ),
+                        ),
+                      ),
+                    ),
+                  _buildNavItem(
+                      context,
+                      Icons.account_balance_wallet_rounded,
+                      'Khata',
+                      2,
+                      currentIndex,
+                      isDark),
+                  _buildNavItem(context, Icons.local_shipping_rounded,
+                      'Fleet', 3, currentIndex, isDark),
+                ],
               ),
             ),
           ),
@@ -226,49 +220,34 @@ class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
     bool isDark,
   ) {
     final isSelected = index == currentIndex;
+    final activeColor = const Color(0xFF1C1F22);
+    final inactiveColor = const Color(0xFF71717A);
 
     return Semantics(
       label: label,
       selected: isSelected,
-      child: GestureDetector(
+      child: InkWell(
         onTap: () => _onItemTapped(index, context),
-        behavior: HitTestBehavior.opaque,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          padding:
-              EdgeInsets.symmetric(horizontal: isSelected ? 14 : 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? (isDark
-                    ? AppColors.primary.withValues(alpha: 0.22)
-                    : AppColors.primary.withValues(alpha: 0.14))
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(22),
-          ),
-          child: Row(
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
                 icon,
-                size: 22,
-                color: isSelected
-                    ? AppColors.primary
-                    : (isDark
-                        ? AppColors.darkOnSurfaceVariant
-                        : AppColors.lightOnSurfaceVariant),
+                size: 21,
+                color: isSelected ? activeColor : inactiveColor,
               ),
-              if (isSelected) ...[
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: TextStyle(
-                    color: isDark ? AppColors.darkOnSurface : AppColors.primary,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                  ),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                style: TextStyle(
+                  color: isSelected ? activeColor : inactiveColor,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  fontSize: 11,
                 ),
-              ],
+              ),
             ],
           ),
         ),

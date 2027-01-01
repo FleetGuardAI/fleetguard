@@ -39,6 +39,13 @@ class ApiException implements Exception {
           error.type == DioExceptionType.receiveTimeout ||
           error.type == DioExceptionType.sendTimeout;
 
+      if (kDebugMode) {
+        debugPrint(
+          '[ApiException] ${error.requestOptions.method} ${error.requestOptions.uri} '
+          '| type=${error.type} | status=$code | msg=${error.message} | data=${error.response?.data}',
+        );
+      }
+
       String msg = 'Request failed';
       final data = error.response?.data;
       if (data is Map) {
@@ -51,7 +58,9 @@ class ApiException implements Exception {
               .join(', ');
         }
       } else if (isNet) {
-        msg = 'Network unavailable. Check internet connection and retry.';
+        msg = kIsWeb
+            ? 'Network unavailable (check connection or CORS headers for ${error.requestOptions.baseUrl}).'
+            : 'Network unavailable. Check internet connection and retry.';
       } else if (error.message != null && error.message!.trim().isNotEmpty) {
         msg = error.message!.trim();
       }

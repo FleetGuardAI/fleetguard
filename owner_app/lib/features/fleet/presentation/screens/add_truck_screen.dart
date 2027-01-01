@@ -1,5 +1,4 @@
-import 'dart:io';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -36,7 +35,7 @@ class _AddTruckScreenState extends ConsumerState<AddTruckScreen> {
   String _vehicleType = 'HEAVY_TRUCK';
   String _ownershipType = 'OWNED';
   String? _rcStagedUploadId;
-  String? _rcLocalPath;
+  Uint8List? _rcLocalBytes;
   bool _isScanning = false;
   bool _isSaving = false;
 
@@ -61,9 +60,18 @@ class _AddTruckScreenState extends ConsumerState<AddTruckScreen> {
   }
 
   Future<void> _processImage(ImageSource source) async {
+    if (kIsWeb) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Camera OCR scan is available on the Android app — enter RC details manually in web preview.'),
+        ),
+      );
+      return;
+    }
     final picker = ImagePicker();
     final pickedFile = await picker.pickImage(source: source, imageQuality: 85);
     if (pickedFile == null) return;
+    final bytes = await pickedFile.readAsBytes();
 
     setState(() => _isScanning = true);
     try {
@@ -99,7 +107,7 @@ class _AddTruckScreenState extends ConsumerState<AddTruckScreen> {
 
       setState(() {
         _rcStagedUploadId = data['upload_id']?.toString();
-        _rcLocalPath = pickedFile.path;
+        _rcLocalBytes = bytes;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -246,11 +254,11 @@ class _AddTruckScreenState extends ConsumerState<AddTruckScreen> {
                           color: AppColors.primary.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: _rcLocalPath != null
+                        child: _rcLocalBytes != null
                             ? ClipRRect(
                                 borderRadius: BorderRadius.circular(12),
-                                child: Image.file(
-                                  File(_rcLocalPath!),
+                                child: Image.memory(
+                                  _rcLocalBytes!,
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, __, ___) => const Icon(
                                     Icons.description_rounded,

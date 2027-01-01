@@ -1,11 +1,11 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/services/auth_service.dart';
-import '../../../../core/theme/app_colors.dart';
 
 enum _AuthMode { password, otp, qr }
 
@@ -17,7 +17,8 @@ class LoginScreen extends ConsumerStatefulWidget {
 }
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
-  final MobileScannerController _scannerController = MobileScannerController();
+  final MobileScannerController? _scannerController =
+      kIsWeb ? null : MobileScannerController();
   final _formKey = GlobalKey<FormState>();
 
   final _loginIdController = TextEditingController();
@@ -41,7 +42,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   void dispose() {
     _timer?.cancel();
-    _scannerController.dispose();
+    _scannerController?.dispose();
     _loginIdController.dispose();
     _passwordController.dispose();
     _otpIdController.dispose();
@@ -349,194 +350,255 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     return pwd;
   }
 
+  InputDecoration _inputDecoration({
+    required String labelText,
+    String? hintText,
+    Widget? prefixIcon,
+    Widget? suffixIcon,
+  }) {
+    return InputDecoration(
+      labelText: labelText,
+      hintText: hintText,
+      prefixIcon: prefixIcon,
+      suffixIcon: suffixIcon,
+      filled: true,
+      fillColor: Colors.white,
+      labelStyle: const TextStyle(color: Color(0xFF52525B), fontSize: 13.5),
+      hintStyle: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 13.5),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFFD4D4D8)),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFF18181B), width: 1.6),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFFB91C1C)),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFFB91C1C), width: 1.6),
+      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+    );
+  }
+
+  ButtonStyle get _primaryButtonStyle => ElevatedButton.styleFrom(
+        backgroundColor: const Color(0xFF18181B),
+        foregroundColor: Colors.white,
+        disabledBackgroundColor: const Color(0xFF71717A),
+        disabledForegroundColor: Colors.white70,
+        elevation: 0,
+        minimumSize: const Size(double.infinity, 48),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        textStyle: const TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.1,
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
     return Scaffold(
-      backgroundColor:
-          isDark ? AppColors.darkBackground : AppColors.lightBackground,
+      backgroundColor: const Color(0xFFFAFAF9),
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Brand Header Card
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [AppColors.primary, AppColors.primaryVibrant],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(22),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.primary.withValues(alpha: 0.22),
-                      blurRadius: 18,
-                      offset: const Offset(0, 8),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Monochrome Dark Charcoal Brand Header Card
+                  Container(
+                    padding: const EdgeInsets.all(22),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1C1F22),
+                      gradient: const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0xFF23272B),
+                          Color(0xFF1C1F22),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.08),
+                          blurRadius: 16,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                child: Row(
-                  children: [
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(11),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.14),
+                            ),
+                          ),
+                          child: const Icon(
+                            Icons.local_shipping_rounded,
+                            color: Color(0xFFFAFAF9),
+                            size: 26,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'THE VAHAN',
+                                style: TextStyle(
+                                  color: Color(0xFFFAFAF9),
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 19,
+                                  letterSpacing: 0.6,
+                                ),
+                              ),
+                              SizedBox(height: 3),
+                              Text(
+                                'Namaste · Sign in to your fleet',
+                                style: TextStyle(
+                                  color: Color(0xFFA1A1AA),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+
+                  // Neutral Segmented Tabs (matching Settings pill bar)
+                  Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF4F4F5),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE4E4E7)),
+                    ),
+                    child: Row(
+                      children: [
+                        _modeButton(_AuthMode.password, 'Password', Icons.lock_outline_rounded),
+                        _modeButton(_AuthMode.otp, 'Mobile OTP', Icons.sms_outlined),
+                        _modeButton(_AuthMode.qr, 'QR Pairing', Icons.qr_code_scanner_rounded),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Global Error / Info Banner
+                  if (_error != null) ...[
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(14),
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: const Color(0xFFFECACA),
+                        ),
                       ),
-                      child: const Icon(
-                        Icons.local_shipping_rounded,
-                        color: Colors.white,
-                        size: 28,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    const Expanded(
-                      child: Column(
+                      child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            'THE VAHAN',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 20,
-                              letterSpacing: 0.8,
-                            ),
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            color: Color(0xFFB91C1C),
+                            size: 18,
                           ),
-                          SizedBox(height: 2),
-                          Text(
-                            'Owner Mobile Command Center',
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _error!,
+                              style: const TextStyle(
+                                color: Color(0xFFB91C1C),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(height: 14),
                   ],
-                ),
-              ),
-              const SizedBox(height: 20),
+                  if (_infoMessage != null) ...[
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF4F4F5),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE4E4E7)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.check_circle_outline_rounded,
+                            color: Color(0xFF18181B),
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _infoMessage!,
+                              style: const TextStyle(
+                                color: Color(0xFF18181B),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
 
-              // Mode Selector
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? AppColors.darkCardBackground
-                      : AppColors.lightSurface,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
+                  // Crisp White Login Form Card
+                  Container(
+                    padding: const EdgeInsets.all(22),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFFE4E4E7)),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.03),
+                          blurRadius: 10,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: _buildModeContent(),
                   ),
-                ),
-                child: Row(
-                  children: [
-                    _modeButton(_AuthMode.password, 'Password', Icons.lock_outline),
-                    _modeButton(_AuthMode.otp, 'Mobile OTP', Icons.sms_outlined),
-                    _modeButton(_AuthMode.qr, 'QR Pairing', Icons.qr_code_scanner),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // Global Error / Info Banner (ALWAYS visible across all auth modes!)
-              if (_error != null) ...[
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.error.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: AppColors.error.withValues(alpha: 0.35),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Driver accounts should sign in via the THE VAHAN Driver App.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Color(0xFF71717A),
+                      fontSize: 12,
                     ),
                   ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(
-                        Icons.error_outline_rounded,
-                        color: AppColors.error,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _error!,
-                          style: const TextStyle(
-                            color: AppColors.error,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-              ],
-              if (_infoMessage != null) ...[
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.success.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: AppColors.success.withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.check_circle_outline,
-                        color: AppColors.success,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _infoMessage!,
-                          style: const TextStyle(
-                            color: AppColors.success,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-              ],
-
-              // Active Auth Card
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? AppColors.darkCardBackground
-                      : AppColors.lightSurface,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
-                  ),
-                ),
-                child: _buildModeContent(),
+                ],
               ),
-              const SizedBox(height: 18),
-              Text(
-                'Note: Driver credentials must sign in via the THE VAHAN Driver App.',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -552,20 +614,30 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           _error = null;
           _infoMessage = null;
         }),
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
+        borderRadius: BorderRadius.circular(9),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(vertical: 10),
           decoration: BoxDecoration(
-            color: active ? AppColors.primary : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
+            color: active ? Colors.white : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+            boxShadow: active
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.06),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(
                 icon,
-                size: 16,
-                color: active ? Colors.white : AppColors.coolGray,
+                size: 15,
+                color: active ? const Color(0xFF18181B) : const Color(0xFF71717A),
               ),
               const SizedBox(width: 5),
               Flexible(
@@ -575,8 +647,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: active ? Colors.white : AppColors.coolGray,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    color: active ? const Color(0xFF18181B) : const Color(0xFF71717A),
                   ),
                 ),
               ),
@@ -595,23 +667,32 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                'Sign in with Company Credentials',
-                style: Theme.of(context).textTheme.titleLarge,
+              const Text(
+                'Sign in with company credentials',
+                style: TextStyle(
+                  color: Color(0xFF18181B),
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                ),
               ),
               const SizedBox(height: 4),
-              Text(
+              const Text(
                 'Authorized owners, fleet managers, dispatchers & finance staff.',
-                style: Theme.of(context).textTheme.bodySmall,
+                style: TextStyle(
+                  color: Color(0xFF71717A),
+                  fontSize: 12.5,
+                ),
               ),
               const SizedBox(height: 18),
               TextFormField(
                 controller: _loginIdController,
                 keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
+                style: const TextStyle(color: Color(0xFF18181B)),
+                decoration: _inputDecoration(
                   labelText: 'Email or Mobile Number',
                   hintText: 'owner@company.com or +91...',
-                  prefixIcon: Icon(Icons.person_outline_rounded),
+                  prefixIcon: const Icon(Icons.person_outline_rounded, color: Color(0xFF71717A)),
                 ),
                 validator: (v) =>
                     (v == null || v.trim().isEmpty) ? 'Enter email or phone' : null,
@@ -620,14 +701,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               TextFormField(
                 controller: _passwordController,
                 obscureText: _obscurePassword,
-                decoration: InputDecoration(
+                style: const TextStyle(color: Color(0xFF18181B)),
+                decoration: _inputDecoration(
                   labelText: 'Password',
-                  prefixIcon: const Icon(Icons.lock_outline_rounded),
+                  prefixIcon: const Icon(Icons.lock_outline_rounded, color: Color(0xFF71717A)),
                   suffixIcon: IconButton(
                     icon: Icon(
                       _obscurePassword
                           ? Icons.visibility_outlined
                           : Icons.visibility_off_outlined,
+                      color: const Color(0xFF71717A),
                     ),
                     onPressed: () =>
                         setState(() => _obscurePassword = !_obscurePassword),
@@ -638,13 +721,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               ),
               const SizedBox(height: 20),
               ElevatedButton(
+                style: _primaryButtonStyle,
                 onPressed: _isLoading ? null : _loginWithPassword,
                 child: _isLoading
                     ? const SizedBox(
-                        width: 22,
-                        height: 22,
+                        width: 20,
+                        height: 20,
                         child: CircularProgressIndicator(
-                          strokeWidth: 2.5,
+                          strokeWidth: 2.2,
                           color: Colors.white,
                         ),
                       )
@@ -658,23 +742,32 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
+            const Text(
               'Sign in via Mobile / Email OTP',
-              style: Theme.of(context).textTheme.titleLarge,
+              style: TextStyle(
+                color: Color(0xFF18181B),
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+              ),
             ),
             const SizedBox(height: 4),
-            Text(
-              'Instant MSG91 verification for your registered owner/staff number.',
-              style: Theme.of(context).textTheme.bodySmall,
+            const Text(
+              'Instant verification for your registered owner or staff number.',
+              style: TextStyle(
+                color: Color(0xFF71717A),
+                fontSize: 12.5,
+              ),
             ),
             const SizedBox(height: 18),
             TextField(
               controller: _otpIdController,
               enabled: !_otpSent,
-              decoration: const InputDecoration(
+              style: const TextStyle(color: Color(0xFF18181B)),
+              decoration: _inputDecoration(
                 labelText: 'Mobile Number or Email',
                 hintText: '+919876543210 or owner@company.com',
-                prefixIcon: Icon(Icons.phone_android_rounded),
+                prefixIcon: const Icon(Icons.phone_android_rounded, color: Color(0xFF71717A)),
               ),
             ),
             if (_otpSent) ...[
@@ -683,22 +776,24 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 controller: _otpController,
                 keyboardType: TextInputType.number,
                 maxLength: 6,
-                decoration: const InputDecoration(
+                style: const TextStyle(color: Color(0xFF18181B)),
+                decoration: _inputDecoration(
                   labelText: 'Verification OTP',
                   hintText: 'Enter OTP digits',
-                  prefixIcon: Icon(Icons.verified_user_outlined),
+                  prefixIcon: const Icon(Icons.verified_user_outlined, color: Color(0xFF71717A)),
                 ),
               ),
             ],
             const SizedBox(height: 18),
             ElevatedButton(
+              style: _primaryButtonStyle,
               onPressed: _isLoading ? null : (_otpSent ? _verifyOtp : _requestOtp),
               child: _isLoading
                   ? const SizedBox(
-                      width: 22,
-                      height: 22,
+                      width: 20,
+                      height: 20,
                       child: CircularProgressIndicator(
-                        strokeWidth: 2.5,
+                        strokeWidth: 2.2,
                         color: Colors.white,
                       ),
                     )
@@ -718,12 +813,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                               _otpController.clear();
                               _error = null;
                             }),
-                    child: const Text('Change Number'),
+                    child: const Text(
+                      'Change Number',
+                      style: TextStyle(color: Color(0xFF52525B)),
+                    ),
                   ),
                   TextButton(
                     onPressed: (_countdown > 0 || _isLoading) ? null : _resendOtp,
                     child: Text(
                       _countdown > 0 ? 'Resend in ${_countdown}s' : 'Resend OTP',
+                      style: const TextStyle(color: Color(0xFF18181B), fontWeight: FontWeight.w600),
                     ),
                   ),
                 ],
@@ -736,65 +835,116 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
+            const Text(
               'Scan Web Dashboard / Invite QR',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Open THE VAHAN Web Dashboard -> Profile / Team Invite to display your pairing QR.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 14),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: SizedBox(
-                height: 230,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    MobileScanner(
-                      controller: _scannerController,
-                      onDetect: (capture) {
-                        for (final barcode in capture.barcodes) {
-                          final val = barcode.rawValue;
-                          if (val != null && val.isNotEmpty) {
-                            _loginWithQrToken(val);
-                            break;
-                          }
-                        }
-                      },
-                    ),
-                    if (_isLoading)
-                      Container(
-                        color: Colors.black54,
-                        child: const Center(
-                          child: CircularProgressIndicator(color: Colors.white),
-                        ),
-                      ),
-                  ],
-                ),
+              style: TextStyle(
+                color: Color(0xFF18181B),
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
               ),
             ),
+            const SizedBox(height: 4),
+            const Text(
+              'Open THE VAHAN Web Dashboard → Profile / Team Invite to display your pairing QR.',
+              style: TextStyle(
+                color: Color(0xFF71717A),
+                fontSize: 12.5,
+              ),
+            ),
+            const SizedBox(height: 14),
+            if (kIsWeb || _scannerController == null)
+              Container(
+                padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF4F4F5),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE4E4E7)),
+                ),
+                child: const Column(
+                  children: [
+                    Icon(Icons.qr_code_2_rounded, size: 40, color: Color(0xFF52525B)),
+                    SizedBox(height: 8),
+                    Text(
+                      'Camera QR scanning is available on the Android app.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Color(0xFF52525B),
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    SizedBox(height: 4),
+                    Text(
+                      'Paste your pairing token below to test on Web.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Color(0xFF71717A), fontSize: 12),
+                    ),
+                  ],
+                ),
+              )
+            else
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: SizedBox(
+                  height: 220,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      MobileScanner(
+                        controller: _scannerController,
+                        onDetect: (capture) {
+                          for (final barcode in capture.barcodes) {
+                            final val = barcode.rawValue;
+                            if (val != null && val.isNotEmpty) {
+                              _loginWithQrToken(val);
+                              break;
+                            }
+                          }
+                        },
+                      ),
+                      if (_isLoading)
+                        Container(
+                          color: Colors.black54,
+                          child: const Center(
+                            child: CircularProgressIndicator(color: Colors.white),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
             const SizedBox(height: 14),
             Row(
               children: [
                 Expanded(
                   child: TextField(
                     controller: _manualQrController,
-                    decoration: const InputDecoration(
+                    style: const TextStyle(color: Color(0xFF18181B)),
+                    decoration: _inputDecoration(
                       labelText: 'Or paste Pairing Token',
-                      hintText: 'Paste token if camera unavailable',
-                      isDense: true,
+                      hintText: 'Paste token',
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: _isLoading
-                      ? null
-                      : () => _loginWithQrToken(_manualQrController.text),
-                  child: const Text('Pair'),
+                SizedBox(
+                  height: 48,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF18181B),
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                    ),
+                    onPressed: _isLoading
+                        ? null
+                        : () => _loginWithQrToken(_manualQrController.text),
+                    child: const Text('Pair', style: TextStyle(fontWeight: FontWeight.w700)),
+                  ),
                 ),
               ],
             ),
