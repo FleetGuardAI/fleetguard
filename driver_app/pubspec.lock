@@ -21,10 +21,10 @@ packages:
     dependency: "direct main"
     description:
       name: activity_recognition_flutter
-      sha256: e758161d1db2631fcfa49b650796fc154ee85efd57b13826565a0bc137da3a6b
+      sha256: b15ed1b89029b2557cbc5ed449a574d58452d4f76b3479d891ac2a12d513f0ac
       url: "https://pub.dev"
     source: hosted
-    version: "6.1.0"
+    version: "6.0.0"
   analyzer:
     dependency: transitive
     description:
