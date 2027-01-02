@@ -598,9 +598,13 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                           children: [
                             const Icon(Icons.check_circle, color: AppColors.success, size: 16),
                             const SizedBox(width: 6),
-                            const Text(
-                              'Receipt attached & verified',
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.success),
+                            const Flexible(
+                              child: Text(
+                                'Receipt attached & verified',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.success),
+                              ),
                             ),
                             const Spacer(),
                             TextButton.icon(
@@ -732,6 +736,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
               // Category Selector Dropdown
               DropdownButtonFormField<String>(
                 initialValue: _category,
+                isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Expense Category *', border: OutlineInputBorder()),
                 items: const [
                   DropdownMenuItem(value: 'FUEL', child: Text('Fuel Fill (Diesel/CNG)')),
@@ -790,6 +795,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                       flex: 2,
                       child: DropdownButtonFormField<String>(
                         initialValue: _fuelType,
+                        isExpanded: true,
                         decoration: const InputDecoration(labelText: 'Type', border: OutlineInputBorder()),
                         items: const [
                           DropdownMenuItem(value: 'DIESEL', child: Text('Diesel')),
@@ -813,7 +819,14 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text('Calculated Price / Litre:', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
+                        const Flexible(
+                          child: Text(
+                            'Calculated Price / Litre:',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: Colors.blueGrey),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
                         Text(
                           '₹${_calculatedPricePerLiter!.toStringAsFixed(2)} / L',
                           style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue),

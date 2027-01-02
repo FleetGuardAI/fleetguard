@@ -57,10 +57,15 @@ void main() {
   testWidgets(
     'Live camera odometer capture button triggers directly and submits fuel receipt with GPS & optional manual km',
     (WidgetTester tester) async {
-      final tmpDir = await Directory.systemTemp.createTemp('fg_odo_test_');
-      addTearDown(() async {
-        if (await tmpDir.exists()) {
-          await tmpDir.delete(recursive: true);
+      tester.view.physicalSize = const Size(430, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final tmpDir = Directory.systemTemp.createTempSync('fg_odo_test_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) {
+          tmpDir.deleteSync(recursive: true);
         }
       });
 
