@@ -79,7 +79,7 @@ class _SelfieVerificationScreenState extends ConsumerState<SelfieVerificationScr
             ),
             const SizedBox(height: 8),
             const Text(
-              'Take a clear selfie to match against your Driving License photo using the vahan AI.',
+              'Take a clear selfie to match against your Driving License photo using SC1 Driver verification.',
               textAlign: TextAlign.center,
             ),
             const Spacer(),

@@ -70,7 +70,7 @@ class VahanNavigationDrawer extends StatelessWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            companyName.isNotEmpty ? companyName : 'THE VAHAN Fleet',
+                            companyName.isNotEmpty ? companyName : 'SC1 Fleet',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(

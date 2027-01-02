@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -36,6 +37,7 @@ class PermissionService {
 
   /// Request a single permission with explanation
   static Future<PermissionStatus> requestPermission(Permission permission) async {
+    if (kIsWeb) return PermissionStatus.granted;
     final status = await permission.status;
 
     if (status.isGranted) return status;
@@ -55,6 +57,7 @@ class PermissionService {
 
   /// Request all required permissions in sequence
   static Future<Map<Permission, PermissionStatus>> requestAllPermissions() async {
+    if (kIsWeb) return {};
     final results = <Permission, PermissionStatus>{};
 
     // Order matters — request in this sequence

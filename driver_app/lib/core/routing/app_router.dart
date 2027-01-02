@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../config/theme/app_colors.dart';
 import '../storage/secure_storage.dart';
 import '../services/auth_service.dart';
 import '../widgets/bottom_navigation.dart';
@@ -147,6 +148,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(path: '/dashboard', builder: (context, state) => const DashboardScreen()),
           GoRoute(path: '/trips', builder: (context, state) => const TripListScreen()),
           GoRoute(path: '/expenses', builder: (context, state) => const ExpenseListScreen()),
+          GoRoute(path: '/vehicle', builder: (context, state) => const VehicleDetailScreen()),
+          GoRoute(path: '/support', builder: (context, state) => const SupportTicketsScreen()),
           GoRoute(path: '/wallet', builder: (context, state) => const WalletScreen()),
         ],
       ),
@@ -170,7 +173,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/expense/create',
         builder: (context, state) {
           final existing = state.extra as Map<String, dynamic>?;
-          return CreateExpenseScreen(existingExpense: existing);
+          final category = state.uri.queryParameters['category'];
+          final capture = state.uri.queryParameters['capture'];
+          return CreateExpenseScreen(
+            existingExpense: existing,
+            initialCategory: category,
+            autoCaptureAction: capture,
+          );
         },
       ),
       GoRoute(
@@ -187,13 +196,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return PodScreen(tripId: tripId);
         },
       ),
-      GoRoute(path: '/vehicle', builder: (context, state) => const VehicleDetailScreen()),
       GoRoute(path: '/emergency', builder: (context, state) => const EmergencyScreen()),
       GoRoute(path: '/documents', builder: (context, state) => const DocumentsScreen()),
       GoRoute(path: '/notifications', builder: (context, state) => const NotificationScreen()),
       GoRoute(path: '/profile', builder: (context, state) => const ProfileScreen()),
       GoRoute(path: '/settings', builder: (context, state) => const SettingsScreen()),
-      GoRoute(path: '/support', builder: (context, state) => const SupportTicketsScreen()),
     ],
   );
 });
@@ -205,10 +212,14 @@ class _MainShell extends StatelessWidget {
 
   int _calculateSelectedIndex(BuildContext context) {
     final location = GoRouterState.of(context).matchedLocation;
-    if (location.startsWith('/dashboard')) return 0;
-    if (location.startsWith('/trips')) return 1;
-    if (location.startsWith('/expenses')) return 2;
-    if (location.startsWith('/wallet')) return 3;
+    if (location.startsWith('/dashboard') || location.startsWith('/trips')) {
+      return 0;
+    }
+    if (location.startsWith('/expenses') || location.startsWith('/wallet')) {
+      return 1;
+    }
+    if (location.startsWith('/vehicle')) return 2;
+    if (location.startsWith('/support')) return 3;
     return 0;
   }
 
@@ -218,13 +229,13 @@ class _MainShell extends StatelessWidget {
         context.go('/dashboard');
         break;
       case 1:
-        context.go('/trips');
-        break;
-      case 2:
         context.go('/expenses');
         break;
+      case 2:
+        context.go('/vehicle');
+        break;
       case 3:
-        context.go('/wallet');
+        context.go('/support');
         break;
     }
   }
@@ -310,23 +321,41 @@ class _SplashScreenState extends ConsumerState<_SplashScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: AppColors.lightBackground,
       body: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.local_shipping, size: 80, color: Theme.of(context).colorScheme.primary),
-            const SizedBox(height: 24),
-            Text('the vahan', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            Text(
-              'Driver',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: Theme.of(context).colorScheme.primary,
-                fontWeight: FontWeight.w500,
+            Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                color: AppColors.primary,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: const Icon(
+                Icons.local_shipping_rounded,
+                size: 38,
+                color: Colors.white,
               ),
             ),
-            const SizedBox(height: 48),
-            const CircularProgressIndicator(),
+            const SizedBox(height: 20),
+            Text(
+              'SC1 Driver',
+              style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.ink,
+                  ),
+            ),
+            const SizedBox(height: 36),
+            const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                color: AppColors.primary,
+              ),
+            ),
           ],
         ),
       ),

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/network/api_endpoints.dart';
@@ -58,6 +59,9 @@ class PodRepository {
       photoBase64 = base64Encode(photoBytes);
     }
 
+    if (kIsWeb) {
+      throw Exception('Offline POD queuing is unavailable on web.');
+    }
     final syncService = await SyncService.init();
     final pod = OfflinePOD(
       tripId: tripId.toString(),

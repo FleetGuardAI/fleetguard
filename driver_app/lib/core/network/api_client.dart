@@ -18,7 +18,7 @@ class ApiClient {
     _dio = Dio(
       BaseOptions(
         baseUrl: AppConfig.apiBaseUrl,
-        connectTimeout: const Duration(seconds: 30),
+        connectTimeout: const Duration(seconds: 45),
         receiveTimeout: const Duration(seconds: 45),
         sendTimeout: const Duration(seconds: 45),
         headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
@@ -133,8 +133,8 @@ class _AuthInterceptor extends Interceptor {
       final refreshDio = Dio(
         BaseOptions(
           baseUrl: AppConfig.apiBaseUrl,
-          connectTimeout: const Duration(seconds: 20),
-          receiveTimeout: const Duration(seconds: 20),
+          connectTimeout: const Duration(seconds: 45),
+          receiveTimeout: const Duration(seconds: 45),
           headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
         ),
       );

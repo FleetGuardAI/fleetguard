@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../../../../core/config/theme/app_colors.dart';
 import '../../../../core/services/permission_service.dart';
 
 class PermissionScreen extends StatefulWidget {
@@ -59,7 +60,7 @@ class _PermissionScreenState extends State<PermissionScreen> {
             ),
             Icon(
               isGranted ? Icons.check_circle : Icons.radio_button_unchecked,
-              color: isGranted ? Colors.green : Colors.grey,
+              color: isGranted ? AppColors.success : AppColors.coolGray,
             ),
           ],
         ),
@@ -81,7 +82,7 @@ class _PermissionScreenState extends State<PermissionScreen> {
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
-            const Text('the vahan requires the following permissions to provide live tracking, emergency alerts, and receipt OCR.'),
+            const Text('SC1 Driver requires the following permissions to provide live tracking, emergency alerts, and receipt OCR.'),
             const SizedBox(height: 20),
             Expanded(
               child: ListView(

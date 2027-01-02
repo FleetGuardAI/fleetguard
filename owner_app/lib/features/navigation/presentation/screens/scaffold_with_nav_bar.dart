@@ -169,6 +169,7 @@ class _ScaffoldWithNavBarState extends ConsumerState<ScaffoldWithNavBar> {
                       label: 'Ask Vahan',
                       button: true,
                       child: InkWell(
+                        key: const Key('docked_ask_vahan_button'),
                         onTap: () => context.push('/copilot'),
                         borderRadius: BorderRadius.circular(24),
                         child: Container(

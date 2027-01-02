@@ -5,6 +5,7 @@ import 'package:fleetguard_owner/features/fleet/data/fleet_repository.dart';
 import 'package:fleetguard_owner/features/fleet/presentation/screens/add_driver_screen.dart';
 import 'package:fleetguard_owner/features/fleet/presentation/screens/invite_driver_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -58,6 +59,21 @@ void main() {
     testWidgets(
         'renders QR code, 8-char invite code, WhatsApp share, copy CTA, and vehicle selector',
         (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(430, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') return null;
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
       final repo = _FakeInviteFleetRepository(
         vehicles: const [
           Vehicle(
@@ -98,6 +114,7 @@ void main() {
       expect(find.text('Enter Driver Details Manually'), findsNothing);
 
       // Regenerate QR revokes old invite and displays new code
+      await tester.ensureVisible(find.byKey(const Key('invite_regenerate_qr_button')));
       await tester.tap(find.byKey(const Key('invite_regenerate_qr_button')));
       await tester.pumpAndSettle();
       expect(repo.revokeCalls, 1);
@@ -105,6 +122,7 @@ void main() {
       expect(find.text('VAHAN999'), findsOneWidget);
 
       // Copy button shows snackbar confirmation
+      await tester.ensureVisible(find.byKey(const Key('invite_copy_button')));
       await tester.tap(find.byKey(const Key('invite_copy_button')));
       await tester.pumpAndSettle();
       expect(find.text('Invite code & link copied to clipboard'), findsOneWidget);

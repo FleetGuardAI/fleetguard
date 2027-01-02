@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../../../../core/network/api_client.dart';
@@ -167,6 +168,9 @@ class ExpenseRepository {
     }
 
     Future<Map<String, dynamic>> queueOffline() async {
+      if (kIsWeb) {
+        throw Exception('Offline expense queuing is unavailable on web. Please check your connection and retry.');
+      }
       final syncService = await SyncService.init();
       final expense = OfflineExpense(
         amount: amount,
@@ -222,28 +226,31 @@ class ExpenseRepository {
 
   Future<List<Map<String, dynamic>>> listDriverExpenses() async {
     try {
-      final syncService = await SyncService.init();
-      final connectivityResult = await Connectivity().checkConnectivity();
-      final isOffline = connectivityResult.isEmpty ||
-          (connectivityResult.length == 1 && connectivityResult.contains(ConnectivityResult.none));
-      if (!isOffline) {
-        try {
-          await syncService.syncPendingRecords();
-        } catch (_) {}
-      }
+      List<Map<String, dynamic>> localData = const [];
+      if (!kIsWeb) {
+        final syncService = await SyncService.init();
+        final connectivityResult = await Connectivity().checkConnectivity();
+        final isOffline = connectivityResult.isEmpty ||
+            (connectivityResult.length == 1 && connectivityResult.contains(ConnectivityResult.none));
+        if (!isOffline) {
+          try {
+            await syncService.syncPendingRecords();
+          } catch (_) {}
+        }
 
-      final offlineExpenses = await syncService.getPendingExpenses();
-      final localData = offlineExpenses.map((e) => {
-        'id': 'offline_${e.id}',
-        'business_id': 'QUEUED_OFFLINE',
-        'category': e.category,
-        'title': e.description,
-        'amount': e.amount,
-        'description': e.description,
-        'status': 'QUEUED_OFFLINE',
-        'expense_date': e.createdAt.toIso8601String(),
-        'is_offline': true,
-      }).toList();
+        final offlineExpenses = await syncService.getPendingExpenses();
+        localData = offlineExpenses.map((e) => {
+          'id': 'offline_${e.id}',
+          'business_id': 'QUEUED_OFFLINE',
+          'category': e.category,
+          'title': e.description,
+          'amount': e.amount,
+          'description': e.description,
+          'status': 'QUEUED_OFFLINE',
+          'expense_date': e.createdAt.toIso8601String(),
+          'is_offline': true,
+        }).toList();
+      }
 
       try {
         final response = await _dio.get('/api/v1/expenses/driver/my-expenses');

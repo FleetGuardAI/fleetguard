@@ -2,7 +2,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../config/theme/app_colors.dart';
 
-/// Standard enterprise top bar for THE VAHAN Driver screens.
+/// Standard enterprise top bar for SC1 Driver screens.
 class VahanAppHeader extends StatelessWidget implements PreferredSizeWidget {
   const VahanAppHeader({
     super.key,

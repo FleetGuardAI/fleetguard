@@ -19,7 +19,7 @@ class NotificationService {
 
   /// Initialize notification channels and settings
   static Future<void> initialize() async {
-    if (_initialized) return;
+    if (kIsWeb || _initialized) return;
 
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
     const iosSettings = DarwinInitializationSettings(

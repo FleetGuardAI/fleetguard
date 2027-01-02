@@ -229,38 +229,38 @@ class _InviteDriverScreenState extends ConsumerState<InviteDriverScreen> {
             VahanCard(
               key: const Key('invite_qr_card'),
               padding: const EdgeInsets.all(20),
-              child: _isLoading && invite == null
-                  ? const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 48),
-                      child: Column(
-                        children: [
-                          CircularProgressIndicator(),
-                          SizedBox(height: 16),
-                          Text('Generating driver invite QR...'),
-                        ],
-                      ),
+              child: (_error != null && invite == null)
+                  ? Column(
+                      children: [
+                        const Icon(
+                          Icons.error_outline_rounded,
+                          color: AppColors.error,
+                          size: 44,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          _error!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: AppColors.error),
+                        ),
+                        const SizedBox(height: 14),
+                        ElevatedButton.icon(
+                          onPressed: () => _generateInvite(),
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('Retry'),
+                        ),
+                      ],
                     )
-                  : (_error != null && invite == null)
-                      ? Column(
-                          children: [
-                            const Icon(
-                              Icons.error_outline_rounded,
-                              color: AppColors.error,
-                              size: 44,
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              _error!,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(color: AppColors.error),
-                            ),
-                            const SizedBox(height: 14),
-                            ElevatedButton.icon(
-                              onPressed: () => _generateInvite(),
-                              icon: const Icon(Icons.refresh_rounded),
-                              label: const Text('Retry'),
-                            ),
-                          ],
+                  : invite == null
+                      ? const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 48),
+                          child: Column(
+                            children: [
+                              CircularProgressIndicator(),
+                              SizedBox(height: 16),
+                              Text('Generating driver invite QR...'),
+                            ],
+                          ),
                         )
                       : Column(
                           children: [
@@ -277,7 +277,7 @@ class _InviteDriverScreenState extends ConsumerState<InviteDriverScreen> {
                                 border: Border.all(color: AppColors.lightBorder),
                               ),
                               child: QrImageView(
-                                data: invite!.qrPayload,
+                                data: invite.qrPayload,
                                 version: QrVersions.auto,
                                 size: 200.0,
                                 eyeStyle: const QrEyeStyle(

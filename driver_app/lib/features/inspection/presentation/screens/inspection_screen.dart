@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../../core/config/theme/app_colors.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/network/api_endpoints.dart';
 import '../../../dashboard/presentation/providers/dashboard_providers.dart';
@@ -86,7 +87,7 @@ class _InspectionScreenState extends ConsumerState<InspectionScreen> {
                 ? 'Inspection logged. Maintenance & breakdown alert sent for ${failedNames.join(", ")}.'
                 : '${widget.type} inspection submitted & passed!',
           ),
-          backgroundColor: failedNames.isNotEmpty ? Colors.orange : Colors.green,
+          backgroundColor: failedNames.isNotEmpty ? AppColors.warning : AppColors.success,
         ),
       );
       context.pop();
@@ -136,7 +137,7 @@ class _InspectionScreenState extends ConsumerState<InspectionScreen> {
                       title: Text(item, style: const TextStyle(fontWeight: FontWeight.bold)),
                       subtitle: Text(passed ? 'Condition: PASS' : 'Condition: FAIL (Auto-Alert)'),
                       value: passed,
-                      activeThumbColor: Colors.green,
+                      activeThumbColor: AppColors.primary,
                       inactiveThumbColor: Colors.red,
                       onChanged: (val) => setState(() => _checklist[item] = val),
                     ),

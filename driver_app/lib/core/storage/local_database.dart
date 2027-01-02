@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -198,6 +198,7 @@ class LocalDatabase {
     Map<String, dynamic> location, {
     int maxQueueSize = AppConfig.maxOfflineQueueSize,
   }) async {
+    if (kIsWeb) return -1;
     final db = await database;
     final row = Map<String, dynamic>.from(location);
     row.putIfAbsent('status', () => 'PENDING');
@@ -217,6 +218,7 @@ class LocalDatabase {
   static Future<void> enforceQueueLimit({
     int maxQueueSize = AppConfig.maxOfflineQueueSize,
   }) async {
+    if (kIsWeb) return;
     final db = await database;
     // Remove synced rows first so active unsynced history isn't evicted unnecessarily
     await db.delete('location_queue', where: 'synced = 1');
@@ -246,6 +248,7 @@ class LocalDatabase {
   static Future<List<Map<String, dynamic>>> getUnSyncedLocations({
     int limit = 50,
   }) async {
+    if (kIsWeb) return [];
     final db = await database;
     return await db.query(
       'location_queue',
@@ -256,7 +259,7 @@ class LocalDatabase {
   }
 
   static Future<void> markLocationsSynced(List<int> ids) async {
-    if (ids.isEmpty) return;
+    if (kIsWeb || ids.isEmpty) return;
     final db = await database;
     final batch = db.batch();
     for (final id in ids) {
@@ -271,7 +274,7 @@ class LocalDatabase {
   }
 
   static Future<void> markLocationsDeadLetter(List<int> ids) async {
-    if (ids.isEmpty) return;
+    if (kIsWeb || ids.isEmpty) return;
     final db = await database;
     final batch = db.batch();
     for (final id in ids) {
@@ -286,7 +289,7 @@ class LocalDatabase {
   }
 
   static Future<void> incrementLocationsRetry(List<int> ids) async {
-    if (ids.isEmpty) return;
+    if (kIsWeb || ids.isEmpty) return;
     final db = await database;
     final batch = db.batch();
     for (final id in ids) {
@@ -299,6 +302,7 @@ class LocalDatabase {
   }
 
   static Future<void> cleanSyncedLocations() async {
+    if (kIsWeb) return;
     final db = await database;
     await db.delete(
       'location_queue',
@@ -315,6 +319,7 @@ class LocalDatabase {
     required Map<String, dynamic> payload,
     List<String>? filePaths,
   }) async {
+    if (kIsWeb) return -1;
     final db = await database;
     return await db.insert('sync_queue', {
       'entity_type': entityType,
@@ -328,6 +333,7 @@ class LocalDatabase {
   static Future<List<Map<String, dynamic>>> getPendingSyncItems({
     int limit = 20,
   }) async {
+    if (kIsWeb) return [];
     final db = await database;
     return await db.query(
       'sync_queue',
@@ -339,6 +345,7 @@ class LocalDatabase {
   }
 
   static Future<void> markSyncItemCompleted(int id) async {
+    if (kIsWeb) return;
     final db = await database;
     await db.update(
       'sync_queue',
@@ -349,6 +356,7 @@ class LocalDatabase {
   }
 
   static Future<void> markSyncItemFailed(int id, String error) async {
+    if (kIsWeb) return;
     final db = await database;
     await db.rawUpdate(
       '''
@@ -366,6 +374,7 @@ class LocalDatabase {
   // --- Cache Operations ---
 
   static Future<void> cacheTrips(List<Map<String, dynamic>> trips) async {
+    if (kIsWeb) return;
     final db = await database;
     final batch = db.batch();
     batch.delete('cached_trips');
@@ -379,6 +388,7 @@ class LocalDatabase {
   }
 
   static Future<List<Map<String, dynamic>>> getCachedTrips() async {
+    if (kIsWeb) return [];
     final db = await database;
     final rows = await db.query('cached_trips');
     return rows
@@ -387,6 +397,7 @@ class LocalDatabase {
   }
 
   static Future<void> cacheDriverProfile(Map<String, dynamic> profile) async {
+    if (kIsWeb) return;
     final db = await database;
     await db.insert('driver_profile_cache', {
       'id': 1,
@@ -395,6 +406,7 @@ class LocalDatabase {
   }
 
   static Future<Map<String, dynamic>?> getCachedDriverProfile() async {
+    if (kIsWeb) return null;
     final db = await database;
     final rows = await db.query('driver_profile_cache', where: 'id = 1');
     if (rows.isEmpty) return null;
@@ -409,6 +421,7 @@ class LocalDatabase {
     required String type,
     Map<String, dynamic>? data,
   }) async {
+    if (kIsWeb) return -1;
     final db = await database;
     return await db.insert('notifications', {
       'title': title,
@@ -421,6 +434,7 @@ class LocalDatabase {
   static Future<List<Map<String, dynamic>>> getNotifications({
     int limit = 50,
   }) async {
+    if (kIsWeb) return [];
     final db = await database;
     return await db.query(
       'notifications',
@@ -430,6 +444,7 @@ class LocalDatabase {
   }
 
   static Future<int> getUnreadNotificationCount() async {
+    if (kIsWeb) return 0;
     final db = await database;
     final result = await db.rawQuery(
       'SELECT COUNT(*) as count FROM notifications WHERE read = 0',
@@ -438,6 +453,7 @@ class LocalDatabase {
   }
 
   static Future<void> markNotificationRead(int id) async {
+    if (kIsWeb) return;
     final db = await database;
     await db.update(
       'notifications',
@@ -449,6 +465,7 @@ class LocalDatabase {
 
   // --- Reset ---
   static Future<void> clearAll() async {
+    if (kIsWeb) return;
     final db = await database;
     final batch = db.batch();
     batch.delete('location_queue');

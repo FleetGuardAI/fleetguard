@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import 'package:fleetguard_driver/features/auth/data/auth_repository.dart';
 import 'package:fleetguard_driver/features/auth/presentation/screens/driver_login_screen.dart';
@@ -26,6 +27,10 @@ class _FakeInviteAuthRepository extends AuthRepository {
 }
 
 void main() {
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
   group('Driver Invite Onboarding UI', () {
     testWidgets('DriverLoginScreen renders Join a Fleet entry point', (tester) async {
       await tester.pumpWidget(
@@ -34,7 +39,7 @@ void main() {
         ),
       );
 
-      expect(find.text('Join a Fleet (Scan QR / Enter Code)'), findsOneWidget);
+      expect(find.text('Join a Fleet'), findsOneWidget);
       expect(find.text('Login with QR Code'), findsOneWidget);
       expect(find.text('Login with Mobile Number'), findsOneWidget);
     });

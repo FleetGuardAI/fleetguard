@@ -69,7 +69,7 @@ class _PendingApprovalScreenState extends ConsumerState<PendingApprovalScreen> {
       if (status == 'APPROVED' && driverStatus != 'SUSPENDED') {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Approved! Welcome to THE VAHAN.'),
+            content: Text('Approved! Welcome to SC1 Driver.'),
             backgroundColor: AppColors.success,
           ),
         );

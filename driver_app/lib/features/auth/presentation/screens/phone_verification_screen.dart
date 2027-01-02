@@ -7,6 +7,8 @@ import '../../../../core/config/theme/app_colors.dart';
 import '../../../../core/storage/secure_storage.dart';
 import '../../../../core/utils/logger.dart';
 import '../../../../core/utils/validators.dart';
+import '../../../../l10n/driver_strings.dart';
+import '../../../../theme/sc1_theme.dart';
 import '../../data/auth_repository.dart';
 
 class PhoneVerificationScreen extends ConsumerStatefulWidget {
@@ -344,80 +346,187 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
 
   @override
   Widget build(BuildContext context) {
+    final locale = ref.watch(driverLocaleProvider);
+    final isHi = locale == DriverLocale.hi;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Phone Verification')),
+      backgroundColor: SC1Colors.warmPaper,
+      appBar: AppBar(
+        backgroundColor: SC1Colors.graphite,
+        foregroundColor: Colors.white,
+        iconTheme: const IconThemeData(color: Colors.white),
+        title: Text(
+          isHi ? 'मोबाइल वेरिफिकेशन' : 'Phone Verification',
+          style: SC1Typography.ui(
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            color: Colors.white,
+          ),
+        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Center(
+              child: InkWell(
+                onTap: () => ref.read(driverLocaleProvider.notifier).setLocale(
+                      isHi ? DriverLocale.en : DriverLocale.hi,
+                    ),
+                borderRadius: BorderRadius.circular(6),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: SC1Colors.graphiteSurface,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: SC1Colors.graphiteBorder),
+                  ),
+                  child: Text(
+                    isHi ? 'English' : 'हिन्दी',
+                    style: SC1Typography.ui(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: SingleChildScrollView(
           child: Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _otpSent ? 'Enter Verification Code' : 'Verify Mobile Number',
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _otpSent
-                        ? 'Enter 6-digit OTP sent to ${_normalizedPhone()}'
-                        : (widget.companyName != null && widget.companyName!.isNotEmpty)
-                        ? 'Joining fleet: ${widget.companyName}'
-                        : 'Welcome back to THE VAHAN',
-                    style: Theme.of(
-                      context,
-                    ).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.outline),
-                  ),
-                  const SizedBox(height: 32),
-                  if (!_otpSent) ...[
-                    TextFormField(
-                      controller: _phoneController,
-                      keyboardType: TextInputType.phone,
-                      decoration: const InputDecoration(
-                        labelText: 'Mobile Number',
-                        hintText: '9876543210',
-                        prefixText: '+91 ',
-                        prefixIcon: Icon(Icons.phone),
+            padding: const EdgeInsets.all(20.0),
+            child: Container(
+              padding: const EdgeInsets.all(20),
+              decoration: SC1Theme.cardDecoration,
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _otpSent
+                          ? (isHi ? 'वेरिफिकेशन कोड डालें' : 'Enter Verification Code')
+                          : (isHi ? 'मोबाइल नंबर वेरीफाई करें' : 'Verify Mobile Number'),
+                      style: SC1Typography.ui(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        color: SC1Colors.textPrimary,
                       ),
-                      validator: Validators.phoneNumber,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _otpSent
+                          ? (isHi
+                              ? '${_normalizedPhone()} पर भेजा गया 6-अंकों का OTP डालें'
+                              : 'Enter 6-digit OTP sent to ${_normalizedPhone()}')
+                          : (widget.companyName != null && widget.companyName!.isNotEmpty)
+                              ? (isHi
+                                  ? 'फ्लीट से जुड़ रहे हैं: ${widget.companyName}'
+                                  : 'Joining fleet: ${widget.companyName}')
+                              : (isHi
+                                  ? 'SC1 Driver में आपका स्वागत है'
+                                  : 'Welcome back to SC1 Driver'),
+                      style: SC1Typography.ui(
+                        fontSize: 13.5,
+                        color: SC1Colors.textMuted,
+                      ),
                     ),
                     const SizedBox(height: 24),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton(
-                        onPressed: _isLoading ? null : _sendOtp,
-                        child: _isLoading ? const CircularProgressIndicator() : const Text('Send OTP'),
+                    if (!_otpSent) ...[
+                      TextFormField(
+                        controller: _phoneController,
+                        keyboardType: TextInputType.phone,
+                        decoration: InputDecoration(
+                          labelText: isHi ? 'मोबाइल नंबर' : 'Mobile Number',
+                          hintText: '9876543210',
+                          prefixText: '+91 ',
+                          prefixIcon: const Icon(Icons.phone_outlined, color: SC1Colors.graphite),
+                        ),
+                        validator: Validators.phoneNumber,
                       ),
-                    ),
-                  ] else ...[
-                    TextFormField(
-                      controller: _otpController,
-                      keyboardType: TextInputType.number,
-                      maxLength: 6,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 24, letterSpacing: 8, fontWeight: FontWeight.bold),
-                      decoration: const InputDecoration(labelText: '6-Digit OTP', hintText: '123456'),
-                    ),
-                    const SizedBox(height: 24),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton(
-                        onPressed: _isLoading ? null : _verifyOtp,
-                        child: _isLoading ? const CircularProgressIndicator() : const Text('Verify & Continue'),
+                      const SizedBox(height: 20),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: SC1Colors.graphite,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: _isLoading ? null : _sendOtp,
+                          child: _isLoading
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : Text(
+                                  isHi ? 'OTP भेजें' : 'Send OTP',
+                                  style: SC1Typography.ui(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    Center(
-                      child: Column(
-                        children: [
-                          if (_countdown > 0)
-                            Text(
-                              'Resend OTP in $_countdown s',
-                              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
-                            )
-                          else
+                    ] else ...[
+                      TextFormField(
+                        controller: _otpController,
+                        keyboardType: TextInputType.number,
+                        maxLength: 6,
+                        textAlign: TextAlign.center,
+                        style: SC1Typography.mono(fontSize: 24, letterSpacing: 8),
+                        decoration: InputDecoration(
+                          labelText: isHi ? '6-अंकों का OTP' : '6-Digit OTP',
+                          hintText: '123456',
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: SC1Colors.graphite,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: _isLoading ? null : _verifyOtp,
+                          child: _isLoading
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : Text(
+                                  isHi ? 'OTP वेरीफाई करें' : 'Verify OTP',
+                                  style: SC1Typography.ui(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Center(
+                        child: Column(
+                          children: [
+                            if (_countdown > 0)
+                              Text(
+                                isHi
+                                    ? '$_countdown सेकंड में OTP फिर भेजें'
+                                    : 'Resend OTP in $_countdown s',
+                                style: SC1Typography.ui(
+                                  fontSize: 12.5,
+                                  color: AppColors.coolGray,
+                                ),
+                              )
+                            else
                             TextButton(onPressed: _isLoading ? null : _resendOtp, child: const Text('Resend OTP')),
                           TextButton(
                             onPressed: () => setState(() {
@@ -442,12 +551,20 @@ class _PhoneVerificationScreenState extends ConsumerState<PhoneVerificationScree
                     Center(
                       child: TextButton.icon(
                         onPressed: () => context.push('/auth/qr-scan'),
-                        icon: const Icon(Icons.qr_code_scanner),
-                        label: const Text('New Driver? Scan QR Code to Join'),
+                        icon: const Icon(Icons.qr_code_scanner, color: SC1Colors.graphite),
+                        label: Text(
+                          isHi ? 'नए ड्राइवर? QR स्कैन करके जुड़ें' : 'New Driver? Scan QR Code to Join',
+                          style: SC1Typography.ui(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: SC1Colors.graphite,
+                          ),
+                        ),
                       ),
                     ),
                   ],
                 ],
+              ),
               ),
             ),
           ),

@@ -1,12 +1,12 @@
 import 'package:flutter/foundation.dart';
 
-/// The Vahan Driver App Configuration
+/// SC1 Driver App Configuration
 ///
 /// Central configuration constants loaded from compile-time `--dart-define` flags.
 class AppConfig {
   AppConfig._();
 
-  static const String appName = 'THE VAHAN Driver';
+  static const String appName = 'SC1 Driver';
   static const String appVersion = '1.0.0';
 
   static const String _rawApiBaseUrl = String.fromEnvironment(

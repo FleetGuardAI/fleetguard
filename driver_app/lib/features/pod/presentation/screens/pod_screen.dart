@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:syncfusion_flutter_signaturepad/signaturepad.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../../../core/config/theme/app_colors.dart';
 import '../../data/pod_repository.dart';
 
 class PodScreen extends ConsumerStatefulWidget {
@@ -143,7 +144,7 @@ class _PodScreenState extends ConsumerState<PodScreen> {
                       decoration: BoxDecoration(
                         color: Colors.grey.withValues(alpha: 0.05),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: _signatureCaptured ? Colors.green : Colors.grey),
+                        border: Border.all(color: _signatureCaptured ? AppColors.success : AppColors.coolGray),
                       ),
                       child: _signatureCaptured
                           ? Stack(
@@ -191,7 +192,7 @@ class _PodScreenState extends ConsumerState<PodScreen> {
             // Delivery Photo Capture Card
             Card(
               child: ListTile(
-                leading: Icon(_photoCaptured ? Icons.check_circle : Icons.add_a_photo, color: _photoCaptured ? Colors.green : Colors.blue),
+                leading: Icon(_photoCaptured ? Icons.check_circle : Icons.add_a_photo, color: _photoCaptured ? AppColors.success : AppColors.primary),
                 title: const Text('Delivery Photo / Invoice Photo', style: TextStyle(fontWeight: FontWeight.bold)),
                 subtitle: Text(_photoCaptured ? 'Photo Attached' : 'Tap to take delivery photo'),
                 onTap: _capturePhoto,

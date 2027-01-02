@@ -242,11 +242,11 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                   icon = Icons.check_circle;
                   iconColor = expiryStatus == 'EXPIRED'
                       ? Colors.red
-                      : (expiryStatus == 'EXPIRING_SOON' ? Colors.orange : Colors.green);
+                      : (expiryStatus == 'EXPIRING_SOON' ? AppColors.warning : AppColors.success);
                   subtitle = 'Verified';
                   trailing = expiryStatus == 'EXPIRED' || expiryStatus == 'EXPIRING_SOON'
                       ? TextButton(onPressed: () => _uploadDoc(type), child: const Text('Renew'))
-                      : const Icon(Icons.check, color: Colors.green);
+                      : const Icon(Icons.check, color: AppColors.success);
                 } else if (status == 'PENDING') {
                   icon = Icons.access_time_filled;
                   iconColor = Colors.orange;
@@ -274,7 +274,7 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                 } else if (expiryStatus == 'EXPIRING_SOON') {
                   chipColor = Colors.orange;
                 } else if (expiryStatus == 'VALID' || expiryStatus == 'NON_EXPIRING') {
-                  chipColor = Colors.green;
+                  chipColor = AppColors.success;
                 }
 
                 return Card(

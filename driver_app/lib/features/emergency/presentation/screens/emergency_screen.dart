@@ -121,7 +121,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text('Assistance Ticket Created ($ticketId). Support will respond shortly.'),
-                            backgroundColor: Colors.green.shade700,
+                            backgroundColor: AppColors.success,
                           ),
                         );
                       } catch (err) {
@@ -160,7 +160,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
           _activeTicketId = null;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Emergency SOS marked as resolved.'), backgroundColor: Colors.green),
+          const SnackBar(content: Text('Emergency SOS marked as resolved.'), backgroundColor: AppColors.success),
         );
       }
     } catch (e) {
@@ -255,7 +255,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: const Text('Breakdown ticket reported to fleet maintenance.'),
-                            backgroundColor: Colors.green.shade700,
+                            backgroundColor: AppColors.success,
                           ),
                         );
                       } catch (err) {
@@ -365,7 +365,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen> {
             const Spacer(),
             if (_sosTriggered)
               OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(foregroundColor: Colors.green),
+                style: OutlinedButton.styleFrom(foregroundColor: AppColors.success),
                 onPressed: _resolveSos,
                 icon: const Icon(Icons.check),
                 label: const Text('Mark Emergency Resolved'),

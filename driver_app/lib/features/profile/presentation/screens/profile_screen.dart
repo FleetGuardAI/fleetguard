@@ -118,7 +118,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   Widget build(BuildContext context) {
     final name = _profile?['name']?.toString() ?? 'Driver Partner';
     final phone = _profile?['phone_number']?.toString() ?? '';
-    final company = _profile?['company_name']?.toString() ?? 'THE VAHAN Fleet';
+    final company = _profile?['company_name']?.toString() ?? 'SC1 Fleet';
     final vStatus = _profile?['verification_status']?.toString() ?? 'PENDING_APPROVAL';
     final dStatus = _profile?['status']?.toString() ?? 'ACTIVE';
     final license = _profile?['license_number']?.toString() ?? 'Not set';

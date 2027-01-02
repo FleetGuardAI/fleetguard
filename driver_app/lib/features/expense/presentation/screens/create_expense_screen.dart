@@ -32,12 +32,16 @@ class CreateExpenseScreen extends ConsumerStatefulWidget {
   const CreateExpenseScreen({
     super.key,
     this.existingExpense,
+    this.initialCategory,
+    this.autoCaptureAction,
     this.cameraOdometerPicker,
     this.receiptImagePicker,
     this.captureLocationFn,
   });
 
   final Map<String, dynamic>? existingExpense;
+  final String? initialCategory;
+  final String? autoCaptureAction;
   final CameraOdometerPickerFn? cameraOdometerPicker;
   final CameraOdometerPickerFn? receiptImagePicker;
   final CaptureLocationFn? captureLocationFn;
@@ -118,6 +122,23 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
         _fuelType = existing['fuel_type'].toString();
       }
       _uploadedReceiptUrl = (existing['receipt_url'] ?? existing['receipt_reference'])?.toString();
+    } else if (widget.initialCategory != null &&
+        widget.initialCategory!.trim().isNotEmpty) {
+      _category = widget.initialCategory!.trim().toUpperCase();
+    }
+
+    if (widget.existingExpense == null &&
+        widget.autoCaptureAction != null &&
+        widget.autoCaptureAction!.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final action = widget.autoCaptureAction!.toLowerCase();
+        if (action == 'odometer') {
+          _captureOdometerPhoto();
+        } else if (action == 'receipt') {
+          _captureAndScanReceipt();
+        }
+      });
     }
   }
 
@@ -296,7 +317,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
             content: Text(
               'Receipt Scanned: Extracted ₹${_amountController.text} from ${_vendorController.text.isNotEmpty ? _vendorController.text : "Vendor"}',
             ),
-            backgroundColor: Colors.green.shade700,
+            backgroundColor: AppColors.primary,
           ),
         );
       }
@@ -468,7 +489,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Expense claim submitted for fleet manager review!'),
-            backgroundColor: Colors.green,
+            backgroundColor: AppColors.success,
           ),
         );
         context.pop();
@@ -527,13 +548,13 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                     margin: const EdgeInsets.only(bottom: 16),
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     decoration: BoxDecoration(
-                      color: Colors.green.withValues(alpha: 0.1),
+                      color: AppColors.successBg,
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.green.withValues(alpha: 0.3)),
+                      border: Border.all(color: const Color(0xFFCDE4D5)),
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.local_shipping, color: Colors.green, size: 22),
+                        const Icon(Icons.local_shipping, color: AppColors.primary, size: 22),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Column(
@@ -541,7 +562,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                             children: [
                               Text(
                                 'Active Vehicle: $regNo',
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.green),
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.ink),
                               ),
                               Text(
                                 vehicle['model'] ?? 'Commercial Truck',
@@ -550,7 +571,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                             ],
                           ),
                         ),
-                        const Icon(Icons.check_circle, color: Colors.green, size: 18),
+                        const Icon(Icons.check_circle, color: AppColors.success, size: 18),
                       ],
                     ),
                   );
@@ -575,11 +596,11 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            const Icon(Icons.check_circle, color: Colors.green, size: 16),
+                            const Icon(Icons.check_circle, color: AppColors.success, size: 16),
                             const SizedBox(width: 6),
                             const Text(
                               'Receipt attached & verified',
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.green),
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.success),
                             ),
                             const Spacer(),
                             TextButton.icon(
@@ -638,7 +659,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                           const SizedBox(height: 8),
                           Row(
                             children: [
-                              const Icon(Icons.speed, color: Colors.green, size: 16),
+                              const Icon(Icons.speed, color: AppColors.success, size: 16),
                               const SizedBox(width: 6),
                               const Expanded(
                                 child: Text(
@@ -646,7 +667,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.bold,
-                                    color: Colors.green,
+                                    color: AppColors.success,
                                   ),
                                 ),
                               ),
@@ -974,7 +995,7 @@ class _CreateExpenseScreenState extends ConsumerState<CreateExpenseScreen> {
                 child: ElevatedButton(
                   onPressed: _isSubmitting ? null : _submitExpense,
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.green.shade700,
+                    backgroundColor: AppColors.primary,
                     foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),

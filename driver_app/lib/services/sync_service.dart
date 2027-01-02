@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:workmanager/workmanager.dart';
@@ -41,7 +42,7 @@ class SyncService {
       : dio = Dio(
           BaseOptions(
             baseUrl: AppConfig.apiBaseUrl,
-            connectTimeout: const Duration(seconds: 30),
+            connectTimeout: const Duration(seconds: 45),
             receiveTimeout: const Duration(seconds: 45),
             headers: {
               'Content-Type': 'application/json',
@@ -54,6 +55,9 @@ class SyncService {
   final Dio dio;
 
   static Future<SyncService> init() async {
+    if (kIsWeb) {
+      throw UnsupportedError('SQLite offline sync is not supported on web.');
+    }
     final dbPath = await getDatabasesPath();
     final db = await openDatabase(
       join(dbPath, 'fleetguard_offline.db'),
@@ -119,6 +123,7 @@ class SyncService {
   }
 
   static void initializeWorkManager() {
+    if (kIsWeb) return;
     Workmanager().initialize(callbackDispatcher);
     Workmanager().registerPeriodicTask(
       '1',
@@ -243,9 +248,10 @@ class SyncService {
     }
   }
 
-  Future<void> _syncPODs() async {
+  Future<bool> _syncPODs() async {
     final pendingPODs = await getPendingPods();
-    if (pendingPODs.isEmpty) return;
+    if (pendingPODs.isEmpty) return false;
+    var hadFailure = false;
 
     for (final pod in pendingPODs) {
       try {
@@ -278,14 +284,17 @@ class SyncService {
         });
         if (pod.id != null) await markPodSynced(pod.id!);
       } catch (e) {
+        hadFailure = true;
         AppLogger.warning('Failed to sync POD ${pod.id}: $e');
       }
     }
+    return hadFailure;
   }
 
-  Future<void> _syncExpenses() async {
+  Future<bool> _syncExpenses() async {
     final pendingExpenses = await getPendingExpenses();
-    if (pendingExpenses.isEmpty) return;
+    if (pendingExpenses.isEmpty) return false;
+    var hadFailure = false;
 
     for (final expense in pendingExpenses) {
       if (expense.id == null) continue;
@@ -331,11 +340,14 @@ class SyncService {
         if (dioErr.response?.statusCode == 409) {
           await markExpenseSynced(expense.id!);
         } else {
+          hadFailure = true;
           AppLogger.warning('Failed to sync expense #${expense.id}: ${dioErr.message}');
         }
       } catch (e) {
+        hadFailure = true;
         AppLogger.warning('Unexpected error syncing expense #${expense.id}: $e');
       }
     }
+    return hadFailure;
   }
 }

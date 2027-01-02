@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fleetguard_driver/features/auth/data/auth_repository.dart';
@@ -57,12 +58,15 @@ class FakeAuthRepository extends AuthRepository {
 }
 
 void main() {
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
   group('Dual Login & Fleet Switch UI Tests', () {
     testWidgets('DriverLoginScreen renders both QR and Mobile login options', (tester) async {
       await tester.pumpWidget(const ProviderScope(child: MaterialApp(home: DriverLoginScreen())));
 
       // Verify title & branding
-      expect(find.text('the vahan'), findsOneWidget);
+      expect(find.text('SC1 Driver'), findsOneWidget);
       expect(find.text('DRIVER PARTNER'), findsOneWidget);
 
       // Verify Dual Login Options

@@ -33,6 +33,11 @@ void main() {
     testWidgets(
         'renders Scan RC card, mileage/odometer fields, ownership toggle, and collapsible compliance dates',
         (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(430, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       final repo = _FakeAddVehicleFleetRepository();
 
       await tester.pumpWidget(
@@ -60,7 +65,12 @@ void main() {
       expect(find.byKey(const Key('add_vehicle_ownership_owned')), findsOneWidget);
       expect(find.byKey(const Key('add_vehicle_ownership_attached')), findsOneWidget);
 
-      // 3. Collapsible Compliance & Expiry Dates section
+      // 3. Collapsible Compliance & Expiry Dates section (scroll into view inside lazy ListView)
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('add_vehicle_compliance_tile')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.byKey(const Key('add_vehicle_compliance_tile')), findsOneWidget);
       expect(find.text('Compliance & Expiry Dates (Optional)'), findsOneWidget);
 

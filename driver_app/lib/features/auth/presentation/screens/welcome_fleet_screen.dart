@@ -91,7 +91,7 @@ class _WelcomeFleetScreenState extends ConsumerState<WelcomeFleetScreen> with Si
                           Icon(Icons.local_shipping, size: 18, color: AppColors.primary),
                           SizedBox(width: 8),
                           Text(
-                            'the vahan Driver',
+                            'SC1 Driver',
                             style: TextStyle(color: AppColors.primaryDark, fontWeight: FontWeight.w600),
                           ),
                         ],

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/config/theme/app_theme.dart';
 import 'core/routing/app_router.dart';
+import 'l10n/driver_strings.dart';
 
 import 'core/services/auth_service.dart';
 import 'features/dashboard/presentation/providers/dashboard_providers.dart';
@@ -63,12 +65,22 @@ class _FleetGuardDriverAppState extends ConsumerState<FleetGuardDriverApp> with 
   @override
   Widget build(BuildContext context) {
     final router = ref.watch(appRouterProvider);
+    final driverLocale = ref.watch(driverLocaleProvider);
 
     return MaterialApp.router(
-      title: 'the vahan Driver',
+      title: 'SC1 Driver',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
       themeMode: ThemeMode.light,
+      locale: driverLocale == DriverLocale.hi
+          ? const Locale('hi')
+          : const Locale('en'),
+      supportedLocales: const [Locale('en'), Locale('hi')],
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
       routerConfig: router,
     );
   }

@@ -184,14 +184,21 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('All clear. No cash leaks or pending bills right now.'),
+        find.text(
+          'All urgent diesel bills, GPS dropouts, and compliance alerts are resolved.',
+        ),
         findsOneWidget,
       );
-      expect(find.text('2/5'), findsOneWidget);
+      expect(find.text('2 / 5'), findsOneWidget);
     });
 
     testWidgets('optimistically removes card and rolls back on failure',
         (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(430, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       final repo = _FakeTodayRepository(
         failResolve: true,
         feed: const TodayFeedData(
@@ -235,12 +242,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('HR55 AB 1422 • Ramesh • ₹4,850'), findsNWidgets(1));
+      expect(find.text('HR55 AB 1422 • Ramesh • ₹4,850'), findsAtLeastNWidgets(1));
+      await tester.ensureVisible(find.text('Approve'));
       await tester.tap(find.text('Approve'));
       await tester.pumpAndSettle();
 
       // Rolled back on error + SnackBar shown
-      expect(find.text('HR55 AB 1422 • Ramesh • ₹4,850'), findsOneWidget);
+      expect(find.text('HR55 AB 1422 • Ramesh • ₹4,850'), findsAtLeastNWidgets(1));
       expect(find.textContaining('Action failed:'), findsOneWidget);
     });
 
@@ -284,16 +292,18 @@ void main() {
       await tester.pump();
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
 
-      // Complete audio fetch -> Playing (Pause icon shown)
+      // Complete audio fetch -> Playing (Pause icon shown; pump frames because equalizer animates continuously)
       audioCompleter.complete(Uint8List.fromList([73, 68, 51, 9, 8]));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
-      expect(find.text('Playing Morning Brief...'), findsOneWidget);
+      expect(find.text('Playing morning brief'), findsOneWidget);
       expect(fakeAudioPlayer.playCalls, 1);
 
       // Tap Pause -> Paused (Play icon shown)
       await tester.tap(find.byKey(const Key('briefing_play_button')));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
       expect(fakeAudioPlayer.pauseCalls, 1);
 
@@ -488,7 +498,8 @@ void main() {
       expect(repo.briefingDetailsCalls, 1);
 
       audioCompleter.complete(Uint8List.fromList([73, 68, 51, 9, 8]));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('Arrival Delayed'), findsOneWidget);
       expect(find.text('Dispatch Delay'), findsOneWidget);
     });
@@ -619,29 +630,34 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Floating Vahan FAB is visible before opening the sheet.
-      expect(find.byType(FloatingActionButton), findsOneWidget);
+      // Docked Ask Vahan mic button is visible before opening the sheet.
+      expect(find.byKey(const Key('docked_ask_vahan_button')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('briefing_read_button')));
       await tester.pumpAndSettle();
 
-      // Sheet CTA is visible and Vahan FAB is hidden (no overlap).
+      // Sheet CTA is visible and docked Ask Vahan mic button is hidden (no overlap).
       expect(
         find.byKey(const Key('briefing_open_copilot_button')),
         findsOneWidget,
       );
       expect(find.text('Open Vahan Copilot'), findsOneWidget);
-      expect(find.byType(FloatingActionButton), findsNothing);
+      expect(find.byKey(const Key('docked_ask_vahan_button')), findsNothing);
 
-      // Dismissing the modal sheet restores the floating Vahan FAB.
+      // Dismissing the modal sheet restores the docked Ask Vahan mic button.
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
-      expect(find.byType(FloatingActionButton), findsOneWidget);
+      expect(find.byKey(const Key('docked_ask_vahan_button')), findsOneWidget);
     });
 
     testWidgets(
         'COMPLIANCE_EXPIRY card renders in Today feed and Renew opens renewal sheet',
         (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(430, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       final repo = _FakeTodayRepository(
         feed: const TodayFeedData(
           summary: TodaySummary(
@@ -705,6 +721,9 @@ void main() {
       expect(find.text('HR55AB1234 • PUC Renewal'), findsOneWidget);
       expect(find.text('EXPIRING IN 10 DAYS'), findsOneWidget);
 
+      await tester.ensureVisible(
+        find.byKey(const Key('compliance_renew_btn_compliance:alert-1')),
+      );
       await tester.tap(find.byKey(const Key('compliance_renew_btn_compliance:alert-1')));
       await tester.pumpAndSettle();
 

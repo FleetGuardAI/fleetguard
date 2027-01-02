@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,26 +23,28 @@ void main() async {
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.dark,
+      statusBarIconBrightness: Brightness.light,
       systemNavigationBarColor: Colors.white,
       systemNavigationBarIconBrightness: Brightness.dark,
     ),
   );
 
-  // Security check
-  final isRooted = await RootDetection.isDeviceRooted();
-  if (isRooted) {
-    AppLogger.warning('Device root/jailbreak detected');
+  if (!kIsWeb) {
+    // Security check
+    final isRooted = await RootDetection.isDeviceRooted();
+    if (isRooted) {
+      AppLogger.warning('Device root/jailbreak detected');
+    }
+
+    // Initialize local notifications
+    await NotificationService.initialize();
+
+    // Initialize background location service
+    await LocationService.initialize();
+
+    // Initialize Background Sync
+    SyncService.initializeWorkManager();
   }
-
-  // Initialize local notifications
-  await NotificationService.initialize();
-
-  // Initialize background location service
-  await LocationService.initialize();
-
-  // Initialize Background Sync
-  SyncService.initializeWorkManager();
 
   runApp(
     const ProviderScope(

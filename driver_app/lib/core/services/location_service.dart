@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -305,7 +305,7 @@ void onStart(ServiceInstance service) async {
   DateTime? lastStillRecordedAt;
 
   service.on('setTripContext').listen((event) {
-    if (event is Map) {
+    if (event != null) {
       final tid = event['trip_id']?.toString();
       activeTripId = (tid != null && tid.isNotEmpty) ? tid : null;
       final vidRaw = event['vehicle_id'];
@@ -314,13 +314,13 @@ void onStart(ServiceInstance service) async {
   });
 
   LocationSettings locationSettings;
-  if (Platform.isAndroid) {
+  if (!kIsWeb && Platform.isAndroid) {
     locationSettings = AndroidSettings(
       accuracy: LocationAccuracy.high,
       distanceFilter: 10,
       intervalDuration: const Duration(seconds: AppConfig.gpsIntervalSeconds),
     );
-  } else if (Platform.isIOS) {
+  } else if (!kIsWeb && Platform.isIOS) {
     locationSettings = AppleSettings(
       accuracy: LocationAccuracy.high,
       distanceFilter: 10,
@@ -389,7 +389,7 @@ void onStart(ServiceInstance service) async {
 
         if (service is AndroidServiceInstance) {
           service.setForegroundNotificationInfo(
-            title: 'the vahan Driver',
+            title: 'SC1 Driver',
             content:
                 'Tracking location: ${position.latitude.toStringAsFixed(4)}, ${position.longitude.toStringAsFixed(4)}',
           );
@@ -441,7 +441,7 @@ void onStart(ServiceInstance service) async {
       startLocationStream();
       if (service is AndroidServiceInstance) {
         service.setForegroundNotificationInfo(
-          title: 'the vahan Driver (Low-Rate)',
+          title: 'SC1 Driver (Low-Rate)',
           content: 'Active trip stationary. Polling at reduced frequency.',
         );
       }
@@ -450,7 +450,7 @@ void onStart(ServiceInstance service) async {
     positionStream?.pause();
     if (service is AndroidServiceInstance) {
       service.setForegroundNotificationInfo(
-        title: 'the vahan Driver (Paused)',
+        title: 'SC1 Driver (Paused)',
         content: 'Vehicle stationary. Battery saving mode active.',
       );
     }
@@ -459,28 +459,30 @@ void onStart(ServiceInstance service) async {
   // Initial start
   startLocationStream();
 
-  // Smart Polling based on Activity
-  final activityRecognition = ar.ActivityRecognition().activityStream(
-    runForegroundService: false,
-  );
-  activityRecognition.listen(
-    (ar.ActivityEvent activity) {
-    if (activity.type == ar.ActivityType.still) {
-      handleStillActivity();
-    } else if (activity.type == ar.ActivityType.inVehicle ||
-        activity.type == ar.ActivityType.onBicycle ||
-        activity.type == ar.ActivityType.onFoot ||
-        activity.type == ar.ActivityType.walking ||
-        activity.type == ar.ActivityType.running) {
-      isStillActivity = false;
-      lastStillRecordedAt = null;
-      startLocationStream();
-    }
-    },
-    onError: (Object error, StackTrace stackTrace) {
-      AppLogger.error('Activity recognition stream failed', error, stackTrace);
-    },
-  );
+  // Smart Polling based on Activity (mobile only — not supported on web)
+  if (!kIsWeb) {
+    final activityRecognition = ar.ActivityRecognition().activityStream(
+      runForegroundService: false,
+    );
+    activityRecognition.listen(
+      (ar.ActivityEvent activity) {
+        if (activity.type == ar.ActivityType.STILL) {
+          handleStillActivity();
+        } else if (activity.type == ar.ActivityType.IN_VEHICLE ||
+            activity.type == ar.ActivityType.ON_BICYCLE ||
+            activity.type == ar.ActivityType.ON_FOOT ||
+            activity.type == ar.ActivityType.WALKING ||
+            activity.type == ar.ActivityType.RUNNING) {
+          isStillActivity = false;
+          lastStillRecordedAt = null;
+          startLocationStream();
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        AppLogger.error('Activity recognition stream failed', error, stackTrace);
+      },
+    );
+  }
 
   // Background network sync with 401 refresh, DLQ head-of-line skip, and exponential backoff
   Timer.periodic(
@@ -496,6 +498,8 @@ class LocationService {
 
   /// Initialize location service (check permissions)
   static Future<void> initialize() async {
+    if (kIsWeb) return;
+
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
       AppLogger.warning('Location services are disabled');
@@ -510,7 +514,7 @@ class LocationService {
 
     final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
         FlutterLocalNotificationsPlugin();
-    if (Platform.isAndroid) {
+    if (!kIsWeb && Platform.isAndroid) {
       await flutterLocalNotificationsPlugin
           .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin
@@ -524,7 +528,7 @@ class LocationService {
         autoStart: false,
         isForegroundMode: true,
         notificationChannelId: 'location_service',
-        initialNotificationTitle: 'the vahan Driver',
+        initialNotificationTitle: 'SC1 Driver',
         initialNotificationContent: 'Initializing Tracking',
         foregroundServiceNotificationId: 888,
       ),
@@ -545,6 +549,7 @@ class LocationService {
 
   /// Start continuous background location tracking
   static Future<bool> startTracking() async {
+    if (kIsWeb) return false;
     if (await _service.isRunning()) return true;
 
     final permission = await Geolocator.checkPermission();
@@ -562,6 +567,10 @@ class LocationService {
 
   /// Stop location tracking
   static Future<void> stopTracking() async {
+    if (kIsWeb) {
+      _isTracking = false;
+      return;
+    }
     _service.invoke('stopService');
     _isTracking = false;
     AppLogger.info('Location tracking stopped');
@@ -573,7 +582,7 @@ class LocationService {
     int? vehicleId,
   }) async {
     await SecureStorage.setActiveTripContext(tripId: tripId, vehicleId: vehicleId);
-    if (await _service.isRunning()) {
+    if (!kIsWeb && await _service.isRunning()) {
       _service.invoke('setTripContext', {
         'trip_id': tripId,
         'vehicle_id': vehicleId,
@@ -583,6 +592,7 @@ class LocationService {
 
   /// Immediately flush queued GPS batches from LocalDatabase (fleetguard_driver.db).
   static Future<int> flushPendingLocations() async {
+    if (kIsWeb) return 0;
     final uploader = LocationBatchUploader();
     return await uploader.flushAllPending();
   }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -27,7 +28,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _loadState() async {
-    final gps = await LocalDatabase.getUnSyncedLocations(limit: 500);
+    final gps = kIsWeb
+        ? const <Map<String, dynamic>>[]
+        : await LocalDatabase.getUnSyncedLocations(limit: 500);
     if (!mounted) return;
     setState(() {
       _tracking = LocationService.isTracking;
@@ -45,6 +48,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _syncNow() async {
+    if (kIsWeb) return;
     setState(() => _syncing = true);
     try {
       await LocationService.flushPendingLocations();

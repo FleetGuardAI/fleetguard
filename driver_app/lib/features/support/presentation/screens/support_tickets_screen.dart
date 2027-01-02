@@ -5,6 +5,8 @@ import '../../../../core/config/theme/app_colors.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/network/api_endpoints.dart';
 import '../../../../core/widgets/vahan_widgets.dart';
+import '../../../../l10n/driver_strings.dart';
+import '../../../../theme/sc1_theme.dart';
 
 class SupportTicketsScreen extends ConsumerStatefulWidget {
   const SupportTicketsScreen({super.key});
@@ -260,63 +262,122 @@ class _SupportTicketsScreenState extends ConsumerState<SupportTicketsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isHi = ref.watch(driverLocaleProvider) == DriverLocale.hi;
+
     return Scaffold(
-      appBar: const VahanAppHeader(title: 'Support & Helpdesk', showBack: true),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: AppColors.primary,
+      backgroundColor: SC1Colors.warmPaper,
+      appBar: AppBar(
+        backgroundColor: SC1Colors.graphite,
         foregroundColor: Colors.white,
+        automaticallyImplyLeading: false,
+        title: Text(
+          isHi ? 'मदद और सहायता' : 'Support & Helpdesk',
+          style: SC1Typography.ui(
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+            color: Colors.white,
+          ),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded, color: Colors.white),
+            onPressed: _loadTickets,
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: SC1Colors.graphite,
+        foregroundColor: Colors.white,
+        elevation: 2,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         onPressed: _createTicketSheet,
         icon: const Icon(Icons.add_rounded),
-        label: const Text('New Ticket'),
+        label: Text(
+          isHi ? 'नया टिकट' : 'New Ticket',
+          style: SC1Typography.ui(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+          ),
+        ),
       ),
       body: _loading
-          ? const LoadingState(message: 'Loading your support tickets...')
+          ? const Center(
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                color: SC1Colors.graphite,
+              ),
+            )
           : _error != null
           ? ErrorState(message: _error!, onRetry: _loadTickets)
           : _tickets.isEmpty
           ? EmptyState(
               icon: Icons.support_agent_rounded,
-              title: 'No Support Tickets',
-              subtitle: 'Need dispatch, document, or payment help? Create a support ticket anytime.',
-              actionLabel: 'Create Ticket',
+              title: isHi ? 'कोई सपोर्ट टिकट नहीं' : 'No Support Tickets',
+              subtitle: isHi
+                  ? 'डिस्पैच, कागजात या पेमेंट सहायता के लिए नया टिकट बनाएं।'
+                  : 'Need dispatch, document, or payment help? Create a support ticket anytime.',
+              actionLabel: isHi ? 'टिकट बनाएं' : 'Create Ticket',
               onAction: _createTicketSheet,
             )
           : RefreshIndicator(
+              color: SC1Colors.graphite,
               onRefresh: _loadTickets,
               child: ListView.builder(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
                 itemCount: _tickets.length,
                 itemBuilder: (_, idx) {
                   final t = _tickets[idx];
-                  return InformationCard(
+                  return Container(
                     margin: const EdgeInsets.only(bottom: 12),
-                    onTap: () => _openThreadSheet(t),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+                    decoration: SC1Theme.cardDecoration,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () => _openThreadSheet(t),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              t['ticket_id']?.toString() ?? 'Ticket #${t['id']}',
-                              style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.primaryDark),
+                            Row(
+                              children: [
+                                Text(
+                                  t['ticket_id']?.toString() ?? 'Ticket #${t['id']}',
+                                  style: SC1Typography.mono(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: SC1Colors.textPrimary,
+                                  ),
+                                ),
+                                const Spacer(),
+                                StatusBadge.fromStatus(
+                                  t['status']?.toString() ?? 'OPEN',
+                                  compact: true,
+                                ),
+                              ],
                             ),
-                            const Spacer(),
-                            StatusBadge.fromStatus(t['status']?.toString() ?? 'OPEN', compact: true),
+                            const SizedBox(height: 8),
+                            Text(
+                              (t['issue_type']?.toString() ?? 'SUPPORT').replaceAll('_', ' '),
+                              style: SC1Typography.ui(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w700,
+                                color: SC1Colors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              t['description']?.toString() ?? '',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: SC1Typography.ui(
+                                fontSize: 13,
+                                color: SC1Colors.textMuted,
+                              ),
+                            ),
                           ],
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          (t['issue_type']?.toString() ?? 'SUPPORT').replaceAll('_', ' '),
-                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          t['description']?.toString() ?? '',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 13, color: AppColors.slate),
-                        ),
-                      ],
+                      ),
                     ),
                   );
                 },
